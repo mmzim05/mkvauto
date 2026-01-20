@@ -2,6 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +19,7 @@ type RipState int
 const (
 	StateWaiting RipState = iota
 	StateScanning
+	StateMultiDiscPrompt
 	StateSelectingTitles
 	StateRipping
 	StateComplete
@@ -73,6 +77,36 @@ type LogMsg struct {
 type CancelAndEjectMsg struct{}
 type ScanForMissingMsg struct{}
 
+// Multi-disc messages
+type ShowMultiDiscPromptMsg struct {
+	DiscName   string
+	BaseName   string
+	DiscNumber int
+}
+type MultiDiscResponseMsg struct {
+	TotalDiscs int // 0 means not a multi-disc set (single disc)
+}
+
+// Editor messages
+type editorFinishedMsg struct{ err error }
+
+// openConfigInEditor opens the config file in a separate window
+func openConfigInEditor() tea.Cmd {
+	return func() tea.Msg {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return editorFinishedMsg{err: err}
+		}
+
+		configPath := filepath.Join(home, ".config", "mkvauto", "config.yaml")
+
+		// Use xdg-open to open in default application (separate window)
+		cmd := exec.Command("xdg-open", configPath)
+		err = cmd.Start() // Don't wait for it to finish
+		return editorFinishedMsg{err: err}
+	}
+}
+
 type Model struct {
 	// Ripping state
 	ripState      RipState
@@ -89,6 +123,12 @@ type Model struct {
 	availableTitles []Title
 	selectedCursor  int
 	titleSelectionCh chan<- []int
+
+	// Multi-disc
+	multiDiscBaseName   string
+	multiDiscNumber     int
+	multiDiscInput      string
+	multiDiscResponseCh chan<- int
 
 	// Encoding state
 	encodeQueue      *encode.Queue
@@ -122,22 +162,23 @@ type Model struct {
 	height int
 }
 
-func NewModel(queue *encode.Queue, workerControl chan encode.WorkerControl, titleSelectionCh chan<- []int, outputDir string, cancelRipCh chan<- struct{}, scanRequestCh chan<- struct{}) Model {
+func NewModel(queue *encode.Queue, workerControl chan encode.WorkerControl, titleSelectionCh chan<- []int, outputDir string, cancelRipCh chan<- struct{}, scanRequestCh chan<- struct{}, multiDiscResponseCh chan<- int) Model {
 	return Model{
-		ripState:          StateWaiting,
-		encodeQueue:       queue,
-		workerControl:     workerControl,
-		titleSelectionCh:  titleSelectionCh,
-		cancelRipCh:       cancelRipCh,
-		scanRequestCh:     scanRequestCh,
-		ripProgressBar:    progress.New(progress.WithDefaultGradient()),
-		encodeProgressBar: progress.New(progress.WithDefaultGradient()),
-		showLogs:          false,
-		logLines:          make([]string, 0),
-		maxLogs:           500,
-		outputDir:         outputDir,
-		width:             80,
-		height:            24,
+		ripState:            StateWaiting,
+		encodeQueue:         queue,
+		workerControl:       workerControl,
+		titleSelectionCh:    titleSelectionCh,
+		cancelRipCh:         cancelRipCh,
+		scanRequestCh:       scanRequestCh,
+		multiDiscResponseCh: multiDiscResponseCh,
+		ripProgressBar:      progress.New(progress.WithDefaultGradient()),
+		encodeProgressBar:   progress.New(progress.WithDefaultGradient()),
+		showLogs:            false,
+		logLines:            make([]string, 0),
+		maxLogs:             500,
+		outputDir:           outputDir,
+		width:               80,
+		height:              24,
 	}
 }
 
@@ -298,12 +339,72 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		default:
 		}
 		return m, nil
+
+	case ShowMultiDiscPromptMsg:
+		m.ripState = StateMultiDiscPrompt
+		m.multiDiscBaseName = msg.BaseName
+		m.multiDiscNumber = msg.DiscNumber
+		m.multiDiscInput = ""
+		m.diskInfo.Name = msg.DiscName
+		return m, nil
+
+	case MultiDiscResponseMsg:
+		// Response sent, move back to scanning/ripping
+		m.ripState = StateScanning
+		return m, nil
+
+	case editorFinishedMsg:
+		// Editor closed, just continue
+		return m, nil
 	}
 
 	return m, nil
 }
 
 func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Handle multi-disc prompt mode
+	if m.ripState == StateMultiDiscPrompt {
+		switch msg.String() {
+		case "q", "ctrl+c":
+			return m, tea.Quit
+
+		case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+			// Only allow single digit for total discs
+			if len(m.multiDiscInput) < 1 {
+				m.multiDiscInput = msg.String()
+			}
+			return m, nil
+
+		case "backspace":
+			if len(m.multiDiscInput) > 0 {
+				m.multiDiscInput = m.multiDiscInput[:len(m.multiDiscInput)-1]
+			}
+			return m, nil
+
+		case "enter":
+			var totalDiscs int
+			if m.multiDiscInput == "" || m.multiDiscInput == "1" {
+				// Treat as single disc
+				totalDiscs = 0
+			} else {
+				fmt.Sscanf(m.multiDiscInput, "%d", &totalDiscs)
+			}
+			// Send response
+			m.multiDiscResponseCh <- totalDiscs
+			m.ripState = StateScanning
+			m.ripStatus = "Continuing scan..."
+			return m, nil
+
+		case "n":
+			// Not a multi-disc, continue as single disc
+			m.multiDiscResponseCh <- 0
+			m.ripState = StateScanning
+			m.ripStatus = "Continuing scan..."
+			return m, nil
+		}
+		return m, nil
+	}
+
 	// Handle title selection mode
 	if m.ripState == StateSelectingTitles {
 		switch msg.String() {
@@ -397,8 +498,12 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "s":
+		// Open config file in editor
+		return m, openConfigInEditor()
+
+	case "esc":
 		// Stop/cancel current encode (keeps in queue as failed)
-		if m.currentEncode != nil {
+		if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
 			m.workerControl <- encode.WorkerStop
 			m.encodePaused = false
 		}
@@ -432,6 +537,7 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, func() tea.Msg {
 			return ScanForMissingMsg{}
 		}
+
 	}
 
 	return m, nil
@@ -488,6 +594,22 @@ func (m Model) renderRippingSection() string {
 		} else {
 			lines = append(lines, "Scanning disc, please wait...")
 		}
+
+	case StateMultiDiscPrompt:
+		highlightStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+		lines = append(lines, fmt.Sprintf("Disc: %s", m.diskInfo.Name))
+		lines = append(lines, "")
+		lines = append(lines, highlightStyle.Render(fmt.Sprintf("This appears to be disc %d of a multi-disc set.", m.multiDiscNumber)))
+		lines = append(lines, fmt.Sprintf("Movie: %s", m.multiDiscBaseName))
+		lines = append(lines, "")
+		lines = append(lines, "How many discs total in this set?")
+		inputDisplay := m.multiDiscInput
+		if inputDisplay == "" {
+			inputDisplay = "_"
+		}
+		lines = append(lines, fmt.Sprintf("Total discs: %s", highlightStyle.Render(inputDisplay)))
+		lines = append(lines, "")
+		lines = append(lines, "[1-9] Enter number  [N] Not multi-disc (single)  [Enter] Confirm")
 
 	case StateSelectingTitles:
 		lines = append(lines, fmt.Sprintf("Disc: %s (%s)", m.diskInfo.Name, m.diskInfo.DiscType))
@@ -660,18 +782,19 @@ func (m Model) renderControls() string {
 
 	var controls string
 	if m.ripState == StateScanning || m.ripState == StateRipping || m.ripState == StateSelectingTitles {
-		controls = fmt.Sprintf("[Q] Quit  [X/E] Cancel & Eject  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs", logStatus)
-	} else if m.currentEncode != nil {
+		controls = fmt.Sprintf("[Q] Quit  [X/E] Cancel & Eject  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs  [S] Settings", logStatus)
+	} else if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
 		// Show encode-specific controls when actively encoding
 		pauseText := "Pause"
 		if m.encodePaused {
 			pauseText = "Resume"
 		}
-		controls = fmt.Sprintf("[Q] Quit  [Space] %s  [S] Stop  [D] Delete  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs", pauseText, logStatus)
+		controls = fmt.Sprintf("[Q] Quit  [Space] %s  [Esc] Stop  [D] Delete  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs  [S] Settings", pauseText, logStatus)
 	} else {
-		controls = fmt.Sprintf("[Q] Quit  [C] Clear  [T] Retry  [A] Scan for Missing  [L] %s Logs", logStatus)
+		controls = fmt.Sprintf("[Q] Quit  [C] Clear  [T] Retry  [A] Scan for Missing  [L] %s Logs  [S] Settings", logStatus)
 	}
 
 	controlsStyle := lipgloss.NewStyle().Faint(true)
 	return controlsStyle.Render(controls)
 }
+

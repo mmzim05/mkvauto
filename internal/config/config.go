@@ -5,17 +5,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 )
 
 type Config struct {
-	OutputDir       string       `mapstructure:"output_dir"`
-	DiscordWebhook  string       `mapstructure:"discord_webhook"`
-	Drive           DriveConfig  `mapstructure:"drive"`
-	Thresholds      Thresholds   `mapstructure:"thresholds"`
-	MakeMKV         MakeMKVConfig `mapstructure:"makemkv"`
+	OutputDir       string          `mapstructure:"output_dir"`
+	DiscordWebhook  string          `mapstructure:"discord_webhook"`
+	Drive           DriveConfig     `mapstructure:"drive"`
+	Thresholds      Thresholds      `mapstructure:"thresholds"`
+	MakeMKV         MakeMKVConfig   `mapstructure:"makemkv"`
 	HandBrake       HandBrakeConfig `mapstructure:"handbrake"`
+	TMDB            TMDBConfig      `mapstructure:"tmdb"`
+}
+
+type TMDBConfig struct {
+	APIKey  string `mapstructure:"api_key"`
+	Enabled bool   `mapstructure:"enabled"`
 }
 
 type DriveConfig struct {
@@ -29,6 +36,7 @@ type Thresholds struct {
 
 type MakeMKVConfig struct {
 	BinaryPath string `mapstructure:"binary_path"`
+	BetaKey    string `mapstructure:"beta_key"`
 }
 
 type HandBrakeConfig struct {
@@ -89,7 +97,48 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to create output directory: %w", err)
 	}
 
+	// Apply MakeMKV beta key if configured
+	if cfg.MakeMKV.BetaKey != "" {
+		if err := cfg.applyMakeMKVKey(); err != nil {
+			// Non-fatal, just log warning
+			fmt.Printf("Warning: failed to apply MakeMKV key: %v\n", err)
+		}
+	}
+
 	return &cfg, nil
+}
+
+// applyMakeMKVKey writes the beta key to MakeMKV's settings file
+func (c *Config) applyMakeMKVKey() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+
+	settingsDir := filepath.Join(home, ".MakeMKV")
+	if err := os.MkdirAll(settingsDir, 0755); err != nil {
+		return err
+	}
+
+	settingsPath := filepath.Join(settingsDir, "settings.conf")
+
+	// Read existing settings if file exists
+	var lines []string
+	if data, err := os.ReadFile(settingsPath); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			// Skip existing app_Key lines
+			if !strings.HasPrefix(strings.TrimSpace(line), "app_Key") {
+				lines = append(lines, line)
+			}
+		}
+	}
+
+	// Add the new key
+	lines = append(lines, fmt.Sprintf("app_Key = \"%s\"", c.MakeMKV.BetaKey))
+
+	// Write back
+	content := strings.Join(lines, "\n")
+	return os.WriteFile(settingsPath, []byte(content), 0644)
 }
 
 // Validate checks if the configuration is valid

@@ -18,6 +18,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/notify"
+	"github.com/mmzim/mkvauto/internal/tmdb"
 	"github.com/mmzim/mkvauto/internal/ui"
 )
 
@@ -27,10 +28,13 @@ type App struct {
 	makemkvClient    *makemkv.Client
 	diskDetector     *disk.Detector
 	notifier         *notify.DiscordWebhook
+	tmdbClient       *tmdb.Client
 	workerControl    chan encode.WorkerControl
 	titleSelectionCh chan []int
 	cancelRipCh      chan struct{}
 	scanRequestCh    chan struct{}
+	multiDiscRespCh  chan int
+	multiDiscSets    map[string]*disk.MultiDiscSet // Track multi-disc sets by base name
 	program          *tea.Program
 	logFile          *os.File
 }
@@ -41,16 +45,25 @@ func New(cfg *config.Config) *App {
 	stateDir := filepath.Join(homeDir, ".mkvauto")
 	statePath := filepath.Join(stateDir, "queue.json")
 
+	// Initialize TMDB client if enabled
+	var tmdbClient *tmdb.Client
+	if cfg.TMDB.Enabled && cfg.TMDB.APIKey != "" {
+		tmdbClient = tmdb.NewClient(cfg.TMDB.APIKey)
+	}
+
 	return &App{
 		config:           cfg,
 		queue:            encode.NewQueue(statePath),
 		makemkvClient:    makemkv.NewClient(cfg.MakeMKV.BinaryPath),
 		diskDetector:     disk.NewDetector(cfg.Drive.Path),
 		notifier:         notify.NewDiscordWebhook(cfg.DiscordWebhook),
+		tmdbClient:       tmdbClient,
 		workerControl:    make(chan encode.WorkerControl, 10),
 		titleSelectionCh: make(chan []int, 1),
 		cancelRipCh:      make(chan struct{}, 1),
 		scanRequestCh:    make(chan struct{}, 1),
+		multiDiscRespCh:  make(chan int, 1),
+		multiDiscSets:    make(map[string]*disk.MultiDiscSet),
 	}
 }
 
@@ -65,10 +78,23 @@ func (a *App) Run() error {
 	if err != nil {
 		if os.IsExist(err) {
 			// Lock file exists, check if process is still running
-			if isProcessRunning(lockPath) {
-				return fmt.Errorf("another instance of mkvauto is already running (lock file exists: %s)", lockPath)
+			if pid := getRunningPID(lockPath); pid != 0 {
+				fmt.Printf("\nAnother instance of mkvauto is already running (PID %d).\n", pid)
+				fmt.Print("Do you want to close it? [Y/n]: ")
+				var response string
+				fmt.Scanln(&response)
+				response = strings.ToLower(strings.TrimSpace(response))
+				if response != "" && response != "y" && response != "yes" {
+					return fmt.Errorf("another instance is running")
+				}
+				fmt.Println("Closing other instance...")
+				if err := killProcess(pid); err != nil {
+					fmt.Printf("Warning: could not close other instance: %v\n", err)
+				}
+				// Wait briefly for process to exit
+				time.Sleep(500 * time.Millisecond)
 			}
-			// Stale lock file, remove it and try again
+			// Remove lock file and try again
 			os.Remove(lockPath)
 			lockFile, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if err != nil {
@@ -118,7 +144,7 @@ func (a *App) Run() error {
 	diskCh := a.diskDetector.Start(ctx)
 
 	// Initialize TUI
-	model := ui.NewModel(a.queue, a.workerControl, a.titleSelectionCh, a.config.OutputDir, a.cancelRipCh, a.scanRequestCh)
+	model := ui.NewModel(a.queue, a.workerControl, a.titleSelectionCh, a.config.OutputDir, a.cancelRipCh, a.scanRequestCh, a.multiDiscRespCh)
 	a.program = tea.NewProgram(model, tea.WithAltScreen())
 
 	// Start background goroutines
@@ -286,6 +312,39 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 		},
 	})
 
+	// Check for multi-disc set BEFORE ripping
+	multiDiscInfo := disk.DetectMultiDisc(scanResult.DiscName)
+	var currentMultiDiscSet *disk.MultiDiscSet
+
+	if multiDiscInfo.IsMultiDisc {
+		// Check if we already have a set for this movie
+		if existingSet, ok := a.multiDiscSets[multiDiscInfo.BaseName]; ok {
+			// Already tracking this set
+			currentMultiDiscSet = existingSet
+			logCh <- fmt.Sprintf("Continuing multi-disc set: %s (disc %d of %d)",
+				multiDiscInfo.BaseName, multiDiscInfo.DiscNumber, existingSet.TotalDiscs)
+		} else {
+			// New multi-disc detected, prompt user
+			program.Send(ui.ShowMultiDiscPromptMsg{
+				DiscName:   scanResult.DiscName,
+				BaseName:   multiDiscInfo.BaseName,
+				DiscNumber: multiDiscInfo.DiscNumber,
+			})
+
+			// Wait for user response
+			totalDiscs := <-a.multiDiscRespCh
+
+			if totalDiscs > 1 {
+				// Create new multi-disc set
+				currentMultiDiscSet = disk.NewMultiDiscSet(multiDiscInfo.BaseName, totalDiscs)
+				a.multiDiscSets[multiDiscInfo.BaseName] = currentMultiDiscSet
+				logCh <- fmt.Sprintf("Started multi-disc set: %s (%d discs)", multiDiscInfo.BaseName, totalDiscs)
+			} else {
+				logCh <- "Treating as single disc"
+			}
+		}
+	}
+
 	// Select titles based on duration logic
 	movieThreshold := time.Duration(a.config.Thresholds.MovieMinMinutes) * time.Minute
 	episodeThreshold := time.Duration(a.config.Thresholds.EpisodeMinMinutes) * time.Minute
@@ -329,8 +388,26 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 		}
 	}
 
+	// Determine folder name - try TMDB first, fall back to disc name
+	folderName := disc.Name
+	var movieInfo *tmdb.MovieInfo
+	if a.tmdbClient != nil {
+		program.Send(ui.StatusUpdateMsg{Status: "Looking up movie on TMDB..."})
+		info, err := a.tmdbClient.GetMovieInfo(scanResult.DiscName)
+		if err != nil {
+			logCh <- fmt.Sprintf("TMDB lookup failed: %v (using disc name)", err)
+		} else if info == nil {
+			logCh <- fmt.Sprintf("No TMDB match found (using disc name)")
+		} else {
+			movieInfo = info
+			folderName = disk.SanitizeFilename(info.FolderName)
+			logCh <- fmt.Sprintf("TMDB match: %s -> %s", scanResult.DiscName, folderName)
+			logCh <- fmt.Sprintf("TMDB URL: %s", info.WebURL)
+		}
+	}
+
 	// Create disc folder (no timestamp - will reuse folder for same disc)
-	discFolder := filepath.Join(a.config.OutputDir, disc.Name)
+	discFolder := filepath.Join(a.config.OutputDir, folderName)
 	rawFolder := filepath.Join(discFolder, "raw")
 	encodedFolder := filepath.Join(discFolder, "encoded")
 
@@ -344,6 +421,16 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 		program.Send(ui.ErrorMsg{Err: fmt.Errorf("failed to create output directory: %w", err)})
 		disk.Eject(disc.Device)
 		return
+	}
+
+	// Download TMDB assets (logos, posters, backdrops) to encoded folder
+	if movieInfo != nil && a.tmdbClient != nil {
+		program.Send(ui.StatusUpdateMsg{Status: "Downloading movie artwork from TMDB..."})
+		if err := a.tmdbClient.DownloadMovieAssets(movieInfo, encodedFolder); err != nil {
+			logCh <- fmt.Sprintf("Failed to download TMDB assets: %v", err)
+		} else {
+			logCh <- "Downloaded movie artwork and info to encoded folder"
+		}
 	}
 
 	// Rip each selected title
@@ -407,58 +494,123 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 			continue
 		}
 
-		// Use the actual filename for the encoded output
-		actualFilename := filepath.Base(actualRawPath)
-		actualEncodedPath := filepath.Join(encodedFolder, actualFilename)
+		// Handle multi-disc sets
+		if currentMultiDiscSet != nil {
+			// Add file to the multi-disc set
+			currentMultiDiscSet.AddRippedFile(multiDiscInfo.DiscNumber, actualRawPath)
+			logCh <- fmt.Sprintf("Added to multi-disc set: disc %d - %s", multiDiscInfo.DiscNumber, filepath.Base(actualRawPath))
 
-		// Add to encoding queue with actual file paths
-		queueItem := &encode.QueueItem{
-			ID:         uuid.New().String(),
-			SourcePath: actualRawPath,
-			DestPath:   actualEncodedPath,
-			DiscType:   disc.DiscType,
-			DiscName:   scanResult.DiscName,
-			TitleName:  title.Name,
-			Status:     encode.StatusQueued,
-			Progress:   0,
-			CreatedAt:  time.Now(),
+			// Don't queue yet - will be handled after all discs are ripped
+		} else {
+			// Single disc - queue directly
+			actualFilename := filepath.Base(actualRawPath)
+			actualEncodedPath := filepath.Join(encodedFolder, actualFilename)
+
+			queueItem := &encode.QueueItem{
+				ID:         uuid.New().String(),
+				SourcePath: actualRawPath,
+				DestPath:   actualEncodedPath,
+				DiscType:   disc.DiscType,
+				DiscName:   scanResult.DiscName,
+				TitleName:  title.Name,
+				Status:     encode.StatusQueued,
+				Progress:   0,
+				CreatedAt:  time.Now(),
+			}
+			a.queue.Add(queueItem)
 		}
-		a.queue.Add(queueItem)
 	}
 
 	// Check if manually cancelled before sending completion
 	if !manuallyCancelled && ripCtx.Err() == nil {
 		// Send completion notification
 		program.Send(ui.RipCompleteMsg{})
-		a.notifier.SendRipComplete(scanResult.DiscName, len(selectedTitles), disc.DiscType.String())
+
+		// Handle multi-disc set completion
+		if currentMultiDiscSet != nil {
+			if currentMultiDiscSet.IsComplete() {
+				// All discs ripped, merge them
+				logCh <- fmt.Sprintf("All %d discs ripped, merging files...", currentMultiDiscSet.TotalDiscs)
+				program.Send(ui.StatusUpdateMsg{Status: "Merging multi-disc files..."})
+
+				orderedFiles := currentMultiDiscSet.GetOrderedFiles()
+				mergedPath := disk.GetMergedOutputPath(rawFolder, currentMultiDiscSet.BaseName)
+
+				if err := disk.MergeMKVFiles(orderedFiles, mergedPath); err != nil {
+					logCh <- fmt.Sprintf("Failed to merge files: %v", err)
+					program.Send(ui.ErrorMsg{Err: fmt.Errorf("merge failed: %w", err)})
+				} else {
+					logCh <- fmt.Sprintf("Merged to: %s", filepath.Base(mergedPath))
+
+					// Queue the merged file for encoding
+					mergedFilename := filepath.Base(mergedPath)
+					mergedEncodedPath := filepath.Join(encodedFolder, mergedFilename)
+
+					queueItem := &encode.QueueItem{
+						ID:         uuid.New().String(),
+						SourcePath: mergedPath,
+						DestPath:   mergedEncodedPath,
+						DiscType:   disc.DiscType,
+						DiscName:   currentMultiDiscSet.BaseName,
+						TitleName:  currentMultiDiscSet.BaseName + " (merged)",
+						Status:     encode.StatusQueued,
+						Progress:   0,
+						CreatedAt:  time.Now(),
+					}
+					a.queue.Add(queueItem)
+				}
+
+				// Remove the set from tracking
+				delete(a.multiDiscSets, multiDiscInfo.BaseName)
+			} else {
+				// Not all discs ripped yet
+				missing := currentMultiDiscSet.GetMissingDiscs()
+				logCh <- fmt.Sprintf("Waiting for disc(s): %v", missing)
+				a.notifier.SendRipComplete(scanResult.DiscName, len(selectedTitles), fmt.Sprintf("%s - waiting for disc(s) %v", disc.DiscType.String(), missing))
+			}
+		} else {
+			a.notifier.SendRipComplete(scanResult.DiscName, len(selectedTitles), disc.DiscType.String())
+		}
 	}
 
 	// Eject disc
 	disk.Eject(disc.Device)
 }
 
-// isProcessRunning checks if the process in the lock file is still running
-func isProcessRunning(lockPath string) bool {
+// getRunningPID returns the PID from the lock file if the process is still running, 0 otherwise
+func getRunningPID(lockPath string) int {
 	data, err := ioutil.ReadFile(lockPath)
 	if err != nil {
-		return false
+		return 0
 	}
 
 	pidStr := strings.TrimSpace(string(data))
 	pid, err := strconv.Atoi(pidStr)
 	if err != nil {
-		return false
+		return 0
 	}
 
 	// Check if process exists by sending signal 0
 	process, err := os.FindProcess(pid)
 	if err != nil {
-		return false
+		return 0
 	}
 
 	// Signal 0 doesn't actually send a signal, just checks if process exists
-	err = process.Signal(syscall.Signal(0))
-	return err == nil
+	if err := process.Signal(syscall.Signal(0)); err != nil {
+		return 0
+	}
+
+	return pid
+}
+
+// killProcess terminates a process by PID
+func killProcess(pid int) error {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return process.Signal(syscall.SIGTERM)
 }
 
 // findNewestMKVFile finds the most recently modified MKV file in a directory

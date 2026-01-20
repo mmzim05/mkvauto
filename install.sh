@@ -52,6 +52,7 @@ info "Installing dependencies..."
 DEPS=(
     "go"                    # For building mkvauto
     "handbrake-cli"        # For encoding
+    "mkvtoolnix-cli"       # For merging multi-disc movies
     "git"                  # For version control
     "base-devel"          # For building packages
 )
@@ -83,22 +84,9 @@ echo ""
 read -p "Paste your MakeMKV beta key here: " MAKEMKV_KEY
 
 if [ -z "$MAKEMKV_KEY" ]; then
-    warn "No key provided. You'll need to enter it manually later in MakeMKV GUI"
+    warn "No key provided. You'll need to add it later in config.yaml"
 else
-    # Create MakeMKV settings directory
-    mkdir -p ~/.MakeMKV
-
-    # Create or update settings.conf
-    SETTINGS_FILE="$HOME/.MakeMKV/settings.conf"
-
-    if [ -f "$SETTINGS_FILE" ]; then
-        # Remove old key if exists
-        sed -i '/app_Key/d' "$SETTINGS_FILE"
-    fi
-
-    # Add new key
-    echo "app_Key = \"$MAKEMKV_KEY\"" >> "$SETTINGS_FILE"
-    success "MakeMKV license key configured"
+    success "MakeMKV license key will be saved to config"
 fi
 
 # ============================================
@@ -182,7 +170,29 @@ else
 fi
 
 # ============================================
-# STEP 6: Create Config File
+# STEP 6: Setup TMDB (Optional)
+# ============================================
+echo ""
+echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
+echo -e "${YELLOW}  TMDB Setup (Optional - for movie name lookup)${NC}"
+echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
+echo ""
+info "TMDB can automatically name folders using the correct movie title"
+info "Get a free API key at: https://www.themoviedb.org/settings/api"
+echo ""
+read -p "Do you want to configure TMDB? (y/N): " -n 1 -r
+echo
+if [[ $REPLY =~ ^[Yy]$ ]]; then
+    read -p "Paste your TMDB API key: " TMDB_API_KEY
+    TMDB_ENABLED="true"
+else
+    TMDB_API_KEY=""
+    TMDB_ENABLED="false"
+    warn "Skipping TMDB setup. Folders will use disc names."
+fi
+
+# ============================================
+# STEP 7: Create Config File
 # ============================================
 info "Creating configuration file..."
 
@@ -213,6 +223,7 @@ thresholds:
 
 makemkv:
   binary_path: "makemkvcon"
+  beta_key: "$MAKEMKV_KEY"
 
 handbrake:
   binary_path: "HandBrakeCLI"
@@ -228,12 +239,16 @@ handbrake:
     preset_file: "dvd.json"
     audio_languages: ["eng"]
     subtitle_languages: ["eng"]
+
+tmdb:
+  enabled: $TMDB_ENABLED
+  api_key: "$TMDB_API_KEY"
 EOF
 
 success "Configuration file created at: $CONFIG_DIR/config.yaml"
 
 # ============================================
-# STEP 7: Setup HandBrake Presets
+# STEP 8: Setup HandBrake Presets
 # ============================================
 info "Setting up HandBrake presets..."
 
@@ -292,7 +307,7 @@ EOF
 fi
 
 # ============================================
-# STEP 8: Build mkvauto
+# STEP 9: Build mkvauto
 # ============================================
 info "Building mkvauto..."
 
@@ -305,7 +320,7 @@ go build -o mkvauto ./cmd/mkvauto
 success "mkvauto built successfully"
 
 # ============================================
-# STEP 9: Install mkvauto
+# STEP 10: Install mkvauto
 # ============================================
 echo ""
 echo -e "${YELLOW}════════════════════════════════════════════════════════════${NC}"
@@ -417,7 +432,7 @@ EOF
 esac
 
 # ============================================
-# STEP 10: Create Update Script
+# STEP 11: Create Update Script
 # ============================================
 if [ "$INSTALL_METHOD" == "2" ]; then
     info "Creating update script..."
