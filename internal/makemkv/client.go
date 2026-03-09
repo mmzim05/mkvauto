@@ -19,9 +19,10 @@ func NewClient(binaryPath string) *Client {
 	}
 }
 
-// ScanDisc scans the disc and returns information about titles
-// statusCh receives status updates during the scan
-func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<- string) (*ScanResult, error) {
+// ScanDisc scans the disc and returns information about titles.
+// statusCh receives human-readable status messages.
+// progressCh receives 0-100 percentage values (may be nil).
+func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<- string, progressCh chan<- float64) (*ScanResult, error) {
 	cmd := exec.CommandContext(ctx, c.binaryPath, "-r", "--progress=-stdout", "info", "dev:"+devicePath)
 
 	// Get stdout pipe to read status messages
@@ -54,6 +55,17 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 		if status, ok := ParseStatusMessage(line); ok && statusCh != nil {
 			select {
 			case statusCh <- status:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			default:
+			}
+		}
+
+		// Check for progress updates
+		if current, total, max, ok := ParseProgress(line); ok && progressCh != nil {
+			pct := CalculatePercentage(current, total, max)
+			select {
+			case progressCh <- pct:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			default:

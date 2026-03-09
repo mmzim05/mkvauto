@@ -66,6 +66,7 @@ type RipCard struct {
 	TitleCursor       int
 	CompletedAt       time.Time
 	Err               error
+	LogLines          []string
 }
 
 // ---------- Messages -----------------------------------------------------------
@@ -124,7 +125,8 @@ type ErrorMsg struct {
 }
 
 type LogMsg struct {
-	Line string
+	DriveID string // empty = global/system log
+	Line    string
 }
 
 type CancelAndEjectMsg struct{}
@@ -224,8 +226,10 @@ type Model struct {
 	activeInput string   // DriveID of focused input card
 
 	// Overlays
-	showLicense bool
-	showPresets bool
+	showLicense      bool
+	showPresets      bool
+	showTitleSelect  bool
+	titleSelectDrive string // DriveID being selected for
 
 	// License input
 	licenseInput  string
@@ -360,26 +364,24 @@ func (m *Model) nextInputCard() string {
 	return ""
 }
 
-// cycleInputCard advances focus to the next input-needing card after activeInput.
+// cycleInputCard cycles focus through all cards + a "none" position (activeInput="").
+// Order: card0 → card1 → ... → "" (none) → card0 → ...
 func (m *Model) cycleInputCard() string {
-	var inputCards []string
-	for _, id := range m.cardOrder {
-		if card, ok := m.ripCards[id]; ok {
-			switch card.State {
-			case CardStateDiscTypeSelect, CardStateSelectingTitles:
-				inputCards = append(inputCards, id)
-			}
-		}
-	}
-	if len(inputCards) == 0 {
+	if len(m.cardOrder) == 0 {
 		return ""
 	}
-	for i, id := range inputCards {
+	if m.activeInput == "" {
+		return m.cardOrder[0]
+	}
+	for i, id := range m.cardOrder {
 		if id == m.activeInput {
-			return inputCards[(i+1)%len(inputCards)]
+			if i+1 < len(m.cardOrder) {
+				return m.cardOrder[i+1]
+			}
+			return "" // wrap to none
 		}
 	}
-	return inputCards[0]
+	return m.cardOrder[0]
 }
 
 // ---------- Update -------------------------------------------------------------
@@ -435,6 +437,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			card.DiskType = msg.Info.DiscType
 			card.State = CardStateRipping
 			card.Status = ""
+			card.Progress = 0
+			card.StartTime = time.Time{}
 		}
 		return m, nil
 
@@ -443,10 +447,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			card.AvailableTitles = msg.Titles
 			card.TitleCursor = 0
 			card.State = CardStateSelectingTitles
-			if m.activeInput == "" {
-				m.activeInput = msg.DriveID
-			}
 		}
+		m.showTitleSelect = true
+		m.titleSelectDrive = msg.DriveID
 		return m, nil
 
 	case RipProgressMsg:
@@ -529,9 +532,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case LogMsg:
-		m.logLines = append(m.logLines, msg.Line)
-		if len(m.logLines) > m.maxLogs {
-			m.logLines = m.logLines[len(m.logLines)-m.maxLogs:]
+		if msg.DriveID != "" {
+			if card, ok := m.ripCards[msg.DriveID]; ok {
+				card.LogLines = append(card.LogLines, msg.Line)
+				if len(card.LogLines) > m.maxLogs {
+					card.LogLines = card.LogLines[len(card.LogLines)-m.maxLogs:]
+				}
+			}
+		} else {
+			m.logLines = append(m.logLines, msg.Line)
+			if len(m.logLines) > m.maxLogs {
+				m.logLines = m.logLines[len(m.logLines)-m.maxLogs:]
+			}
 		}
 		return m, nil
 
@@ -598,6 +610,11 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// License overlay takes priority
 	if m.showLicense {
 		return m.handleLicenseKey(msg)
+	}
+
+	// Title selection overlay
+	if m.showTitleSelect {
+		return m.handleTitleSelectOverlayKey(msg)
 	}
 
 	// Preset manager overlay
@@ -769,6 +786,63 @@ func (m Model) handleDiscTypeKey(card *RipCard, msg tea.KeyMsg) (tea.Model, tea.
 		return m, func() tea.Msg {
 			ch <- sel
 			return nil
+		}
+	}
+	return m, nil
+}
+
+func (m Model) handleTitleSelectOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	card, ok := m.ripCards[m.titleSelectDrive]
+	if !ok {
+		m.showTitleSelect = false
+		m.titleSelectDrive = ""
+		return m, nil
+	}
+
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+
+	case "up", "k":
+		if card.TitleCursor > 0 {
+			card.TitleCursor--
+		}
+
+	case "down", "j":
+		if card.TitleCursor < len(card.AvailableTitles)-1 {
+			card.TitleCursor++
+		}
+
+	case " ":
+		if card.TitleCursor < len(card.AvailableTitles) {
+			card.AvailableTitles[card.TitleCursor].Selected = !card.AvailableTitles[card.TitleCursor].Selected
+		}
+
+	case "a":
+		for i := range card.AvailableTitles {
+			card.AvailableTitles[i].Selected = true
+		}
+
+	case "n":
+		for i := range card.AvailableTitles {
+			card.AvailableTitles[i].Selected = false
+		}
+
+	case "enter":
+		var selectedIDs []int
+		for _, title := range card.AvailableTitles {
+			if title.Selected {
+				selectedIDs = append(selectedIDs, title.ID)
+			}
+		}
+		if len(selectedIDs) > 0 {
+			m.titleSelectionCh <- selectedIDs
+			card.State = CardStateRipping
+			if m.activeInput == card.DriveID {
+				m.activeInput = m.nextInputCard()
+			}
+			m.showTitleSelect = false
+			m.titleSelectDrive = ""
 		}
 	}
 	return m, nil
@@ -1120,6 +1194,11 @@ func (m Model) renderRipCard(card *RipCard, focused bool) string {
 			status = "Scanning disc..."
 		}
 		bodyLines = append(bodyLines, truncate(status, cardInnerWidth))
+		if card.Progress > 0 {
+			barStr := card.ProgressBar.ViewAs(card.Progress / 100.0)
+			bodyLines = append(bodyLines, truncate(barStr, cardInnerWidth))
+			bodyLines = append(bodyLines, fmt.Sprintf("  %.0f%%", card.Progress))
+		}
 
 	case CardStateSelectingTitles:
 		prefix := "  "
@@ -1194,16 +1273,22 @@ func (m Model) renderRipCard(card *RipCard, focused bool) string {
 
 	// Border color
 	borderColor := lipgloss.Color("240") // default gray
-	if focused && (card.State == CardStateDiscTypeSelect || card.State == CardStateSelectingTitles) {
-		borderColor = lipgloss.Color("205") // magenta = focused input
-	} else if card.State == CardStateDiscTypeSelect || card.State == CardStateSelectingTitles {
-		borderColor = lipgloss.Color("226") // yellow = needs input, not focused
-	} else if card.State == CardStateComplete {
+	if card.State == CardStateComplete {
 		borderColor = lipgloss.Color("82") // green
 	} else if card.State == CardStateError {
 		borderColor = lipgloss.Color("196") // red
+	} else if card.State == CardStateDiscTypeSelect || card.State == CardStateSelectingTitles {
+		if focused {
+			borderColor = lipgloss.Color("205") // magenta = focused input
+		} else {
+			borderColor = lipgloss.Color("226") // yellow = needs input, not focused
+		}
 	} else if card.State == CardStateRipping || card.State == CardStateScanning {
-		borderColor = lipgloss.Color("39") // blue
+		if focused {
+			borderColor = lipgloss.Color("205") // magenta = focused
+		} else {
+			borderColor = lipgloss.Color("39") // blue = active but not focused
+		}
 	}
 
 	content := headerLine + "\n" + strings.Join(bodyLines, "\n")
@@ -1292,6 +1377,8 @@ func (m Model) View() string {
 		sections = append(sections, m.renderLicensePrompt())
 	} else if m.showPresets {
 		sections = append(sections, m.renderPresetManager())
+	} else if m.showTitleSelect {
+		sections = append(sections, m.renderTitleSelection())
 	} else {
 		sections = append(sections, m.renderRipSection())
 	}
@@ -1600,24 +1687,40 @@ func (m Model) renderEncodingSection() string {
 // ---------- Log section --------------------------------------------------------
 
 func (m Model) renderLogSection(usedLines int) string {
-	if len(m.logLines) == 0 {
-		return ""
+	logStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	dim := lipgloss.NewStyle().Faint(true)
+
+	// Pick log source: focused card's log, or global
+	var logLines []string
+	var label string
+	if m.activeInput != "" {
+		if card, ok := m.ripCards[m.activeInput]; ok {
+			logLines = card.LogLines
+			label = shortDevice(m.activeInput)
+		}
+	}
+	if logLines == nil {
+		logLines = m.logLines
+		label = "system"
 	}
 
-	logStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	if len(logLines) == 0 {
+		return "\n" + dim.Render(fmt.Sprintf("[ %s log — no entries ]", label))
+	}
 
-	availableLogLines := m.height - usedLines - 1
+	availableLogLines := m.height - usedLines - 2
 	if availableLogLines < 5 {
 		availableLogLines = 5
 	}
 
 	start := 0
-	if len(m.logLines) > availableLogLines {
-		start = len(m.logLines) - availableLogLines
+	if len(logLines) > availableLogLines {
+		start = len(logLines) - availableLogLines
 	}
 
 	var lines []string
-	for _, line := range m.logLines[start:] {
+	lines = append(lines, dim.Render(fmt.Sprintf("[ %s log ]", label)))
+	for _, line := range logLines[start:] {
 		if len(line) > m.width-2 {
 			line = line[:m.width-5] + "..."
 		}
@@ -1625,6 +1728,58 @@ func (m Model) renderLogSection(usedLines int) string {
 	}
 
 	return "\n" + strings.Join(lines, "\n")
+}
+
+// ---------- Title selection overlay --------------------------------------------
+
+func (m Model) renderTitleSelection() string {
+	card, ok := m.ripCards[m.titleSelectDrive]
+	if !ok {
+		return "No title data."
+	}
+
+	hl := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+	dim := lipgloss.NewStyle().Faint(true)
+	bold := lipgloss.NewStyle().Bold(true)
+	check := lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
+
+	var lines []string
+	lines = append(lines, bold.Render("SELECT TITLES"))
+
+	driveLabel := card.DriveID
+	if card.DiskName != "" {
+		driveLabel = fmt.Sprintf("%s  —  %s", card.DriveID, card.DiskName)
+	}
+	lines = append(lines, dim.Render(driveLabel))
+	lines = append(lines, "")
+
+	if len(card.AvailableTitles) == 0 {
+		lines = append(lines, dim.Render("No titles available."))
+	} else {
+		for i, title := range card.AvailableTitles {
+			checkbox := "[ ]"
+			if title.Selected {
+				checkbox = check.Render("[✓]")
+			}
+			cursor := "  "
+			if i == card.TitleCursor {
+				cursor = "→ "
+			}
+			meta := ""
+			if title.Duration != "" && title.Size != "" {
+				meta = fmt.Sprintf("  %s  %s", title.Duration, title.Size)
+			} else if title.Duration != "" {
+				meta = fmt.Sprintf("  %s", title.Duration)
+			}
+			row := fmt.Sprintf("%s%s %s%s", cursor, checkbox, title.Name, meta)
+			if i == card.TitleCursor {
+				row = hl.Render(row)
+			}
+			lines = append(lines, row)
+		}
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // ---------- Controls -----------------------------------------------------------
@@ -1643,6 +1798,8 @@ func (m Model) renderControls() string {
 		} else {
 			controls = "[Type key]  [Enter] Activate  [Ctrl+C] Quit"
 		}
+	} else if m.showTitleSelect {
+		controls = "[↑↓/JK] Navigate  [Space] Toggle  [A] All  [N] None  [Enter] Confirm  [Q] Quit"
 	} else if m.showPresets {
 		switch m.presetMgrView {
 		case presetInstall:

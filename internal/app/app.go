@@ -40,9 +40,10 @@ type App struct {
 	discTypeRespCh   chan disk.DiscSelection
 	licenseRespCh    chan string
 	presetAssignCh   chan ui.PresetAssignment
-	activeDrives     map[string]bool               // Drives currently being processed
+	activeDrives     map[string]bool // Drives currently being processed
 	activeDrivesMu   sync.Mutex
 	interactionMu    sync.Mutex // Serializes user-interaction steps (disc type, title select)
+	scanMu           sync.Mutex // Serializes makemkvcon scan (info) invocations — prevents concurrent scans from interfering
 	program          *tea.Program
 	logFile          *os.File
 }
@@ -155,6 +156,24 @@ func (a *App) Run() error {
 			fmt.Fprintf(logFile, "WARNING: mount failed: %v\n", err)
 			fmt.Printf("Warning: could not mount %s: %v\n", mount.URI, err)
 		}
+	}
+
+	// Resolve smb:// URIs in raw_dir / encoded_dir via GVFS (gio mount, no root needed)
+	if network.IsSMBPath(a.config.RawDir) {
+		resolved, err := network.ResolveSMBPath(a.config.RawDir)
+		if err != nil {
+			return fmt.Errorf("could not mount raw_dir: %w", err)
+		}
+		fmt.Fprintf(logFile, "raw_dir %s → %s\n", a.config.RawDir, resolved)
+		a.config.RawDir = resolved
+	}
+	if network.IsSMBPath(a.config.EncodedDir) {
+		resolved, err := network.ResolveSMBPath(a.config.EncodedDir)
+		if err != nil {
+			return fmt.Errorf("could not mount encoded_dir: %w", err)
+		}
+		fmt.Fprintf(logFile, "encoded_dir %s → %s\n", a.config.EncodedDir, resolved)
+		a.config.EncodedDir = resolved
 	}
 
 	// Ensure output directories exist (after mounts, so network paths are accessible)
@@ -484,18 +503,38 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 	// Release lock immediately after disc type selection so another drive can prompt
 	a.interactionMu.Unlock()
 
-	// Create status channel for scan updates
+	// Create status + progress channels for scan phase
 	scanStatusCh := make(chan string, 10)
+	scanProgressCh := make(chan float64, 10)
 	go func() {
 		for status := range scanStatusCh {
-			// Prefix with "Scan: " to make it clear this is the initial scan
 			program.Send(ui.StatusUpdateMsg{DriveID: disc.Device, Status: "Scan: " + status})
 		}
 	}()
+	go func() {
+		for pct := range scanProgressCh {
+			program.Send(ui.RipProgressMsg{
+				DriveID:      disc.Device,
+				Progress:     pct,
+				CurrentTitle: 0,
+				TotalTitles:  0,
+			})
+		}
+	}()
+
+	// Serialize scan step: only one makemkvcon info process runs at a time.
+	// Running concurrent scans on different drives can cause MakeMKV to interfere
+	// with itself (shared settings file, internal drive enumeration, etc.).
+	if !a.scanMu.TryLock() {
+		program.Send(ui.StatusUpdateMsg{DriveID: disc.Device, Status: "Waiting for other drive to finish scanning..."})
+		a.scanMu.Lock()
+	}
 
 	// Scan disc with MakeMKV
-	scanResult, err := a.makemkvClient.ScanDisc(ripCtx, disc.Device, scanStatusCh)
+	scanResult, err := a.makemkvClient.ScanDisc(ripCtx, disc.Device, scanStatusCh, scanProgressCh)
+	a.scanMu.Unlock()
 	close(scanStatusCh)
+	close(scanProgressCh)
 
 	if err != nil {
 		// Check if context was cancelled (manual cancellation)
@@ -577,14 +616,14 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 		program.Send(ui.StatusUpdateMsg{DriveID: disc.Device, Status: "Looking up movie on TMDB..."})
 		info, err := a.tmdbClient.GetMovieInfo(scanResult.DiscName)
 		if err != nil {
-			logCh <- fmt.Sprintf("TMDB lookup failed: %v (using disc name)", err)
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: fmt.Sprintf("TMDB lookup failed: %v (using disc name)", err)})
 		} else if info == nil {
-			logCh <- fmt.Sprintf("No TMDB match found (using disc name)")
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: "No TMDB match found (using disc name)"})
 		} else {
 			movieInfo = info
 			folderName = disk.SanitizeFilename(info.FolderName)
-			logCh <- fmt.Sprintf("TMDB match: %s -> %s", scanResult.DiscName, folderName)
-			logCh <- fmt.Sprintf("TMDB URL: %s", info.WebURL)
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: fmt.Sprintf("TMDB match: %s -> %s", scanResult.DiscName, folderName)})
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: fmt.Sprintf("TMDB URL: %s", info.WebURL)})
 		}
 	}
 
@@ -596,9 +635,9 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 	if movieInfo != nil && a.tmdbClient != nil {
 		program.Send(ui.StatusUpdateMsg{DriveID: disc.Device, Status: "Downloading movie artwork from TMDB..."})
 		if err := a.tmdbClient.DownloadMovieAssets(movieInfo, encodedFolder); err != nil {
-			logCh <- fmt.Sprintf("Failed to download TMDB assets: %v", err)
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: fmt.Sprintf("Failed to download TMDB assets: %v", err)})
 		} else {
-			logCh <- "Downloaded movie artwork and info to encoded folder"
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: "Downloaded movie artwork and info to encoded folder"})
 		}
 	}
 
@@ -638,11 +677,10 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 				// Check if it's a status line and send to TUI
 				if strings.HasPrefix(line, "STATUS: ") {
 					status := strings.TrimPrefix(line, "STATUS: ")
-					// Prefix with "Rip: " to distinguish from scan phase
 					program.Send(ui.StatusUpdateMsg{DriveID: disc.Device, Status: "Rip: " + status})
 				}
-				// Also send to main log channel
-				logCh <- line
+				// Route to per-drive log
+				program.Send(ui.LogMsg{DriveID: disc.Device, Line: line})
 			}
 		}()
 
