@@ -149,9 +149,12 @@ func (hb *HandBrake) buildArgs(item *QueueItem) []string {
 	var profile config.HandBrakeProfile
 
 	// Select profile based on disc type
-	if item.DiscType == disk.DiscTypeBluRay {
+	switch item.DiscType {
+	case disk.DiscTypeBluRay:
 		profile = hb.config.HandBrake.BluRay
-	} else {
+	case disk.DiscTypeUHD4K:
+		profile = hb.config.HandBrake.UHD4K
+	default:
 		profile = hb.config.HandBrake.DVD
 	}
 
@@ -160,20 +163,19 @@ func (hb *HandBrake) buildArgs(item *QueueItem) []string {
 		"-o", item.DestPath,
 	}
 
-	// Use preset file if specified
+	// Apply preset — custom file takes priority, then built-in by name
 	if profile.PresetFile != "" {
-		// Build full path from presets directory
 		presetPath := profile.PresetFile
 		if hb.config.HandBrake.PresetsDir != "" {
 			presetPath = hb.config.HandBrake.PresetsDir + "/" + profile.PresetFile
 		}
-
 		args = append(args, "--preset-import-file", presetPath)
-
-		// If preset_name is specified, use it. Otherwise HandBrake will use the first preset in the file
 		if profile.PresetName != "" {
 			args = append(args, "--preset", profile.PresetName)
 		}
+	} else if profile.PresetName != "" {
+		// Built-in HandBrake preset selected by name
+		args = append(args, "-Z", profile.PresetName)
 	}
 
 	// Override audio languages if specified

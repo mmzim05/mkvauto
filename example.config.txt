@@ -1,9 +1,32 @@
-output_dir: "/path/to/output"
+# Directory where raw ripped MKV files are stored.
+raw_dir: "/path/to/raw"
+
+# Directory where encoded/transcoded files are stored.
+encoded_dir: "/path/to/encoded"
+
+# Optional: network drives to mount before ripping starts.
+# Requires mount.cifs (for SMB) or mount (for NFS) — usually needs sudo or /etc/fstab user option.
+# mounts:
+#   - type: smb
+#     uri: "//192.168.1.100/movies"
+#     mount_point: "/mnt/nas"
+#     options: "username=user,password=pass,uid=1000,gid=1000,iocharset=utf8"
+#   - type: nfs
+#     uri: "192.168.1.100:/exports/media"
+#     mount_point: "/mnt/nfs"
+#     options: "rw,soft,timeo=30"
 
 discord_webhook: "https://discord.com/api/webhooks/YOUR_WEBHOOK_URL"
 
+# Single drive (simple config):
 drive:
   path: "/dev/sr0"
+
+# Multiple drives (for ripping from more than one drive simultaneously):
+# drive:
+#   paths:
+#     - "/dev/sr0"
+#     - "/dev/sr1"
 
 thresholds:
   movie_min_minutes: 60
@@ -11,6 +34,8 @@ thresholds:
 
 makemkv:
   binary_path: "makemkvcon"
+  # No license key here. If MakeMKV is not activated, the TUI will prompt you
+  # on startup and write the key directly to ~/.MakeMKV/settings.conf.
 
 handbrake:
   binary_path: "HandBrakeCLI"
@@ -31,3 +56,18 @@ handbrake:
     # preset_name: "PresetName"         # Optional - specify if file has multiple presets
     audio_languages: ["eng"]            # Audio languages to include
     subtitle_languages: ["eng", "spa"]  # Can specify multiple languages
+
+  # 4K UHD encoding preset
+  uhd4k:
+    preset_file: "uhd4k.json"           # Preset file for 4K UHD discs
+    # preset_name: "PresetName"
+    audio_languages: ["eng"]
+    subtitle_languages: ["eng"]
+
+# Skip encoding (rip-only mode) per disc type.
+# When true, ripped files are saved to raw_dir but NOT added to the
+# transcoding queue. Useful if you want to keep lossless MKV files.
+skip_encoding:
+  bluray: false   # Set to true to skip encoding Blu-ray discs
+  dvd: false      # Set to true to skip encoding DVDs
+  uhd4k: false    # Set to true to skip encoding 4K UHD discs (common for preserving HDR)

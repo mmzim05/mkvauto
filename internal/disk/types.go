@@ -9,6 +9,7 @@ type DiscType int
 const (
 	DiscTypeDVD DiscType = iota
 	DiscTypeBluRay
+	DiscTypeUHD4K
 )
 
 func (dt DiscType) String() string {
@@ -17,6 +18,8 @@ func (dt DiscType) String() string {
 		return "DVD"
 	case DiscTypeBluRay:
 		return "Blu-ray"
+	case DiscTypeUHD4K:
+		return "4K UHD"
 	default:
 		return "Unknown"
 	}
@@ -28,11 +31,19 @@ type DetectedDisc struct {
 	DiscType DiscType
 }
 
-// DetectDiscType determines if a disc is DVD or Blu-ray
-// This can be called after MakeMKV has scanned the disc
+// DiscSelection is the user's per-disc answer to both "what type?" and "transcode?".
+type DiscSelection struct {
+	Type      DiscType
+	Transcode bool // false = rip only, do not add to encoding queue
+}
+
+// DetectDiscTypeFromInfo determines the disc type from MakeMKV scan output.
+// Note: when the user manually selects a disc type this function is not used.
 func DetectDiscTypeFromInfo(info string) DiscType {
-	// Look for indicators in the MakeMKV output
 	infoLower := strings.ToLower(info)
+	if strings.Contains(infoLower, "uhd") || strings.Contains(infoLower, "4k") {
+		return DiscTypeUHD4K
+	}
 	if strings.Contains(infoLower, "blu-ray") || strings.Contains(infoLower, "bd") {
 		return DiscTypeBluRay
 	}

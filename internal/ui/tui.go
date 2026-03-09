@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,27 +12,34 @@ import (
 	"github.com/charmbracelet/bubbles/progress"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/makemkv"
+	"github.com/mmzim/mkvauto/internal/setup"
 )
 
-type RipState int
+// ---------- CardState ----------------------------------------------------------
+
+type CardState int
 
 const (
-	StateWaiting RipState = iota
-	StateScanning
-	StateMultiDiscPrompt
-	StateSelectingTitles
-	StateRipping
-	StateComplete
-	StateError
+	CardStateWaiting CardState = iota
+	CardStateDiscTypeSelect // inline: transcode Y/N then disc type 1/2/3
+	CardStateScanning
+	CardStateSelectingTitles
+	CardStateRipping
+	CardStateComplete // auto-removed after 5s
+	CardStateError
 )
+
+// ---------- Data types ---------------------------------------------------------
 
 type DiskInfo struct {
 	Name     string
 	DiscType string
 }
 
-// Title represents a disc title for selection
+// Title represents a disc title for selection.
 type Title struct {
 	ID       int
 	Name     string
@@ -40,105 +48,200 @@ type Title struct {
 	Selected bool
 }
 
-// Messages for bubbletea
-type DiskInsertedMsg struct{}
+// RipCard holds state for one drive's rip lifecycle.
+type RipCard struct {
+	DriveID           string
+	State             CardState
+	Status            string
+	DiskName          string
+	DiskType          string
+	Progress          float64
+	CurrentTitle      int
+	TotalTitles       int
+	ETA               string
+	StartTime         time.Time
+	ProgressBar       progress.Model
+	DiscTypeChosen    bool
+	AvailableTitles   []Title
+	TitleCursor       int
+	CompletedAt       time.Time
+	Err               error
+}
+
+// ---------- Messages -----------------------------------------------------------
+
+// ripCardExpiredMsg is sent 5 s after a card enters CardStateComplete.
+type ripCardExpiredMsg struct{ DriveID string }
+
+// DiscDetectedMsg is sent immediately when a disc is detected (before acquiring
+// the interaction lock), so the card appears right away in CardStateWaiting.
+type DiscDetectedMsg struct{ DriveID string }
+
+type DiskInsertedMsg struct{ DriveID string }
+
 type ScanCompleteMsg struct {
-	Info DiskInfo
+	DriveID string
+	Info    DiskInfo
 }
+
 type StatusUpdateMsg struct {
-	Status string
+	DriveID string
+	Status  string
 }
+
 type ShowTitleSelectionMsg struct {
-	Titles []Title
+	DriveID string
+	Titles  []Title
 }
+
 type TitlesSelectedMsg struct {
 	SelectedIDs []int
 }
+
 type RipProgressMsg struct {
+	DriveID      string
 	Progress     float64
 	CurrentTitle int
 	TotalTitles  int
 }
-type RipCompleteMsg struct{}
+
+type RipCompleteMsg struct{ DriveID string }
+
 type EncodeProgressMsg struct {
 	ItemID   string
 	Progress float64
 }
+
 type EncodeCompleteMsg struct {
 	ItemID string
 }
+
 type QueueUpdateMsg struct{}
+
 type ErrorMsg struct {
-	Err error
+	DriveID string
+	Err     error
 }
+
 type LogMsg struct {
 	Line string
 }
+
 type CancelAndEjectMsg struct{}
 type ScanForMissingMsg struct{}
 
-// Multi-disc messages
-type ShowMultiDiscPromptMsg struct {
-	DiscName   string
-	BaseName   string
-	DiscNumber int
-}
-type MultiDiscResponseMsg struct {
-	TotalDiscs int // 0 means not a multi-disc set (single disc)
+// License messages
+type ShowLicensePromptMsg struct{}
+type LicenseActivatedMsg struct{}
+
+// ShowDiscTypeSelectionMsg kept for backwards compatibility (not used in card model).
+type ShowDiscTypeSelectionMsg struct{}
+
+// ---------- Preset types -------------------------------------------------------
+
+// PresetInfo holds the current preset assignment for a disc type.
+type PresetInfo struct {
+	File string // preset_file value (empty for built-in)
+	Name string // preset_name value
 }
 
-// Editor messages
+// PresetAssignment is sent from the TUI to app.go when the user assigns a preset.
+type PresetAssignment struct {
+	DiscType disk.DiscType
+	File     string
+	Name     string
+}
+
+// PresetOptions groups preset-manager configuration for NewModel.
+type PresetOptions struct {
+	ConfigPath  string
+	HBBinary    string
+	Assignments [3]PresetInfo // index 0=Blu-ray, 1=DVD, 2=4K UHD
+	AssignCh    chan<- PresetAssignment
+}
+
+// Preset manager sub-view constants
+const (
+	presetOverview = 0
+	presetPicker   = 1
+	presetInstall  = 2
+)
+
+// Preset manager messages
+type OpenPresetManagerMsg struct{}
+
+type PresetDataMsg struct {
+	Custom  []setup.PresetEntry
+	Builtin []setup.PresetEntry
+	Err     error
+}
+
+type presetFileInstalledMsg struct {
+	name   string
+	custom []setup.PresetEntry
+}
+
+type presetFileDeletedMsg struct {
+	name   string
+	custom []setup.PresetEntry
+	err    error
+}
+
 type editorFinishedMsg struct{ err error }
 
-// openConfigInEditor opens the config file in a separate window
+// ---------- Commands -----------------------------------------------------------
+
+func loadPresetsCmd(hbBinary string) tea.Cmd {
+	return func() tea.Msg {
+		custom, err := setup.ListCustomPresets()
+		builtin, builtinErr := setup.ListBuiltinPresets(hbBinary)
+		if err == nil {
+			err = builtinErr
+		}
+		return PresetDataMsg{Custom: custom, Builtin: builtin, Err: err}
+	}
+}
+
 func openConfigInEditor() tea.Cmd {
 	return func() tea.Msg {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return editorFinishedMsg{err: err}
 		}
-
 		configPath := filepath.Join(home, ".config", "mkvauto", "config.yaml")
-
-		// Use xdg-open to open in default application (separate window)
 		cmd := exec.Command("xdg-open", configPath)
-		err = cmd.Start() // Don't wait for it to finish
+		err = cmd.Start()
 		return editorFinishedMsg{err: err}
 	}
 }
 
-type Model struct {
-	// Ripping state
-	ripState      RipState
-	ripStatus     string // Current operation status (e.g., "Opening disc...", "Processing titles...")
-	diskInfo      DiskInfo
-	ripProgress   float64
-	currentTitle  int
-	totalTitles   int
-	ripPaused     bool
-	ripStartTime  time.Time
-	ripETA        string
+// ---------- Model --------------------------------------------------------------
 
-	// Title selection
-	availableTitles []Title
-	selectedCursor  int
+type Model struct {
+	// Card map
+	ripCards    map[string]*RipCard
+	cardOrder   []string // stable insertion order
+	activeInput string   // DriveID of focused input card
+
+	// Overlays
+	showLicense bool
+	showPresets bool
+
+	// License input
+	licenseInput  string
+	licenseManual bool // true when opened manually via K, allows Esc cancel
+	licenseRespCh chan<- string
+
+	// Response channels (serialized by interactionMu in app.go)
+	discTypeRespCh   chan<- disk.DiscSelection
 	titleSelectionCh chan<- []int
 
-	// Multi-disc
-	multiDiscBaseName   string
-	multiDiscNumber     int
-	multiDiscInput      string
-	multiDiscResponseCh chan<- int
-
 	// Encoding state
-	encodeQueue      *encode.Queue
-	currentEncode    *encode.QueueItem
-	encodePaused     bool
-	encodeStartTime  time.Time
-	encodeETA        string
-
-	// UI components
-	ripProgressBar    progress.Model
+	encodeQueue       *encode.Queue
+	currentEncode     *encode.QueueItem
+	encodePaused      bool
+	encodeStartTime   time.Time
+	encodeETA         string
 	encodeProgressBar progress.Model
 
 	// Controls
@@ -154,7 +257,21 @@ type Model struct {
 	// Config
 	outputDir string
 
-	// Error
+	// Preset manager
+	presetMgrView      int
+	presetMgrCursor    int
+	presetPickerCursor int
+	presetAssignTarget disk.DiscType
+	presetCustomList   []setup.PresetEntry
+	presetBuiltinList  []setup.PresetEntry
+	presetAssignments  [3]PresetInfo
+	presetDropBuf      string
+	presetStatusMsg    string
+	configPath         string
+	hbBinary           string
+	presetAssignCh     chan<- PresetAssignment
+
+	// Global error (non-drive-specific)
 	err error
 
 	// Window size
@@ -162,16 +279,27 @@ type Model struct {
 	height int
 }
 
-func NewModel(queue *encode.Queue, workerControl chan encode.WorkerControl, titleSelectionCh chan<- []int, outputDir string, cancelRipCh chan<- struct{}, scanRequestCh chan<- struct{}, multiDiscResponseCh chan<- int) Model {
+func NewModel(
+	queue *encode.Queue,
+	workerControl chan encode.WorkerControl,
+	titleSelectionCh chan<- []int,
+	outputDir string,
+	cancelRipCh chan<- struct{},
+	scanRequestCh chan<- struct{},
+	discTypeRespCh chan<- disk.DiscSelection,
+	licenseRespCh chan<- string,
+	presetOpts PresetOptions,
+) Model {
 	return Model{
-		ripState:            StateWaiting,
-		encodeQueue:         queue,
-		workerControl:       workerControl,
-		titleSelectionCh:    titleSelectionCh,
-		cancelRipCh:         cancelRipCh,
-		scanRequestCh:       scanRequestCh,
-		multiDiscResponseCh: multiDiscResponseCh,
-		ripProgressBar:      progress.New(progress.WithDefaultGradient()),
+		ripCards:         make(map[string]*RipCard),
+		cardOrder:        []string{},
+		encodeQueue:      queue,
+		workerControl:    workerControl,
+		titleSelectionCh: titleSelectionCh,
+		cancelRipCh:      cancelRipCh,
+		scanRequestCh:    scanRequestCh,
+		discTypeRespCh:   discTypeRespCh,
+		licenseRespCh:       licenseRespCh,
 		encodeProgressBar:   progress.New(progress.WithDefaultGradient()),
 		showLogs:            false,
 		logLines:            make([]string, 0),
@@ -179,12 +307,82 @@ func NewModel(queue *encode.Queue, workerControl chan encode.WorkerControl, titl
 		outputDir:           outputDir,
 		width:               80,
 		height:              24,
+		configPath:          presetOpts.ConfigPath,
+		hbBinary:            presetOpts.HBBinary,
+		presetAssignments:   presetOpts.Assignments,
+		presetAssignCh:      presetOpts.AssignCh,
 	}
 }
 
 func (m Model) Init() tea.Cmd {
 	return nil
 }
+
+// ---------- Card helpers -------------------------------------------------------
+
+func (m *Model) getOrCreateCard(driveID string) *RipCard {
+	if card, ok := m.ripCards[driveID]; ok {
+		return card
+	}
+	card := &RipCard{
+		DriveID:     driveID,
+		State:       CardStateWaiting,
+		ProgressBar: progress.New(progress.WithDefaultGradient()),
+	}
+	m.ripCards[driveID] = card
+	m.cardOrder = append(m.cardOrder, driveID)
+	return card
+}
+
+func (m *Model) removeCard(driveID string) {
+	delete(m.ripCards, driveID)
+	for i, id := range m.cardOrder {
+		if id == driveID {
+			m.cardOrder = append(m.cardOrder[:i], m.cardOrder[i+1:]...)
+			break
+		}
+	}
+	if m.activeInput == driveID {
+		m.activeInput = m.nextInputCard()
+	}
+}
+
+// nextInputCard returns the first card in insertion order that needs input.
+func (m *Model) nextInputCard() string {
+	for _, id := range m.cardOrder {
+		if card, ok := m.ripCards[id]; ok {
+			switch card.State {
+			case CardStateDiscTypeSelect, CardStateSelectingTitles:
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// cycleInputCard advances focus to the next input-needing card after activeInput.
+func (m *Model) cycleInputCard() string {
+	var inputCards []string
+	for _, id := range m.cardOrder {
+		if card, ok := m.ripCards[id]; ok {
+			switch card.State {
+			case CardStateDiscTypeSelect, CardStateSelectingTitles:
+				inputCards = append(inputCards, id)
+			}
+		}
+	}
+	if len(inputCards) == 0 {
+		return ""
+	}
+	for i, id := range inputCards {
+		if id == m.activeInput {
+			return inputCards[(i+1)%len(inputCards)]
+		}
+	}
+	return inputCards[0]
+}
+
+// ---------- Update -------------------------------------------------------------
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -196,102 +394,122 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case ShowLicensePromptMsg:
+		m.showLicense = true
+		m.licenseInput = ""
+		return m, nil
+
+	case LicenseActivatedMsg:
+		m.showLicense = false
+		return m, nil
+
+	case DiscDetectedMsg:
+		// Create card in waiting state without stealing focus.
+		// Used for startup cards and pre-lock detection.
+		m.getOrCreateCard(msg.DriveID)
+		return m, nil
+
 	case DiskInsertedMsg:
-		m.ripState = StateScanning
-		m.ripStatus = "Initializing scan..."
+		card := m.getOrCreateCard(msg.DriveID)
+		card.State = CardStateDiscTypeSelect
+		card.Status = ""
+		card.DiscTypeChosen = false
+		if m.activeInput == "" {
+			m.activeInput = msg.DriveID
+		}
+		return m, nil
+
+	case ShowDiscTypeSelectionMsg:
+		// Legacy message – ignored in card model
 		return m, nil
 
 	case StatusUpdateMsg:
-		m.ripStatus = msg.Status
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			card.Status = msg.Status
+		}
 		return m, nil
 
 	case ScanCompleteMsg:
-		m.diskInfo = msg.Info
-		m.ripState = StateRipping
-		m.ripStatus = ""
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			card.DiskName = msg.Info.Name
+			card.DiskType = msg.Info.DiscType
+			card.State = CardStateRipping
+			card.Status = ""
+		}
 		return m, nil
 
 	case ShowTitleSelectionMsg:
-		m.availableTitles = msg.Titles
-		m.selectedCursor = 0
-		m.ripState = StateSelectingTitles
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			card.AvailableTitles = msg.Titles
+			card.TitleCursor = 0
+			card.State = CardStateSelectingTitles
+			if m.activeInput == "" {
+				m.activeInput = msg.DriveID
+			}
+		}
 		return m, nil
 
 	case RipProgressMsg:
-		// Initialize start time if this is the first progress update
-		if m.ripProgress == 0 && msg.Progress > 0 {
-			m.ripStartTime = time.Now()
-		}
-
-		m.ripProgress = msg.Progress
-		m.currentTitle = msg.CurrentTitle
-		m.totalTitles = msg.TotalTitles
-
-		// Calculate ETA
-		if msg.Progress > 0 && msg.Progress < 100 {
-			elapsed := time.Since(m.ripStartTime).Seconds()
-			totalEstimated := elapsed / (msg.Progress / 100.0)
-			remaining := totalEstimated - elapsed
-
-			if remaining > 0 {
-				remainingDuration := time.Duration(remaining) * time.Second
-				hours := int(remainingDuration.Hours())
-				minutes := int(remainingDuration.Minutes()) % 60
-				seconds := int(remainingDuration.Seconds()) % 60
-
-				if hours > 0 {
-					m.ripETA = fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
-				} else if minutes > 0 {
-					m.ripETA = fmt.Sprintf("%dm %ds", minutes, seconds)
-				} else {
-					m.ripETA = fmt.Sprintf("%ds", seconds)
-				}
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			if card.Progress == 0 && msg.Progress > 0 {
+				card.StartTime = time.Now()
 			}
-		} else if msg.Progress >= 100 {
-			m.ripETA = "Complete"
+			card.Progress = msg.Progress
+			card.CurrentTitle = msg.CurrentTitle
+			card.TotalTitles = msg.TotalTitles
+			if msg.Progress > 0 && msg.Progress < 100 {
+				card.ETA = calcETA(card.StartTime, msg.Progress)
+			} else if msg.Progress >= 100 {
+				card.ETA = "Done"
+			}
 		}
-
 		return m, nil
 
 	case RipCompleteMsg:
-		m.ripState = StateComplete
-		m.ripProgress = 100.0
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			card.State = CardStateComplete
+			card.Progress = 100.0
+			card.CompletedAt = time.Now()
+			driveID := msg.DriveID
+			return m, tea.Tick(5*time.Second, func(t time.Time) tea.Msg {
+				return ripCardExpiredMsg{DriveID: driveID}
+			})
+		}
+		return m, nil
+
+	case ripCardExpiredMsg:
+		// Reset card to waiting state rather than removing it, so the
+		// drive card persists for the next disc insertion.
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			card.State = CardStateWaiting
+			card.Status = ""
+			card.DiskName = ""
+			card.DiskType = ""
+			card.Progress = 0
+			card.CurrentTitle = 0
+			card.TotalTitles = 0
+			card.ETA = ""
+			card.Err = nil
+			card.DiscTypeChosen = false
+		}
 		return m, nil
 
 	case EncodeProgressMsg:
-		// Initialize start time if this is the first progress update
-		if m.currentEncode == nil || m.currentEncode.Progress == 0 && msg.Progress > 0 {
+		if m.currentEncode == nil || (m.currentEncode.Progress == 0 && msg.Progress > 0) {
 			m.encodeStartTime = time.Now()
 		}
-
-		// Update progress in queue
 		m.encodeQueue.UpdateProgress(msg.ItemID, msg.Progress)
 		m.currentEncode = m.encodeQueue.GetCurrent()
-
-		// Calculate ETA
 		if m.currentEncode != nil && msg.Progress > 0 && msg.Progress < 100 {
 			elapsed := time.Since(m.encodeStartTime).Seconds()
-			totalEstimated := elapsed / (msg.Progress / 100.0)
-			remaining := totalEstimated - elapsed
-
+			total := elapsed / (msg.Progress / 100.0)
+			remaining := total - elapsed
 			if remaining > 0 {
-				remainingDuration := time.Duration(remaining) * time.Second
-				hours := int(remainingDuration.Hours())
-				minutes := int(remainingDuration.Minutes()) % 60
-				seconds := int(remainingDuration.Seconds()) % 60
-
-				if hours > 0 {
-					m.encodeETA = fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
-				} else if minutes > 0 {
-					m.encodeETA = fmt.Sprintf("%dm %ds", minutes, seconds)
-				} else {
-					m.encodeETA = fmt.Sprintf("%ds", seconds)
-				}
+				m.encodeETA = formatETA(time.Duration(remaining) * time.Second)
 			}
 		} else if m.currentEncode != nil && msg.Progress >= 100 {
 			m.encodeETA = "Complete"
 		}
-
 		return m, nil
 
 	case EncodeCompleteMsg:
@@ -299,193 +517,121 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ErrorMsg:
-		m.err = msg.Err
-		m.ripState = StateError
+		if card, ok := m.ripCards[msg.DriveID]; ok {
+			card.Err = msg.Err
+			card.State = CardStateError
+		} else {
+			m.err = msg.Err
+		}
 		return m, nil
 
 	case QueueUpdateMsg:
-		// Refresh queue display
 		return m, nil
 
 	case LogMsg:
-		// Add log line
 		m.logLines = append(m.logLines, msg.Line)
-		// Keep only last maxLogs lines
 		if len(m.logLines) > m.maxLogs {
 			m.logLines = m.logLines[len(m.logLines)-m.maxLogs:]
 		}
 		return m, nil
 
 	case CancelAndEjectMsg:
-		// Send cancel signal
 		select {
 		case m.cancelRipCh <- struct{}{}:
 		default:
 		}
-
-		// Reset to waiting state
-		m.ripState = StateWaiting
-		m.ripStatus = ""
-		m.ripProgress = 0
-		m.currentTitle = 0
-		m.totalTitles = 0
-		m.ripETA = ""
 		return m, nil
 
 	case ScanForMissingMsg:
-		// Trigger scan for missing encodes
 		select {
 		case m.scanRequestCh <- struct{}{}:
 		default:
 		}
 		return m, nil
 
-	case ShowMultiDiscPromptMsg:
-		m.ripState = StateMultiDiscPrompt
-		m.multiDiscBaseName = msg.BaseName
-		m.multiDiscNumber = msg.DiscNumber
-		m.multiDiscInput = ""
-		m.diskInfo.Name = msg.DiscName
-		return m, nil
-
-	case MultiDiscResponseMsg:
-		// Response sent, move back to scanning/ripping
-		m.ripState = StateScanning
-		return m, nil
-
 	case editorFinishedMsg:
-		// Editor closed, just continue
+		return m, nil
+
+	case OpenPresetManagerMsg:
+		m.showPresets = true
+		m.presetMgrView = presetOverview
+		m.presetMgrCursor = 0
+		m.presetDropBuf = ""
+		m.presetStatusMsg = ""
+		return m, loadPresetsCmd(m.hbBinary)
+
+	case PresetDataMsg:
+		if msg.Err != nil {
+			m.presetStatusMsg = fmt.Sprintf("Error loading presets: %v", msg.Err)
+		}
+		m.presetCustomList = msg.Custom
+		m.presetBuiltinList = msg.Builtin
+		return m, nil
+
+	case presetFileInstalledMsg:
+		m.presetCustomList = msg.custom
+		m.presetStatusMsg = fmt.Sprintf("Installed: %s", msg.name)
+		m.presetMgrView = presetOverview
+		m.presetDropBuf = ""
+		return m, nil
+
+	case presetFileDeletedMsg:
+		if msg.err != nil {
+			m.presetStatusMsg = fmt.Sprintf("Error: %v", msg.err)
+		} else {
+			m.presetStatusMsg = fmt.Sprintf("Deleted: %s", msg.name)
+			m.presetCustomList = msg.custom
+			maxCursor := 2 + len(m.presetCustomList)
+			if m.presetMgrCursor > maxCursor {
+				m.presetMgrCursor = maxCursor
+			}
+		}
 		return m, nil
 	}
 
 	return m, nil
 }
 
+// ---------- Key handlers -------------------------------------------------------
+
 func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// Handle multi-disc prompt mode
-	if m.ripState == StateMultiDiscPrompt {
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
+	// License overlay takes priority
+	if m.showLicense {
+		return m.handleLicenseKey(msg)
+	}
 
-		case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
-			// Only allow single digit for total discs
-			if len(m.multiDiscInput) < 1 {
-				m.multiDiscInput = msg.String()
-			}
-			return m, nil
+	// Preset manager overlay
+	if m.showPresets {
+		return m.handlePresetManagerKey(msg)
+	}
 
-		case "backspace":
-			if len(m.multiDiscInput) > 0 {
-				m.multiDiscInput = m.multiDiscInput[:len(m.multiDiscInput)-1]
-			}
-			return m, nil
-
-		case "enter":
-			var totalDiscs int
-			if m.multiDiscInput == "" || m.multiDiscInput == "1" {
-				// Treat as single disc
-				totalDiscs = 0
-			} else {
-				fmt.Sscanf(m.multiDiscInput, "%d", &totalDiscs)
-			}
-			// Send response
-			m.multiDiscResponseCh <- totalDiscs
-			m.ripState = StateScanning
-			m.ripStatus = "Continuing scan..."
-			return m, nil
-
-		case "n":
-			// Not a multi-disc, continue as single disc
-			m.multiDiscResponseCh <- 0
-			m.ripState = StateScanning
-			m.ripStatus = "Continuing scan..."
-			return m, nil
-		}
+	// Tab cycles focus among input-needing cards
+	if msg.String() == "tab" {
+		m.activeInput = m.cycleInputCard()
 		return m, nil
 	}
 
-	// Handle title selection mode
-	if m.ripState == StateSelectingTitles {
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
-
-		case "up", "k":
-			if m.selectedCursor > 0 {
-				m.selectedCursor--
+	// Route to focused card for input states
+	if m.activeInput != "" {
+		if card, ok := m.ripCards[m.activeInput]; ok {
+			switch card.State {
+			case CardStateDiscTypeSelect:
+				return m.handleDiscTypeKey(card, msg)
+			case CardStateSelectingTitles:
+				return m.handleTitleSelectKey(card, msg)
 			}
-			return m, nil
-
-		case "down", "j":
-			if m.selectedCursor < len(m.availableTitles)-1 {
-				m.selectedCursor++
-			}
-			return m, nil
-
-		case " ": // Space - toggle selection
-			if m.selectedCursor < len(m.availableTitles) {
-				m.availableTitles[m.selectedCursor].Selected = !m.availableTitles[m.selectedCursor].Selected
-			}
-			return m, nil
-
-		case "a": // Select all
-			for i := range m.availableTitles {
-				m.availableTitles[i].Selected = true
-			}
-			return m, nil
-
-		case "n": // Select none
-			for i := range m.availableTitles {
-				m.availableTitles[i].Selected = false
-			}
-			return m, nil
-
-		case "enter":
-			// Confirm selection
-			var selectedIDs []int
-			for _, title := range m.availableTitles {
-				if title.Selected {
-					selectedIDs = append(selectedIDs, title.ID)
-				}
-			}
-
-			if len(selectedIDs) > 0 {
-				// Send selected titles back to app
-				m.titleSelectionCh <- selectedIDs
-				m.ripState = StateRipping
-			}
-			return m, nil
 		}
-		return m, nil
 	}
 
-	// Normal mode key handling
+	// Global keys
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 
 	case "x", "e":
-		// Cancel current operation and eject disc
-		if m.ripState == StateScanning || m.ripState == StateRipping || m.ripState == StateSelectingTitles {
-			return m, func() tea.Msg {
-				return CancelAndEjectMsg{}
-			}
-		}
-		return m, nil
+		return m, func() tea.Msg { return CancelAndEjectMsg{} }
 
-	case "p":
-		// Pause ripping
-		m.ripPaused = true
-		return m, nil
-
-	case "r":
-		// Resume ripping
-		m.ripPaused = false
-		return m, nil
-
-	case " ": // Space
-		// Toggle encode pause/resume
+	case " ":
 		if m.currentEncode != nil {
 			if m.encodePaused {
 				m.workerControl <- encode.WorkerResume
@@ -498,11 +644,9 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "s":
-		// Open config file in editor
 		return m, openConfigInEditor()
 
 	case "esc":
-		// Stop/cancel current encode (keeps in queue as failed)
 		if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
 			m.workerControl <- encode.WorkerStop
 			m.encodePaused = false
@@ -510,7 +654,6 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "d":
-		// Delete current encode (stop and remove from queue)
 		if m.currentEncode != nil {
 			m.workerControl <- encode.WorkerDelete
 			m.encodePaused = false
@@ -518,35 +661,625 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "c":
-		// Clear completed items
 		m.encodeQueue.ClearCompleted()
 		return m, nil
 
 	case "l":
-		// Toggle log view
 		m.showLogs = !m.showLogs
 		return m, nil
 
 	case "t":
-		// Retry failed items
 		m.encodeQueue.RetryFailed()
 		return m, nil
 
 	case "a":
-		// Scan for raw files missing encoded versions
-		return m, func() tea.Msg {
-			return ScanForMissingMsg{}
-		}
+		return m, func() tea.Msg { return ScanForMissingMsg{} }
 
+	case "m":
+		return m, func() tea.Msg { return OpenPresetManagerMsg{} }
+
+	case "k":
+		m.showLicense = true
+		m.licenseManual = true
+		m.licenseInput = ""
+		return m, nil
 	}
 
 	return m, nil
 }
 
+func (m Model) handleLicenseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return m, tea.Quit
+	case tea.KeyEscape:
+		if m.licenseManual {
+			m.showLicense = false
+			m.licenseManual = false
+			m.licenseInput = ""
+		}
+	case tea.KeyEnter:
+		if m.licenseInput != "" {
+			if m.licenseManual {
+				key := m.licenseInput
+				m.licenseInput = ""
+				m.showLicense = false
+				m.licenseManual = false
+				return m, func() tea.Msg {
+					if err := makemkv.SetKey(key); err != nil {
+						return ErrorMsg{Err: err}
+					}
+					return LicenseActivatedMsg{}
+				}
+			}
+			m.licenseRespCh <- m.licenseInput
+			m.licenseInput = ""
+		}
+	case tea.KeyBackspace:
+		if len(m.licenseInput) > 0 {
+			m.licenseInput = m.licenseInput[:len(m.licenseInput)-1]
+		}
+	case tea.KeyRunes:
+		m.licenseInput += string(msg.Runes)
+	}
+	return m, nil
+}
+
+func (m Model) handleDiscTypeKey(card *RipCard, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	}
+
+	if !card.DiscTypeChosen {
+		switch msg.String() {
+		case "y", "Y", "enter":
+			card.DiscTypeChosen = true
+		case "n", "N":
+			card.State = CardStateScanning
+			card.Status = "Initializing scan..."
+			if m.activeInput == card.DriveID {
+				m.activeInput = m.nextInputCard()
+			}
+			ch := m.discTypeRespCh
+			return m, func() tea.Msg {
+				ch <- disk.DiscSelection{Type: disk.DiscTypeBluRay, Transcode: false}
+				return nil
+			}
+		}
+	} else {
+		var sel disk.DiscSelection
+		switch msg.String() {
+		case "1":
+			sel = disk.DiscSelection{Type: disk.DiscTypeBluRay, Transcode: true}
+		case "2":
+			sel = disk.DiscSelection{Type: disk.DiscTypeDVD, Transcode: true}
+		case "3":
+			sel = disk.DiscSelection{Type: disk.DiscTypeUHD4K, Transcode: true}
+		default:
+			return m, nil
+		}
+		card.DiscTypeChosen = false
+		card.State = CardStateScanning
+		card.Status = "Initializing scan..."
+		if m.activeInput == card.DriveID {
+			m.activeInput = m.nextInputCard()
+		}
+		ch := m.discTypeRespCh
+		return m, func() tea.Msg {
+			ch <- sel
+			return nil
+		}
+	}
+	return m, nil
+}
+
+func (m Model) handleTitleSelectKey(card *RipCard, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+
+	case "up", "k":
+		if card.TitleCursor > 0 {
+			card.TitleCursor--
+		}
+
+	case "down", "j":
+		if card.TitleCursor < len(card.AvailableTitles)-1 {
+			card.TitleCursor++
+		}
+
+	case " ":
+		if card.TitleCursor < len(card.AvailableTitles) {
+			card.AvailableTitles[card.TitleCursor].Selected = !card.AvailableTitles[card.TitleCursor].Selected
+		}
+
+	case "a":
+		for i := range card.AvailableTitles {
+			card.AvailableTitles[i].Selected = true
+		}
+
+	case "n":
+		for i := range card.AvailableTitles {
+			card.AvailableTitles[i].Selected = false
+		}
+
+	case "enter":
+		var selectedIDs []int
+		for _, title := range card.AvailableTitles {
+			if title.Selected {
+				selectedIDs = append(selectedIDs, title.ID)
+			}
+		}
+		if len(selectedIDs) > 0 {
+			m.titleSelectionCh <- selectedIDs
+			card.State = CardStateRipping
+			if m.activeInput == card.DriveID {
+				m.activeInput = m.nextInputCard()
+			}
+		}
+	}
+	return m, nil
+}
+
+// ---------- Preset key handlers ------------------------------------------------
+
+func (m Model) handlePresetManagerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch m.presetMgrView {
+	case presetInstall:
+		return m.handlePresetInstallKey(msg)
+	case presetPicker:
+		return m.handlePresetPickerKey(msg)
+	default:
+		return m.handlePresetOverviewKey(msg)
+	}
+}
+
+func (m Model) handlePresetOverviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	maxCursor := 2 + len(m.presetCustomList)
+
+	switch msg.String() {
+	case "ctrl+c", "q":
+		return m, tea.Quit
+
+	case "b", "esc":
+		m.showPresets = false
+		m.presetStatusMsg = ""
+		return m, nil
+
+	case "up", "k":
+		if m.presetMgrCursor > 0 {
+			m.presetMgrCursor--
+		}
+
+	case "down", "j":
+		if m.presetMgrCursor < maxCursor {
+			m.presetMgrCursor++
+		}
+
+	case "enter":
+		if m.presetMgrCursor <= 2 {
+			cursorToType := [3]disk.DiscType{disk.DiscTypeBluRay, disk.DiscTypeDVD, disk.DiscTypeUHD4K}
+			m.presetAssignTarget = cursorToType[m.presetMgrCursor]
+			m.presetMgrView = presetPicker
+			m.presetPickerCursor = 0
+		}
+
+	case "d", "delete":
+		customIdx := m.presetMgrCursor - 3
+		if customIdx >= 0 && customIdx < len(m.presetCustomList) {
+			name := m.presetCustomList[customIdx].File
+			return m, func() tea.Msg {
+				if err := setup.DeletePreset(name); err != nil {
+					return presetFileDeletedMsg{err: fmt.Errorf("delete failed: %w", err)}
+				}
+				custom, listErr := setup.ListCustomPresets()
+				return presetFileDeletedMsg{name: name, custom: custom, err: listErr}
+			}
+		}
+
+	case "i":
+		m.presetMgrView = presetInstall
+		m.presetDropBuf = ""
+		m.presetStatusMsg = ""
+
+	case "r":
+		return m, loadPresetsCmd(m.hbBinary)
+	}
+
+	return m, nil
+}
+
+func (m Model) handlePresetPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	total := 1 + len(m.presetCustomList) + len(m.presetBuiltinList)
+
+	switch msg.String() {
+	case "ctrl+c", "q":
+		return m, tea.Quit
+
+	case "esc", "b":
+		m.presetMgrView = presetOverview
+
+	case "up", "k":
+		if m.presetPickerCursor > 0 {
+			m.presetPickerCursor--
+		}
+
+	case "down", "j":
+		if m.presetPickerCursor < total-1 {
+			m.presetPickerCursor++
+		}
+
+	case "enter":
+		var file, name string
+		switch {
+		case m.presetPickerCursor == 0:
+			// Clear — both empty
+		case m.presetPickerCursor <= len(m.presetCustomList):
+			entry := m.presetCustomList[m.presetPickerCursor-1]
+			file = entry.File
+		default:
+			entry := m.presetBuiltinList[m.presetPickerCursor-1-len(m.presetCustomList)]
+			name = entry.Name
+		}
+
+		m.presetAssignments[m.presetAssignTarget] = PresetInfo{File: file, Name: name}
+		m.presetMgrView = presetOverview
+
+		target := m.presetAssignTarget
+		if m.presetAssignCh != nil {
+			select {
+			case m.presetAssignCh <- PresetAssignment{DiscType: target, File: file, Name: name}:
+			default:
+			}
+		}
+
+		if file != "" {
+			m.presetStatusMsg = fmt.Sprintf("Assigned %s → %s", discTypeName(target), file)
+		} else if name != "" {
+			m.presetStatusMsg = fmt.Sprintf("Assigned %s → %s (built-in)", discTypeName(target), name)
+		} else {
+			m.presetStatusMsg = fmt.Sprintf("Cleared assignment for %s", discTypeName(target))
+		}
+	}
+
+	return m, nil
+}
+
+func (m Model) handlePresetInstallKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		return m, tea.Quit
+	case tea.KeyEscape:
+		m.presetMgrView = presetOverview
+		m.presetDropBuf = ""
+		m.presetStatusMsg = ""
+	case tea.KeyBackspace:
+		runes := []rune(m.presetDropBuf)
+		if len(runes) > 0 {
+			m.presetDropBuf = string(runes[:len(runes)-1])
+		}
+	case tea.KeyEnter:
+		if m.presetDropBuf != "" {
+			buf := m.presetDropBuf
+			m.presetDropBuf = ""
+			return m, func() tea.Msg {
+				name, err := setup.InstallPreset(buf)
+				if err != nil {
+					return presetFileInstalledMsg{name: "", custom: nil}
+				}
+				custom, _ := setup.ListCustomPresets()
+				return presetFileInstalledMsg{name: name, custom: custom}
+			}
+		}
+	case tea.KeyRunes:
+		m.presetDropBuf += string(msg.Runes)
+	}
+	return m, nil
+}
+
+// ---------- Helpers ------------------------------------------------------------
+
+func discTypeName(dt disk.DiscType) string {
+	switch dt {
+	case disk.DiscTypeBluRay:
+		return "Blu-ray"
+	case disk.DiscTypeDVD:
+		return "DVD"
+	case disk.DiscTypeUHD4K:
+		return "4K UHD"
+	default:
+		return "Unknown"
+	}
+}
+
+func shortDevice(s string) string {
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		return s[idx+1:]
+	}
+	return s
+}
+
+func stateBadge(s CardState) string {
+	switch s {
+	case CardStateWaiting:
+		return "WAITING"
+	case CardStateDiscTypeSelect:
+		return "INPUT"
+	case CardStateScanning:
+		return "SCANNING"
+	case CardStateSelectingTitles:
+		return "INPUT"
+	case CardStateRipping:
+		return "RIPPING"
+	case CardStateComplete:
+		return "DONE"
+	case CardStateError:
+		return "ERROR"
+	default:
+		return "..."
+	}
+}
+
+func calcETA(start time.Time, pct float64) string {
+	if pct <= 0 || start.IsZero() {
+		return ""
+	}
+	elapsed := time.Since(start).Seconds()
+	total := elapsed / (pct / 100.0)
+	remaining := total - elapsed
+	if remaining <= 0 {
+		return ""
+	}
+	return formatETA(time.Duration(remaining) * time.Second)
+}
+
+func formatETA(d time.Duration) string {
+	h := int(d.Hours())
+	mn := int(d.Minutes()) % 60
+	s := int(d.Seconds()) % 60
+	if h > 0 {
+		return fmt.Sprintf("%dh %dm %ds", h, mn, s)
+	} else if mn > 0 {
+		return fmt.Sprintf("%dm %ds", mn, s)
+	}
+	return fmt.Sprintf("%ds", s)
+}
+
+func truncate(s string, max int) string {
+	if max <= 3 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max-3]) + "..."
+}
+
+// ---------- Card rendering -----------------------------------------------------
+
+// cardInnerWidth is the lipgloss Width() (inner content, excluding borders).
+const cardInnerWidth = 34
+
+func (m Model) renderRipCard(card *RipCard, focused bool) string {
+	hl := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+	dim := lipgloss.NewStyle().Faint(true)
+	okStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
+	errStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
+	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("226"))
+	blueStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+
+	badge := stateBadge(card.State)
+	var badgeStyled string
+	switch card.State {
+	case CardStateRipping, CardStateScanning:
+		badgeStyled = blueStyle.Bold(true).Render(badge)
+	case CardStateComplete:
+		badgeStyled = okStyle.Bold(true).Render(badge)
+	case CardStateError:
+		badgeStyled = errStyle.Bold(true).Render(badge)
+	case CardStateDiscTypeSelect, CardStateSelectingTitles:
+		badgeStyled = warnStyle.Bold(true).Render(badge)
+	default:
+		badgeStyled = dim.Render(badge)
+	}
+
+	// Header: "sr0                [RIPPING]"
+	dev := shortDevice(card.DriveID)
+	pad := cardInnerWidth - len(dev) - len(badge) - 2
+	if pad < 1 {
+		pad = 1
+	}
+	headerLine := hl.Render(dev) + strings.Repeat(" ", pad) + badgeStyled
+
+	var bodyLines []string
+
+	switch card.State {
+	case CardStateWaiting:
+		bodyLines = append(bodyLines, dim.Render("Waiting for disc..."))
+
+	case CardStateDiscTypeSelect:
+		prefix := "  "
+		if focused {
+			prefix = hl.Render("▶ ")
+		}
+		if !card.DiscTypeChosen {
+			bodyLines = append(bodyLines, prefix+"Transcode after ripping?")
+			bodyLines = append(bodyLines, fmt.Sprintf("  %s Yes  %s Rip only", hl.Render("[Y]"), hl.Render("[N]")))
+			bodyLines = append(bodyLines, dim.Render("  [Enter]=Yes"))
+		} else {
+			bodyLines = append(bodyLines, prefix+"Select disc type:")
+			bodyLines = append(bodyLines, fmt.Sprintf("  %s Blu-ray", hl.Render("[1]")))
+			bodyLines = append(bodyLines, fmt.Sprintf("  %s DVD  %s 4K UHD", hl.Render("[2]"), hl.Render("[3]")))
+		}
+
+	case CardStateScanning:
+		status := card.Status
+		if status == "" {
+			status = "Scanning disc..."
+		}
+		bodyLines = append(bodyLines, truncate(status, cardInnerWidth))
+
+	case CardStateSelectingTitles:
+		prefix := "  "
+		if focused {
+			prefix = hl.Render("▶ ")
+		}
+		bodyLines = append(bodyLines, prefix+truncate(card.DiskName, cardInnerWidth-2))
+		bodyLines = append(bodyLines, "Select titles:")
+		maxShow := 3
+		for i, t := range card.AvailableTitles {
+			if i >= maxShow {
+				bodyLines = append(bodyLines, dim.Render(fmt.Sprintf("  ... %d more", len(card.AvailableTitles)-maxShow)))
+				break
+			}
+			checkbox := "[ ]"
+			if t.Selected {
+				checkbox = okStyle.Render("[✓]")
+			}
+			cur := "  "
+			if i == card.TitleCursor {
+				cur = "→ "
+			}
+			line := fmt.Sprintf("%s%s %s", cur, checkbox, truncate(t.Duration+" "+t.Name, cardInnerWidth-7))
+			if i == card.TitleCursor {
+				line = hl.Render(line)
+			}
+			bodyLines = append(bodyLines, line)
+		}
+
+	case CardStateRipping:
+		if card.DiskName != "" {
+			bodyLines = append(bodyLines, truncate(card.DiskName+" · "+card.DiskType, cardInnerWidth))
+		}
+		// ASCII progress bar
+		barWidth := cardInnerWidth - 6
+		if barWidth < 8 {
+			barWidth = 8
+		}
+		pct := card.Progress
+		filled := int(math.Round(float64(barWidth) * pct / 100.0))
+		if filled > barWidth {
+			filled = barWidth
+		}
+		bar := blueStyle.Render(strings.Repeat("█", filled)) + dim.Render(strings.Repeat("░", barWidth-filled))
+		bodyLines = append(bodyLines, fmt.Sprintf("%s %3.0f%%", bar, pct))
+
+		var metaLine string
+		if card.ETA != "" && card.TotalTitles > 0 {
+			metaLine = fmt.Sprintf("ETA:%s  %d/%d", card.ETA, card.CurrentTitle, card.TotalTitles)
+		} else if card.ETA != "" {
+			metaLine = fmt.Sprintf("ETA: %s", card.ETA)
+		} else if card.TotalTitles > 0 {
+			metaLine = fmt.Sprintf("Title %d/%d", card.CurrentTitle, card.TotalTitles)
+		}
+		if metaLine != "" {
+			bodyLines = append(bodyLines, dim.Render(metaLine))
+		}
+		if card.Status != "" {
+			bodyLines = append(bodyLines, dim.Render("> "+truncate(card.Status, cardInnerWidth-2)))
+		}
+
+	case CardStateComplete:
+		bodyLines = append(bodyLines, okStyle.Render("✓ Rip complete!"))
+		bodyLines = append(bodyLines, dim.Render("Ejected. Removing in 5s..."))
+
+	case CardStateError:
+		bodyLines = append(bodyLines, errStyle.Render("Error:"))
+		if card.Err != nil {
+			bodyLines = append(bodyLines, truncate(card.Err.Error(), cardInnerWidth))
+		}
+	}
+
+	// Border color
+	borderColor := lipgloss.Color("240") // default gray
+	if focused && (card.State == CardStateDiscTypeSelect || card.State == CardStateSelectingTitles) {
+		borderColor = lipgloss.Color("205") // magenta = focused input
+	} else if card.State == CardStateDiscTypeSelect || card.State == CardStateSelectingTitles {
+		borderColor = lipgloss.Color("226") // yellow = needs input, not focused
+	} else if card.State == CardStateComplete {
+		borderColor = lipgloss.Color("82") // green
+	} else if card.State == CardStateError {
+		borderColor = lipgloss.Color("196") // red
+	} else if card.State == CardStateRipping || card.State == CardStateScanning {
+		borderColor = lipgloss.Color("39") // blue
+	}
+
+	content := headerLine + "\n" + strings.Join(bodyLines, "\n")
+	style := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(borderColor).
+		Width(cardInnerWidth).
+		Padding(0, 0)
+
+	return style.Render(content)
+}
+
+// renderRipSection renders the card grid.
+func (m Model) renderRipSection() string {
+	if len(m.ripCards) == 0 {
+		dim := lipgloss.NewStyle().Faint(true)
+		return dim.Render("Waiting for disc insertion...")
+	}
+
+	// cardInnerWidth + 2 borders = actual terminal columns per card
+	colWidth := cardInnerWidth + 2
+	cols := m.width / colWidth
+	if cols < 1 {
+		cols = 1
+	}
+
+	var rows []string
+	var rowCards []string
+
+	for _, driveID := range m.cardOrder {
+		card, ok := m.ripCards[driveID]
+		if !ok {
+			continue
+		}
+		rowCards = append(rowCards, m.renderRipCard(card, m.activeInput == driveID))
+		if len(rowCards) == cols {
+			rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, rowCards...))
+			rowCards = []string{}
+		}
+	}
+	// Remaining partial row
+	if len(rowCards) > 0 {
+		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, rowCards...))
+	}
+
+	return strings.Join(rows, "\n")
+}
+
+// renderLicensePrompt renders the license input as a full-screen overlay section.
+func (m Model) renderLicensePrompt() string {
+	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
+	dimStyle := lipgloss.NewStyle().Faint(true)
+	inputStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+
+	var lines []string
+	if m.licenseManual {
+		lines = append(lines, warnStyle.Render("Change MakeMKV License Key"))
+	} else {
+		lines = append(lines, warnStyle.Render("MakeMKV is not activated."))
+	}
+	lines = append(lines, "")
+	lines = append(lines, "Enter your MakeMKV license key and press Enter:")
+	lines = append(lines, dimStyle.Render("(Beta keys: https://forum.makemkv.com/forum/viewtopic.php?t=1053)"))
+	lines = append(lines, "")
+	display := m.licenseInput + "█"
+	lines = append(lines, fmt.Sprintf("Key: %s", inputStyle.Render(display)))
+	lines = append(lines, "")
+	lines = append(lines, dimStyle.Render("Written to ~/.MakeMKV/settings.conf, not stored in config.yaml."))
+	return strings.Join(lines, "\n")
+}
+
+// ---------- View ---------------------------------------------------------------
+
 func (m Model) View() string {
 	var sections []string
 
-	// Header
 	headerStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(lipgloss.Color("205")).
@@ -555,126 +1288,257 @@ func (m Model) View() string {
 	sections = append(sections, headerStyle.Render("MakeMKV Auto-Ripper"))
 	sections = append(sections, strings.Repeat("─", m.width))
 
-	// Ripping section
-	sections = append(sections, m.renderRippingSection())
+	if m.showLicense {
+		sections = append(sections, m.renderLicensePrompt())
+	} else if m.showPresets {
+		sections = append(sections, m.renderPresetManager())
+	} else {
+		sections = append(sections, m.renderRipSection())
+	}
+
 	sections = append(sections, strings.Repeat("─", m.width))
 
-	// Encoding section
-	sections = append(sections, m.renderEncodingSection())
-	sections = append(sections, strings.Repeat("─", m.width))
+	if !m.showPresets {
+		sections = append(sections, m.renderEncodingSection())
+		sections = append(sections, strings.Repeat("─", m.width))
+	}
 
-	// Controls
 	sections = append(sections, m.renderControls())
 
-	// Log section (shown at bottom if enabled, greyed out)
 	if m.showLogs {
-		// Count lines used so far
 		currentContent := strings.Join(sections, "\n")
 		usedLines := strings.Count(currentContent, "\n") + 1
-
 		sections = append(sections, m.renderLogSection(usedLines))
 	}
 
 	return strings.Join(sections, "\n")
 }
 
-func (m Model) renderRippingSection() string {
-	title := lipgloss.NewStyle().Bold(true).Render("RIPPING")
+// ---------- Preset manager render ----------------------------------------------
+
+func (m Model) renderPresetManager() string {
+	switch m.presetMgrView {
+	case presetPicker:
+		return m.renderPresetPicker()
+	case presetInstall:
+		return m.renderPresetInstall()
+	default:
+		return m.renderPresetOverview()
+	}
+}
+
+func (m Model) renderPresetOverview() string {
+	hl := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+	dim := lipgloss.NewStyle().Faint(true)
+	ok := lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
+	bad := lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
+	bold := lipgloss.NewStyle().Bold(true)
 
 	var lines []string
-	lines = append(lines, title)
+	lines = append(lines, bold.Render("PRESET MANAGER"))
+	lines = append(lines, dim.Render(fmt.Sprintf("Directory: %s", setup.DefaultPresetsDir())))
+	lines = append(lines, "")
 
-	switch m.ripState {
-	case StateWaiting:
-		lines = append(lines, "Waiting for disc insertion...")
-
-	case StateScanning:
-		if m.ripStatus != "" {
-			lines = append(lines, m.ripStatus)
-		} else {
-			lines = append(lines, "Scanning disc, please wait...")
+	lines = append(lines, bold.Render("DISC TYPE ASSIGNMENTS"))
+	discLabels := []string{"Blu-ray", "DVD    ", "4K UHD "}
+	discTypes := [3]disk.DiscType{disk.DiscTypeBluRay, disk.DiscTypeDVD, disk.DiscTypeUHD4K}
+	for i, label := range discLabels {
+		cur := "  "
+		if m.presetMgrCursor == i {
+			cur = "→ "
 		}
-
-	case StateMultiDiscPrompt:
-		highlightStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
-		lines = append(lines, fmt.Sprintf("Disc: %s", m.diskInfo.Name))
-		lines = append(lines, "")
-		lines = append(lines, highlightStyle.Render(fmt.Sprintf("This appears to be disc %d of a multi-disc set.", m.multiDiscNumber)))
-		lines = append(lines, fmt.Sprintf("Movie: %s", m.multiDiscBaseName))
-		lines = append(lines, "")
-		lines = append(lines, "How many discs total in this set?")
-		inputDisplay := m.multiDiscInput
-		if inputDisplay == "" {
-			inputDisplay = "_"
+		assign := m.presetAssignments[discTypes[i]]
+		row := fmt.Sprintf("%s%s  %s", cur, label, m.formatAssignStr(assign))
+		if m.presetMgrCursor == i {
+			row = hl.Render(fmt.Sprintf("%s%s  %s", cur, label, m.formatAssignStr(assign)))
 		}
-		lines = append(lines, fmt.Sprintf("Total discs: %s", highlightStyle.Render(inputDisplay)))
-		lines = append(lines, "")
-		lines = append(lines, "[1-9] Enter number  [N] Not multi-disc (single)  [Enter] Confirm")
+		lines = append(lines, row)
+	}
 
-	case StateSelectingTitles:
-		lines = append(lines, fmt.Sprintf("Disc: %s (%s)", m.diskInfo.Name, m.diskInfo.DiscType))
-		lines = append(lines, "")
-		lines = append(lines, "No titles matched automatic selection criteria.")
-		lines = append(lines, "Please select titles to rip:")
-		lines = append(lines, "")
+	lines = append(lines, "")
 
-		// Show titles with selection checkboxes
-		for i, t := range m.availableTitles {
-			checkbox := "[ ]"
-			if t.Selected {
-				checkbox = "[✓]"
+	lines = append(lines, bold.Render(fmt.Sprintf("INSTALLED PRESETS (%d)", len(m.presetCustomList))))
+	if len(m.presetCustomList) == 0 {
+		lines = append(lines, dim.Render("  No presets installed. Press I to install."))
+	} else {
+		for i, entry := range m.presetCustomList {
+			cursorPos := 3 + i
+			cur := "  "
+			if m.presetMgrCursor == cursorPos {
+				cur = "→ "
 			}
-
-			cursor := "  "
-			if i == m.selectedCursor {
-				cursor = "→ "
+			row := fmt.Sprintf("%s%s", cur, entry.Name)
+			if m.presetMgrCursor == cursorPos {
+				row = hl.Render(row)
 			}
-
-			titleLine := fmt.Sprintf("%s%s Title %d: %s - %s (%s)",
-				cursor, checkbox, t.ID, t.Name, t.Duration, t.Size)
-
-			if i == m.selectedCursor {
-				highlightStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
-				titleLine = highlightStyle.Render(titleLine)
-			}
-
-			lines = append(lines, titleLine)
+			lines = append(lines, row)
 		}
+	}
 
+	lines = append(lines, "")
+
+	if len(m.presetBuiltinList) > 0 {
+		lines = append(lines, dim.Render(fmt.Sprintf("HandBrake built-in presets: %d available (select a disc type and press Enter to browse)", len(m.presetBuiltinList))))
+	} else {
+		lines = append(lines, dim.Render("Built-in presets: not loaded yet (press R to refresh)"))
+	}
+
+	if m.presetStatusMsg != "" {
 		lines = append(lines, "")
-		lines = append(lines, "[↑↓] Navigate  [Space] Toggle  [A] Select All  [N] None  [Enter] Confirm")
-
-	case StateRipping:
-		lines = append(lines, fmt.Sprintf("Disc: %s (%s)", m.diskInfo.Name, m.diskInfo.DiscType))
-		lines = append(lines, fmt.Sprintf("Output: %s", m.outputDir))
-
-		if m.ripStatus != "" {
-			lines = append(lines, fmt.Sprintf("Status: %s", m.ripStatus))
+		if strings.HasPrefix(m.presetStatusMsg, "Error") {
+			lines = append(lines, bad.Render(m.presetStatusMsg))
 		} else {
-			lines = append(lines, fmt.Sprintf("Status: Ripping title %d of %d (%.1f%%)", m.currentTitle, m.totalTitles, m.ripProgress))
+			lines = append(lines, ok.Render(m.presetStatusMsg))
 		}
-
-		if m.ripETA != "" {
-			lines = append(lines, fmt.Sprintf("ETA: %s", m.ripETA))
-		}
-		lines = append(lines, m.ripProgressBar.ViewAs(m.ripProgress/100.0))
-		if m.ripPaused {
-			lines = append(lines, "[PAUSED] Press R to resume")
-		} else {
-			lines = append(lines, "[P] Pause  [R] Resume")
-		}
-
-	case StateComplete:
-		lines = append(lines, "Rip complete! Disc ejected.")
-		lines = append(lines, "Waiting for next disc...")
-
-	case StateError:
-		errorStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-		lines = append(lines, errorStyle.Render(fmt.Sprintf("Error: %v", m.err)))
 	}
 
 	return strings.Join(lines, "\n")
 }
+
+func (m Model) formatAssignStr(assign PresetInfo) string {
+	switch {
+	case assign.File != "":
+		if assign.Name != "" {
+			return assign.File + " / " + assign.Name
+		}
+		return assign.File
+	case assign.Name != "":
+		return assign.Name + " (built-in)"
+	default:
+		return "[not set]"
+	}
+}
+
+func (m Model) renderPresetPicker() string {
+	hl := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+	dim := lipgloss.NewStyle().Faint(true)
+	bold := lipgloss.NewStyle().Bold(true)
+	builtinStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+
+	type pickerRow struct {
+		text      string
+		cursorIdx int
+	}
+
+	var allRows []pickerRow
+	cursorToRow := make(map[int]int)
+
+	addRow := func(idx int, plainName string, rowStyle lipgloss.Style) {
+		var text string
+		if m.presetPickerCursor == idx {
+			text = hl.Render("→ " + plainName)
+		} else {
+			text = "  " + rowStyle.Render(plainName)
+		}
+		cursorToRow[idx] = len(allRows)
+		allRows = append(allRows, pickerRow{text: text, cursorIdx: idx})
+	}
+	addHeader := func(text string) {
+		allRows = append(allRows, pickerRow{text: text, cursorIdx: -1})
+	}
+	plain := lipgloss.NewStyle()
+
+	addRow(0, "[Clear assignment]", plain)
+
+	if len(m.presetCustomList) > 0 {
+		addHeader("")
+		addHeader(bold.Render("INSTALLED PRESETS"))
+		for i, entry := range m.presetCustomList {
+			addRow(1+i, entry.Name, plain)
+		}
+	}
+
+	base := 1 + len(m.presetCustomList)
+	if len(m.presetBuiltinList) > 0 {
+		addHeader("")
+		addHeader(bold.Render("BUILT-IN PRESETS"))
+		for i, entry := range m.presetBuiltinList {
+			addRow(base+i, entry.Name, builtinStyle)
+		}
+	} else {
+		addHeader("")
+		addHeader(dim.Render("(No built-in presets loaded — press Esc then R to reload)"))
+	}
+
+	const fixedOverhead = 7
+	viewHeight := m.height - fixedOverhead
+	if viewHeight < 5 {
+		viewHeight = 5
+	}
+
+	cursorRow := 0
+	if r, ok := cursorToRow[m.presetPickerCursor]; ok {
+		cursorRow = r
+	}
+
+	viewStart := cursorRow - viewHeight/2
+	if viewStart < 0 {
+		viewStart = 0
+	}
+	if viewStart+viewHeight > len(allRows) {
+		viewStart = len(allRows) - viewHeight
+	}
+	if viewStart < 0 {
+		viewStart = 0
+	}
+	viewEnd := viewStart + viewHeight
+	if viewEnd > len(allRows) {
+		viewEnd = len(allRows)
+	}
+
+	var lines []string
+	lines = append(lines, bold.Render(fmt.Sprintf("SELECT PRESET FOR: %s", discTypeName(m.presetAssignTarget))))
+	lines = append(lines, dim.Render("Press Enter to assign, Esc to cancel."))
+	lines = append(lines, "")
+
+	if viewStart > 0 {
+		lines = append(lines, dim.Render(fmt.Sprintf("  ↑ %d more above", viewStart)))
+	}
+	for _, row := range allRows[viewStart:viewEnd] {
+		lines = append(lines, row.text)
+	}
+	if viewEnd < len(allRows) {
+		lines = append(lines, dim.Render(fmt.Sprintf("  ↓ %d more below", len(allRows)-viewEnd)))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderPresetInstall() string {
+	hl := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+	dim := lipgloss.NewStyle().Faint(true)
+	ok := lipgloss.NewStyle().Foreground(lipgloss.Color("82"))
+	bad := lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
+	bold := lipgloss.NewStyle().Bold(true)
+
+	var lines []string
+	lines = append(lines, bold.Render("INSTALL PRESET"))
+	lines = append(lines, "")
+	lines = append(lines, "Drag a .json HandBrake preset file onto this window,")
+	lines = append(lines, "or type/paste the file path and press Enter.")
+	lines = append(lines, "")
+
+	cur := "▌"
+	if m.presetDropBuf != "" {
+		cur = "█"
+	}
+	lines = append(lines, fmt.Sprintf("Path: %s", hl.Render(m.presetDropBuf+cur)))
+	lines = append(lines, "")
+	lines = append(lines, dim.Render(fmt.Sprintf("Presets directory: %s", setup.DefaultPresetsDir())))
+
+	if m.presetStatusMsg != "" {
+		lines = append(lines, "")
+		if strings.HasPrefix(m.presetStatusMsg, "Error") {
+			lines = append(lines, bad.Render(m.presetStatusMsg))
+		} else {
+			lines = append(lines, ok.Render(m.presetStatusMsg))
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// ---------- Encoding section ---------------------------------------------------
 
 func (m Model) renderEncodingSection() string {
 	title := lipgloss.NewStyle().Bold(true).Render("ENCODING QUEUE")
@@ -685,7 +1549,6 @@ func (m Model) renderEncodingSection() string {
 	var lines []string
 	lines = append(lines, fmt.Sprintf("%s (%d items)", title, queueSize))
 
-	// Only show current encode if it's actually still encoding
 	if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
 		lines = append(lines, fmt.Sprintf("▶ Current: %s (%s/AV1)", m.currentEncode.TitleName, m.currentEncode.DiscType))
 		if m.encodeETA != "" {
@@ -701,17 +1564,14 @@ func (m Model) renderEncodingSection() string {
 		lines = append(lines, "")
 	}
 
-	// Show all items (except currently encoding one)
 	queuedCount := 0
 	completedCount := 0
 	failedCount := 0
 
 	for _, item := range queueItems {
-		// Skip if this is the current encode (already shown above)
 		if m.currentEncode != nil && item.ID == m.currentEncode.ID && item.Status == encode.StatusEncoding {
 			continue
 		}
-
 		switch item.Status {
 		case encode.StatusQueued:
 			lines = append(lines, fmt.Sprintf("⏸ Queued: %s (%s)", item.TitleName, item.DiscType))
@@ -729,7 +1589,6 @@ func (m Model) renderEncodingSection() string {
 		}
 	}
 
-	// Show "no items" only if queue is completely empty
 	hasCurrentEncode := m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding
 	if queuedCount == 0 && completedCount == 0 && failedCount == 0 && !hasCurrentEncode {
 		lines = append(lines, "No items in queue")
@@ -738,33 +1597,27 @@ func (m Model) renderEncodingSection() string {
 	return strings.Join(lines, "\n")
 }
 
+// ---------- Log section --------------------------------------------------------
+
 func (m Model) renderLogSection(usedLines int) string {
 	if len(m.logLines) == 0 {
 		return ""
 	}
 
-	// Slightly greyed out style (brighter than before)
 	logStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 
-	var lines []string
-
-	// Calculate available space for logs to fill to bottom of screen
-	// Leave 1 line margin at bottom
 	availableLogLines := m.height - usedLines - 1
-
-	// Ensure minimum of 5 lines
 	if availableLogLines < 5 {
 		availableLogLines = 5
 	}
 
-	// Show last N lines based on available space (fill to bottom)
 	start := 0
 	if len(m.logLines) > availableLogLines {
 		start = len(m.logLines) - availableLogLines
 	}
 
+	var lines []string
 	for _, line := range m.logLines[start:] {
-		// Truncate long lines to fit window width
 		if len(line) > m.width-2 {
 			line = line[:m.width-5] + "..."
 		}
@@ -774,6 +1627,8 @@ func (m Model) renderLogSection(usedLines int) string {
 	return "\n" + strings.Join(lines, "\n")
 }
 
+// ---------- Controls -----------------------------------------------------------
+
 func (m Model) renderControls() string {
 	logStatus := "Show"
 	if m.showLogs {
@@ -781,20 +1636,55 @@ func (m Model) renderControls() string {
 	}
 
 	var controls string
-	if m.ripState == StateScanning || m.ripState == StateRipping || m.ripState == StateSelectingTitles {
-		controls = fmt.Sprintf("[Q] Quit  [X/E] Cancel & Eject  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs  [S] Settings", logStatus)
-	} else if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
-		// Show encode-specific controls when actively encoding
-		pauseText := "Pause"
-		if m.encodePaused {
-			pauseText = "Resume"
+
+	if m.showLicense {
+		if m.licenseManual {
+			controls = "[Type key]  [Enter] Save  [Esc] Cancel  [Ctrl+C] Quit"
+		} else {
+			controls = "[Type key]  [Enter] Activate  [Ctrl+C] Quit"
 		}
-		controls = fmt.Sprintf("[Q] Quit  [Space] %s  [Esc] Stop  [D] Delete  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs  [S] Settings", pauseText, logStatus)
+	} else if m.showPresets {
+		switch m.presetMgrView {
+		case presetInstall:
+			controls = "[Enter] Install  [Esc] Cancel  [Ctrl+C] Quit"
+		case presetPicker:
+			controls = "[↑↓/JK] Navigate  [Enter] Assign  [Esc/B] Cancel"
+		default:
+			controls = "[↑↓/JK] Navigate  [Enter] Change preset  [D] Delete  [I] Install  [R] Reload  [B/Esc] Back"
+		}
 	} else {
-		controls = fmt.Sprintf("[Q] Quit  [C] Clear  [T] Retry  [A] Scan for Missing  [L] %s Logs  [S] Settings", logStatus)
+		// Determine controls from focused card state
+		var focusedCard *RipCard
+		if m.activeInput != "" {
+			focusedCard = m.ripCards[m.activeInput]
+		}
+
+		if focusedCard != nil {
+			switch focusedCard.State {
+			case CardStateDiscTypeSelect:
+				if !focusedCard.DiscTypeChosen {
+					controls = "[Y] Transcode  [N] Rip only  [Tab] Switch drive  [Q] Quit"
+				} else {
+					controls = "[1] Blu-ray  [2] DVD  [3] 4K UHD  [Tab] Switch drive  [Q] Quit"
+				}
+			case CardStateSelectingTitles:
+				controls = "[↑↓/JK] Navigate  [Space] Toggle  [A] All  [N] None  [Enter] Confirm  [Tab] Switch"
+		}
+		}
+
+		if controls == "" {
+			if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
+				pauseText := "Pause"
+				if m.encodePaused {
+					pauseText = "Resume"
+				}
+				controls = fmt.Sprintf("[Q] Quit  [Space] %s  [Esc] Stop  [D] Delete  [C] Clear  [T] Retry  [A] Scan  [L] %s Logs  [S] Settings  [M] Presets  [K] License Key", pauseText, logStatus)
+			} else {
+				controls = fmt.Sprintf("[Q] Quit  [C] Clear  [T] Retry  [A] Scan for Missing  [L] %s Logs  [S] Settings  [M] Presets  [K] License Key", logStatus)
+			}
+		}
 	}
 
 	controlsStyle := lipgloss.NewStyle().Faint(true)
 	return controlsStyle.Render(controls)
 }
-

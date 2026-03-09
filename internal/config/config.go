@@ -3,21 +3,30 @@ package config
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 
+	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/spf13/viper"
 )
 
 type Config struct {
-	OutputDir       string          `mapstructure:"output_dir"`
-	DiscordWebhook  string          `mapstructure:"discord_webhook"`
-	Drive           DriveConfig     `mapstructure:"drive"`
-	Thresholds      Thresholds      `mapstructure:"thresholds"`
-	MakeMKV         MakeMKVConfig   `mapstructure:"makemkv"`
-	HandBrake       HandBrakeConfig `mapstructure:"handbrake"`
-	TMDB            TMDBConfig      `mapstructure:"tmdb"`
+	RawDir          string                  `mapstructure:"raw_dir"`
+	EncodedDir      string                  `mapstructure:"encoded_dir"`
+	DiscordWebhook  string                  `mapstructure:"discord_webhook"`
+	Drive           DriveConfig             `mapstructure:"drive"`
+	Thresholds      Thresholds              `mapstructure:"thresholds"`
+	MakeMKV         MakeMKVConfig           `mapstructure:"makemkv"`
+	HandBrake       HandBrakeConfig         `mapstructure:"handbrake"`
+	TMDB            TMDBConfig              `mapstructure:"tmdb"`
+	SkipEncoding    SkipEncodingConfig      `mapstructure:"skip_encoding"`
+	Mounts          []network.MountConfig   `mapstructure:"mounts"`
+}
+
+// SkipEncodingConfig controls whether ripped files are added to the encoding queue per disc type.
+type SkipEncodingConfig struct {
+	BluRay bool `mapstructure:"bluray"`
+	DVD    bool `mapstructure:"dvd"`
+	UHD4K  bool `mapstructure:"uhd4k"`
 }
 
 type TMDBConfig struct {
@@ -26,7 +35,20 @@ type TMDBConfig struct {
 }
 
 type DriveConfig struct {
-	Path string `mapstructure:"path"`
+	Path  string   `mapstructure:"path"`  // Single drive path (backwards compat)
+	Paths []string `mapstructure:"paths"` // Multiple drive paths
+}
+
+// GetPaths returns the effective list of drive paths.
+// If Paths is set it takes priority; otherwise falls back to Path.
+func (d DriveConfig) GetPaths() []string {
+	if len(d.Paths) > 0 {
+		return d.Paths
+	}
+	if d.Path != "" {
+		return []string{d.Path}
+	}
+	return nil
 }
 
 type Thresholds struct {
@@ -36,15 +58,15 @@ type Thresholds struct {
 
 type MakeMKVConfig struct {
 	BinaryPath string `mapstructure:"binary_path"`
-	BetaKey    string `mapstructure:"beta_key"`
 }
 
 type HandBrakeConfig struct {
-	BinaryPath  string              `mapstructure:"binary_path"`
-	PresetsDir  string              `mapstructure:"presets_dir"`
-	Threads     int                 `mapstructure:"threads"` // Number of threads (0 = auto)
-	BluRay      HandBrakeProfile    `mapstructure:"bluray"`
-	DVD         HandBrakeProfile    `mapstructure:"dvd"`
+	BinaryPath  string           `mapstructure:"binary_path"`
+	PresetsDir  string           `mapstructure:"presets_dir"`
+	Threads     int              `mapstructure:"threads"` // Number of threads (0 = auto)
+	BluRay      HandBrakeProfile `mapstructure:"bluray"`
+	DVD         HandBrakeProfile `mapstructure:"dvd"`
+	UHD4K       HandBrakeProfile `mapstructure:"uhd4k"`
 }
 
 type HandBrakeProfile struct {
@@ -87,81 +109,45 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
 
+	// Expand ~ in directory paths
+	cfg.RawDir = expandHome(cfg.RawDir)
+	cfg.EncodedDir = expandHome(cfg.EncodedDir)
+	for i := range cfg.Mounts {
+		cfg.Mounts[i].MountPoint = expandHome(cfg.Mounts[i].MountPoint)
+	}
+
 	// Validate configuration
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
-	// Create output directory if it doesn't exist
-	if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create output directory: %w", err)
-	}
-
-	// Apply MakeMKV beta key if configured
-	if cfg.MakeMKV.BetaKey != "" {
-		if err := cfg.applyMakeMKVKey(); err != nil {
-			// Non-fatal, just log warning
-			fmt.Printf("Warning: failed to apply MakeMKV key: %v\n", err)
-		}
-	}
-
 	return &cfg, nil
 }
 
-// applyMakeMKVKey writes the beta key to MakeMKV's settings file
-func (c *Config) applyMakeMKVKey() error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
+// Validate checks if the configuration is valid.
+// Binary existence is checked separately by setup.CheckAndInstallDeps at startup.
+func (c *Config) Validate() error {
+	if c.RawDir == "" {
+		return fmt.Errorf("raw_dir is required")
 	}
-
-	settingsDir := filepath.Join(home, ".MakeMKV")
-	if err := os.MkdirAll(settingsDir, 0755); err != nil {
-		return err
+	if c.EncodedDir == "" {
+		return fmt.Errorf("encoded_dir is required")
 	}
-
-	settingsPath := filepath.Join(settingsDir, "settings.conf")
-
-	// Read existing settings if file exists
-	var lines []string
-	if data, err := os.ReadFile(settingsPath); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			// Skip existing app_Key lines
-			if !strings.HasPrefix(strings.TrimSpace(line), "app_Key") {
-				lines = append(lines, line)
-			}
-		}
+	// discord_webhook is optional; omit to disable Discord notifications.
+	if len(c.Drive.GetPaths()) == 0 {
+		return fmt.Errorf("at least one drive path is required (set drive.path or drive.paths)")
 	}
-
-	// Add the new key
-	lines = append(lines, fmt.Sprintf("app_Key = \"%s\"", c.MakeMKV.BetaKey))
-
-	// Write back
-	content := strings.Join(lines, "\n")
-	return os.WriteFile(settingsPath, []byte(content), 0644)
+	return nil
 }
 
-// Validate checks if the configuration is valid
-func (c *Config) Validate() error {
-	if c.OutputDir == "" {
-		return fmt.Errorf("output_dir is required")
+// expandHome replaces a leading ~ with the user's home directory.
+func expandHome(path string) string {
+	if path == "" || path[0] != '~' {
+		return path
 	}
-	if c.DiscordWebhook == "" {
-		return fmt.Errorf("discord_webhook is required")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
 	}
-	if c.Drive.Path == "" {
-		return fmt.Errorf("drive.path is required")
-	}
-
-	// Check if MakeMKV binary exists
-	if _, err := exec.LookPath(c.MakeMKV.BinaryPath); err != nil {
-		return fmt.Errorf("makemkv binary not found: %s", c.MakeMKV.BinaryPath)
-	}
-
-	// Check if HandBrake binary exists
-	if _, err := exec.LookPath(c.HandBrake.BinaryPath); err != nil {
-		return fmt.Errorf("handbrake binary not found: %s", c.HandBrake.BinaryPath)
-	}
-
-	return nil
+	return filepath.Join(home, path[1:])
 }

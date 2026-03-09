@@ -13,6 +13,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/setup"
 )
 
 func main() {
@@ -22,26 +23,36 @@ func main() {
 	addOutput := flag.String("output", "", "Output path for encoded file (default: same directory with _encoded suffix)")
 	flag.Parse()
 
-	// Load configuration
+	// Resolve config path
 	configPath := os.Getenv("MKVAUTO_CONFIG")
 	if configPath == "" {
-		// Check default locations
 		homeDir, err := os.UserHomeDir()
-		if err == nil {
-			configPath = homeDir + "/.config/mkvauto/config.yaml"
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Cannot determine home directory: %v\n", err)
+			os.Exit(1)
 		}
+		configPath = filepath.Join(homeDir, ".config", "mkvauto", "config.yaml")
+	}
 
-		// Check if file exists
-		if _, err := os.Stat(configPath); os.IsNotExist(err) {
-			configPath = "./config.yaml"
+	// If the config doesn't exist, run the first-time setup wizard.
+	// The wizard also checks for and offers to install missing dependencies.
+	if !setup.ConfigExists(configPath) {
+		if err := setup.RunWizard(configPath); err != nil {
+			fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		// Config exists — still check that required binaries are present and
+		// offer to install any that are missing before trying to load the config.
+		if err := setup.CheckAndInstallDeps(); err != nil {
+			fmt.Fprintf(os.Stderr, "Dependency check failed: %v\n", err)
+			os.Exit(1)
 		}
 	}
 
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		fmt.Fprintf(os.Stderr, "Please create a config file at %s\n", configPath)
-		fmt.Fprintf(os.Stderr, "See config.example.yaml for an example.\n")
 		os.Exit(1)
 	}
 
@@ -56,7 +67,7 @@ func main() {
 	}
 
 	// Create and run application
-	application := app.New(cfg)
+	application := app.New(cfg, configPath)
 	if err := application.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Application error: %v\n", err)
 		os.Exit(1)

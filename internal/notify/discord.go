@@ -56,8 +56,11 @@ func (dw *DiscordWebhook) SendError(operation string, errorMsg string) error {
 	return dw.sendEmbed(embed)
 }
 
-// sendEmbed sends a Discord embed message
+// sendEmbed sends a Discord embed message. It is a no-op when no webhook is configured.
 func (dw *DiscordWebhook) sendEmbed(embed map[string]interface{}) error {
+	if dw.webhookURL == "" {
+		return nil
+	}
 	payload := map[string]interface{}{
 		"embeds": []map[string]interface{}{embed},
 	}
