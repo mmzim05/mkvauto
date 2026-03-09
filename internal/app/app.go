@@ -709,7 +709,7 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 
 		// Queue for encoding if not skipped for this disc type
 		if !discSel.Transcode {
-			logCh <- fmt.Sprintf("Skipping encoding for %s (skip_encoding enabled for %s)", filepath.Base(actualRawPath), disc.DiscType)
+			program.Send(ui.LogMsg{DriveID: disc.Device, Line: fmt.Sprintf("Skipping encoding for %s (rip-only selected)", filepath.Base(actualRawPath))})
 		} else {
 			actualFilename := filepath.Base(actualRawPath)
 			actualEncodedPath := filepath.Join(encodedFolder, actualFilename)
