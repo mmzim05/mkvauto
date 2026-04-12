@@ -35,7 +35,7 @@ type App struct {
 	tmdbClient       *tmdb.Client
 	workerControl    chan encode.WorkerControl
 	titleSelectionCh chan []int
-	cancelRipCh      chan struct{}
+	cancelRipCh      chan string // sends DriveID of the drive to cancel
 	scanRequestCh    chan struct{}
 	discTypeRespCh   chan disk.DiscSelection
 	licenseRespCh    chan string
@@ -77,7 +77,7 @@ func New(cfg *config.Config, configPath string) *App {
 		tmdbClient:       tmdbClient,
 		workerControl:    make(chan encode.WorkerControl, 10),
 		titleSelectionCh: make(chan []int, 1),
-		cancelRipCh:      make(chan struct{}, 1),
+		cancelRipCh:      make(chan string, 1),
 		scanRequestCh:    make(chan struct{}, 1),
 		discTypeRespCh:   make(chan disk.DiscSelection, 1),
 		licenseRespCh:    make(chan string, 1),
@@ -501,14 +501,25 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 	// Track if manually cancelled
 	manuallyCancelled := false
 
-	// Monitor for cancel requests
+	// Monitor for cancel requests — only respond to cancels for this specific drive.
 	go func() {
-		select {
-		case <-a.cancelRipCh:
-			manuallyCancelled = true
-			cancelRip()
-			disk.Eject(disc.Device)
-		case <-ripCtx.Done():
+		for {
+			select {
+			case driveID := <-a.cancelRipCh:
+				if driveID == disc.Device {
+					manuallyCancelled = true
+					cancelRip()
+					disk.Eject(disc.Device)
+					return
+				}
+				// Not for us — put it back so the correct drive's goroutine can see it.
+				select {
+				case a.cancelRipCh <- driveID:
+				default:
+				}
+			case <-ripCtx.Done():
+				return
+			}
 		}
 	}()
 
@@ -597,7 +608,7 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 	// Select titles based on duration logic
 	movieThreshold := time.Duration(a.config.Thresholds.MovieMinMinutes) * time.Minute
 	episodeThreshold := time.Duration(a.config.Thresholds.EpisodeMinMinutes) * time.Minute
-	selectedTitles := makemkv.SelectTitles(scanResult.Titles, movieThreshold, episodeThreshold, a.config.Thresholds.MainFeatureSizeToleranceGB, a.config.Thresholds.PreferredAudioLanguage)
+	selectedTitles := makemkv.SelectTitles(scanResult.Titles, movieThreshold, episodeThreshold, a.config.Thresholds.MainFeatureSizeToleranceGB)
 
 	// If no titles matched, show manual selection UI (serialize with interaction lock)
 	if len(selectedTitles) == 0 {

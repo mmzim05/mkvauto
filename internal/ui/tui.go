@@ -131,7 +131,7 @@ type LogMsg struct {
 	Line    string
 }
 
-type CancelAndEjectMsg struct{}
+type CancelAndEjectMsg struct{ DriveID string }
 type ScanForMissingMsg struct{}
 
 type TranscodeSettingsMsg struct {
@@ -264,7 +264,7 @@ type Model struct {
 
 	// Controls
 	workerControl chan encode.WorkerControl
-	cancelRipCh   chan<- struct{}
+	cancelRipCh   chan<- string
 	scanRequestCh chan<- struct{}
 
 	// Logs
@@ -308,7 +308,7 @@ func NewModel(
 	workerControl chan encode.WorkerControl,
 	titleSelectionCh chan<- []int,
 	outputDir string,
-	cancelRipCh chan<- struct{},
+	cancelRipCh chan<- string,
 	scanRequestCh chan<- struct{},
 	discTypeRespCh chan<- disk.DiscSelection,
 	licenseRespCh chan<- string,
@@ -388,24 +388,56 @@ func (m *Model) nextInputCard() string {
 	return ""
 }
 
-// cycleInputCard cycles focus through all cards + a "none" position (activeInput="").
-// Order: card0 → card1 → ... → "" (none) → card0 → ...
+// activeDriveID returns the driveID of the first card in Scanning or Ripping state,
+// used to target cancel/eject actions when no input card is focused.
+func (m *Model) activeDriveID() string {
+	for _, id := range m.cardOrder {
+		if card, ok := m.ripCards[id]; ok {
+			switch card.State {
+			case CardStateScanning, CardStateRipping:
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// cardNeedsInput reports whether the card for driveID is waiting for user input.
+func (m *Model) cardNeedsInput(driveID string) bool {
+	if card, ok := m.ripCards[driveID]; ok {
+		switch card.State {
+		case CardStateDiscTypeSelect, CardStateSelectingTitles:
+			return true
+		}
+	}
+	return false
+}
+
+// cycleInputCard cycles focus only through cards that need input + a "none" position.
+// Order: inputCard0 → inputCard1 → ... → "" (none) → inputCard0 → ...
 func (m *Model) cycleInputCard() string {
-	if len(m.cardOrder) == 0 {
+	// Collect only input-needing cards in insertion order
+	var inputCards []string
+	for _, id := range m.cardOrder {
+		if m.cardNeedsInput(id) {
+			inputCards = append(inputCards, id)
+		}
+	}
+	if len(inputCards) == 0 {
 		return ""
 	}
 	if m.activeInput == "" {
-		return m.cardOrder[0]
+		return inputCards[0]
 	}
-	for i, id := range m.cardOrder {
+	for i, id := range inputCards {
 		if id == m.activeInput {
-			if i+1 < len(m.cardOrder) {
-				return m.cardOrder[i+1]
+			if i+1 < len(inputCards) {
+				return inputCards[i+1]
 			}
 			return "" // wrap to none
 		}
 	}
-	return m.cardOrder[0]
+	return inputCards[0]
 }
 
 // ---------- Update -------------------------------------------------------------
@@ -441,7 +473,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		card.Status = ""
 		// If skip_prompt is on, jump straight to disc-type selection
 		card.DiscTypeChosen = m.skipTranscodePrompt
-		if m.activeInput == "" {
+		// Take focus if nothing currently needs input — or if activeInput points
+		// to a card that no longer needs input (e.g. a Scanning card left over
+		// from a Tab press), so the new disc always gets keyboard focus.
+		if m.activeInput == "" || !m.cardNeedsInput(m.activeInput) {
 			m.activeInput = msg.DriveID
 		}
 		return m, nil
@@ -576,9 +611,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case CancelAndEjectMsg:
-		select {
-		case m.cancelRipCh <- struct{}{}:
-		default:
+		if msg.DriveID != "" {
+			select {
+			case m.cancelRipCh <- msg.DriveID:
+			default:
+			}
 		}
 		return m, nil
 
@@ -679,7 +716,15 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case "x", "e":
-		return m, func() tea.Msg { return CancelAndEjectMsg{} }
+		// Cancel the focused input drive if any, else the first scanning/ripping drive.
+		target := m.activeInput
+		if target == "" || !m.cardNeedsInput(target) {
+			target = m.activeDriveID()
+		}
+		if target != "" {
+			driveID := target
+			return m, func() tea.Msg { return CancelAndEjectMsg{DriveID: driveID} }
+		}
 
 	case " ":
 		if m.currentEncode != nil {
