@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/spf13/viper"
@@ -19,7 +20,14 @@ type Config struct {
 	HandBrake       HandBrakeConfig         `mapstructure:"handbrake"`
 	TMDB            TMDBConfig              `mapstructure:"tmdb"`
 	SkipEncoding    SkipEncodingConfig      `mapstructure:"skip_encoding"`
+	Transcode       TranscodePromptConfig   `mapstructure:"transcode"`
 	Mounts          []network.MountConfig   `mapstructure:"mounts"`
+}
+
+// TranscodePromptConfig controls whether the Y/N transcode question is shown.
+type TranscodePromptConfig struct {
+	SkipPrompt bool `mapstructure:"skip_prompt"` // When true, skips the transcode Y/N question
+	Default    bool `mapstructure:"default"`     // Value used when skip_prompt is true (true=transcode, false=rip-only)
 }
 
 // SkipEncodingConfig controls whether ripped files are added to the encoding queue per disc type.
@@ -52,8 +60,9 @@ func (d DriveConfig) GetPaths() []string {
 }
 
 type Thresholds struct {
-	MovieMinMinutes   int `mapstructure:"movie_min_minutes"`
-	EpisodeMinMinutes int `mapstructure:"episode_min_minutes"`
+	MovieMinMinutes            int     `mapstructure:"movie_min_minutes"`
+	EpisodeMinMinutes          int     `mapstructure:"episode_min_minutes"`
+	MainFeatureSizeToleranceGB float64 `mapstructure:"main_feature_size_tolerance_gb"` // Titles within this many GB of the largest are considered equal; lowest source file number wins
 }
 
 type MakeMKVConfig struct {
@@ -97,6 +106,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("drive.path", "/dev/sr0")
 	v.SetDefault("thresholds.movie_min_minutes", 60)
 	v.SetDefault("thresholds.episode_min_minutes", 18)
+	v.SetDefault("thresholds.main_feature_size_tolerance_gb", 0.1)
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
 
@@ -138,6 +148,61 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("at least one drive path is required (set drive.path or drive.paths)")
 	}
 	return nil
+}
+
+// WriteTranscodeSettings patches transcode.skip_prompt and transcode.default
+// in-place in the YAML config file, inserting a transcode: block if absent.
+func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool) error {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(data), "\n")
+
+	skipVal := "false"
+	if skipPrompt {
+		skipVal = "true"
+	}
+	defVal := "false"
+	if defaultTranscode {
+		defVal = "true"
+	}
+
+	inBlock := false
+	wroteSkip := false
+	wroteDef := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "transcode:") {
+			inBlock = true
+			continue
+		}
+		if inBlock {
+			if strings.HasPrefix(line, "  skip_prompt:") {
+				lines[i] = "  skip_prompt: " + skipVal
+				wroteSkip = true
+			} else if strings.HasPrefix(line, "  default:") {
+				lines[i] = "  default: " + defVal
+				wroteDef = true
+			} else if line != "" && !strings.HasPrefix(line, " ") {
+				inBlock = false
+			}
+		}
+	}
+
+	// If block didn't exist, append it
+	if !wroteSkip || !wroteDef {
+		if !inBlock {
+			lines = append(lines, "transcode:")
+		}
+		if !wroteSkip {
+			lines = append(lines, "  skip_prompt: "+skipVal)
+		}
+		if !wroteDef {
+			lines = append(lines, "  default: "+defVal)
+		}
+	}
+
+	return os.WriteFile(configPath, []byte(strings.Join(lines, "\n")), 0644)
 }
 
 // expandHome replaces a leading ~ with the user's home directory.

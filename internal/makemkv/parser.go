@@ -7,17 +7,25 @@ import (
 )
 
 type Title struct {
-	ID       int
-	Duration time.Duration
-	Name     string
-	Size     int64 // Size in bytes
-	Chapters int
+	ID             int
+	Duration       time.Duration
+	Name           string
+	Size           int64    // Size in bytes
+	Chapters       int
+	SourceFileName string   // e.g. "00800.mpls" — used for tiebreaking
+	AudioLangs     []string // ISO 639-2 language codes of audio tracks in stream order, e.g. ["eng","spa"]
 }
 
 type ScanResult struct {
 	Titles   []Title
 	DiscName string
 	DiscType string // "DVD" or "Blu-ray"
+}
+
+// streamInfo holds per-stream metadata collected while parsing SINFO lines.
+type streamInfo struct {
+	stype string // e.g. "Video", "Audio", "Subtitles"
+	lang  string // ISO 639-2 code, e.g. "eng"
 }
 
 // ParseInfo parses the output of 'makemkvcon info disc:0'
@@ -28,6 +36,8 @@ func ParseInfo(output string) (*ScanResult, error) {
 
 	lines := strings.Split(output, "\n")
 	titleMap := make(map[int]*Title)
+	// streamMap[titleID][streamID]
+	streamMap := make(map[int]map[int]*streamInfo)
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -54,6 +64,35 @@ func ParseInfo(output string) (*ScanResult, error) {
 		// TINFO:titleID,attributeID,source,"value"
 		if strings.HasPrefix(line, "TINFO:") {
 			parseTitleInfo(line, titleMap)
+		}
+
+		// Parse stream info
+		// SINFO:titleID,streamID,attributeID,source,"value"
+		if strings.HasPrefix(line, "SINFO:") {
+			parseStreamInfo(line, streamMap)
+		}
+	}
+
+	// Attach audio languages to each title in stream-ID order.
+	for titleID, streams := range streamMap {
+		t := titleMap[titleID]
+		if t == nil {
+			continue
+		}
+		maxID := 0
+		for id := range streams {
+			if id > maxID {
+				maxID = id
+			}
+		}
+		for id := 0; id <= maxID; id++ {
+			s, ok := streams[id]
+			if !ok {
+				continue
+			}
+			if strings.EqualFold(s.stype, "audio") && s.lang != "" {
+				t.AudioLangs = append(t.AudioLangs, s.lang)
+			}
 		}
 	}
 
@@ -102,14 +141,54 @@ func parseTitleInfo(line string, titleMap map[int]*Title) {
 	switch attributeID {
 	case 2: // Title name
 		title.Name = value
-	case 9: // Duration
+	case 9: // Duration (H:MM:SS)
 		title.Duration = parseDuration(value)
-	case 10: // Size in bytes
+	case 11: // Size in bytes (raw integer; attribute 10 is human-readable "44.9 GB")
 		size, _ := strconv.ParseInt(value, 10, 64)
 		title.Size = size
 	case 8: // Chapter count
 		chapters, _ := strconv.Atoi(value)
 		title.Chapters = chapters
+	case 16: // Source playlist file (e.g. "00802.mpls"; attribute 27 is the output filename)
+		title.SourceFileName = value
+	}
+}
+
+// parseStreamInfo parses SINFO lines into streamMap.
+// Format: SINFO:titleID,streamID,attributeID,source,"value"
+// Attribute 1  = stream type name ("Video", "Audio", "Subtitles")
+// Attribute 21 = ISO 639-2 language code (e.g. "eng", "spa")
+func parseStreamInfo(line string, streamMap map[int]map[int]*streamInfo) {
+	parts := strings.SplitN(line[6:], ",", 5) // Skip "SINFO:"
+	if len(parts) < 5 {
+		return
+	}
+	titleID, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return
+	}
+	streamID, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return
+	}
+	attrID, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return
+	}
+	value := extractQuotedValue(parts[4])
+
+	if streamMap[titleID] == nil {
+		streamMap[titleID] = make(map[int]*streamInfo)
+	}
+	if streamMap[titleID][streamID] == nil {
+		streamMap[titleID][streamID] = &streamInfo{}
+	}
+	s := streamMap[titleID][streamID]
+	switch attrID {
+	case 1: // stream type name ("Video", "Audio", "Subtitles")
+		s.stype = value
+	case 3: // ISO 639-2 language code (e.g. "eng", "spa")
+		s.lang = value
 	}
 }
 

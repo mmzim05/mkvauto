@@ -23,7 +23,7 @@ func NewClient(binaryPath string) *Client {
 // statusCh receives human-readable status messages.
 // progressCh receives 0-100 percentage values (may be nil).
 func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<- string, progressCh chan<- float64) (*ScanResult, error) {
-	cmd := exec.CommandContext(ctx, c.binaryPath, "-r", "--progress=-stdout", "info", "dev:"+devicePath)
+	cmd := exec.CommandContext(ctx, c.binaryPath, "--noscan", "-r", "--progress=-stdout", "info", "dev:"+devicePath)
 
 	// Get stdout pipe to read status messages
 	stdout, err := cmd.StdoutPipe()
@@ -88,7 +88,7 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 // Sends progress updates to the progressCh channel
 func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, outputDir string, progressCh chan<- float64, logCh chan<- string) error {
 	// makemkvcon -r --progress=-stdout mkv disc:0 titleID outputDir
-	cmd := exec.CommandContext(ctx, c.binaryPath, "-r", "--progress=-stdout", "mkv", "dev:"+devicePath, fmt.Sprintf("%d", titleID), outputDir)
+	cmd := exec.CommandContext(ctx, c.binaryPath, "--noscan", "-r", "--progress=-stdout", "mkv", "dev:"+devicePath, fmt.Sprintf("%d", titleID), outputDir)
 
 	// Close stdin to prevent any prompts from blocking
 	cmd.Stdin = nil

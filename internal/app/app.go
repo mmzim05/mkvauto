@@ -40,6 +40,7 @@ type App struct {
 	discTypeRespCh   chan disk.DiscSelection
 	licenseRespCh    chan string
 	presetAssignCh   chan ui.PresetAssignment
+	settingsCh       chan ui.TranscodeSettingsMsg
 	activeDrives     map[string]bool // Drives currently being processed
 	activeDrivesMu   sync.Mutex
 	interactionMu    sync.Mutex // Serializes user-interaction steps (disc type, title select)
@@ -81,6 +82,7 @@ func New(cfg *config.Config, configPath string) *App {
 		discTypeRespCh:   make(chan disk.DiscSelection, 1),
 		licenseRespCh:    make(chan string, 1),
 		presetAssignCh:   make(chan ui.PresetAssignment, 1),
+		settingsCh:       make(chan ui.TranscodeSettingsMsg, 1),
 		activeDrives:     make(map[string]bool),
 	}
 }
@@ -209,8 +211,14 @@ func (a *App) Run() error {
 		AssignCh: a.presetAssignCh,
 	}
 
+	transcodeOpts := ui.TranscodeOptions{
+		SkipPrompt: a.config.Transcode.SkipPrompt,
+		Default:    a.config.Transcode.Default,
+		Ch:         a.settingsCh,
+	}
+
 	// Initialize TUI
-	model := ui.NewModel(a.queue, a.workerControl, a.titleSelectionCh, a.config.RawDir, a.cancelRipCh, a.scanRequestCh, a.discTypeRespCh, a.licenseRespCh, presetOpts)
+	model := ui.NewModel(a.queue, a.workerControl, a.titleSelectionCh, a.config.RawDir, a.cancelRipCh, a.scanRequestCh, a.discTypeRespCh, a.licenseRespCh, presetOpts, transcodeOpts)
 	a.program = tea.NewProgram(model, tea.WithAltScreen())
 
 	// Emit startup cards for all configured drives so they appear immediately.
@@ -227,6 +235,7 @@ func (a *App) Run() error {
 	go a.handleLogs(ctx, logCh, a.program)
 	go a.handleScanRequests(ctx, logCh)
 	go a.handlePresetAssignments(ctx, logCh)
+	go a.handleSettingsChanges(ctx, logCh)
 
 	// Run the TUI
 	if _, err := a.program.Run(); err != nil {
@@ -440,6 +449,30 @@ func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- string) 
 	}
 }
 
+// handleSettingsChanges persists transcode prompt settings changes from the TUI.
+func (a *App) handleSettingsChanges(ctx context.Context, logCh chan<- string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg, ok := <-a.settingsCh:
+			if !ok {
+				return
+			}
+			a.config.Transcode.SkipPrompt = msg.SkipPrompt
+			a.config.Transcode.Default = msg.Default
+			if a.configPath == "" {
+				continue
+			}
+			if err := config.WriteTranscodeSettings(a.configPath, msg.SkipPrompt, msg.Default); err != nil {
+				logCh <- fmt.Sprintf("Failed to save settings: %v", err)
+			} else {
+				logCh <- fmt.Sprintf("Settings saved: skip_prompt=%v default_transcode=%v", msg.SkipPrompt, msg.Default)
+			}
+		}
+	}
+}
+
 func formatDuration(d time.Duration) string {
 	hours := int(d.Hours())
 	minutes := int(d.Minutes()) % 60
@@ -564,7 +597,7 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 	// Select titles based on duration logic
 	movieThreshold := time.Duration(a.config.Thresholds.MovieMinMinutes) * time.Minute
 	episodeThreshold := time.Duration(a.config.Thresholds.EpisodeMinMinutes) * time.Minute
-	selectedTitles := makemkv.SelectTitles(scanResult.Titles, movieThreshold, episodeThreshold)
+	selectedTitles := makemkv.SelectTitles(scanResult.Titles, movieThreshold, episodeThreshold, a.config.Thresholds.MainFeatureSizeToleranceGB, a.config.Thresholds.PreferredAudioLanguage)
 
 	// If no titles matched, show manual selection UI (serialize with interaction lock)
 	if len(selectedTitles) == 0 {
@@ -648,10 +681,11 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, program *
 		program.Send(ui.StatusUpdateMsg{DriveID: disc.Device, Status: fmt.Sprintf("Preparing to rip title %d of %d...", i+1, len(selectedTitles))})
 
 		program.Send(ui.RipProgressMsg{
-			DriveID:      disc.Device,
-			Progress:     0,
-			CurrentTitle: i + 1,
-			TotalTitles:  len(selectedTitles),
+			DriveID:        disc.Device,
+			Progress:       0,
+			CurrentTitle:   i + 1,
+			TotalTitles:    len(selectedTitles),
+			SourceFileName: title.SourceFileName,
 		})
 
 		// Note: We don't know the exact filename MakeMKV will create yet,

@@ -67,6 +67,7 @@ type RipCard struct {
 	CompletedAt       time.Time
 	Err               error
 	LogLines          []string
+	SourceFileName    string // source playlist being ripped, e.g. "00802.mpls"
 }
 
 // ---------- Messages -----------------------------------------------------------
@@ -100,10 +101,11 @@ type TitlesSelectedMsg struct {
 }
 
 type RipProgressMsg struct {
-	DriveID      string
-	Progress     float64
-	CurrentTitle int
-	TotalTitles  int
+	DriveID        string
+	Progress       float64
+	CurrentTitle   int
+	TotalTitles    int
+	SourceFileName string // e.g. "00802.mpls" — shown on the card while ripping
 }
 
 type RipCompleteMsg struct{ DriveID string }
@@ -131,6 +133,11 @@ type LogMsg struct {
 
 type CancelAndEjectMsg struct{}
 type ScanForMissingMsg struct{}
+
+type TranscodeSettingsMsg struct {
+	SkipPrompt bool
+	Default    bool
+}
 
 // License messages
 type ShowLicensePromptMsg struct{}
@@ -230,6 +237,13 @@ type Model struct {
 	showPresets      bool
 	showTitleSelect  bool
 	titleSelectDrive string // DriveID being selected for
+	showSettings     bool
+	settingsCursor   int  // 0 = skip_prompt row, 1 = default row
+
+	// Transcode prompt settings (from config, togglable in settings overlay)
+	skipTranscodePrompt bool
+	defaultTranscode    bool
+	settingsCh          chan<- TranscodeSettingsMsg
 
 	// License input
 	licenseInput  string
@@ -283,6 +297,12 @@ type Model struct {
 	height int
 }
 
+type TranscodeOptions struct {
+	SkipPrompt bool
+	Default    bool
+	Ch         chan<- TranscodeSettingsMsg
+}
+
 func NewModel(
 	queue *encode.Queue,
 	workerControl chan encode.WorkerControl,
@@ -293,16 +313,17 @@ func NewModel(
 	discTypeRespCh chan<- disk.DiscSelection,
 	licenseRespCh chan<- string,
 	presetOpts PresetOptions,
+	transcodeOpts TranscodeOptions,
 ) Model {
 	return Model{
-		ripCards:         make(map[string]*RipCard),
-		cardOrder:        []string{},
-		encodeQueue:      queue,
-		workerControl:    workerControl,
-		titleSelectionCh: titleSelectionCh,
-		cancelRipCh:      cancelRipCh,
-		scanRequestCh:    scanRequestCh,
-		discTypeRespCh:   discTypeRespCh,
+		ripCards:            make(map[string]*RipCard),
+		cardOrder:           []string{},
+		encodeQueue:         queue,
+		workerControl:       workerControl,
+		titleSelectionCh:    titleSelectionCh,
+		cancelRipCh:         cancelRipCh,
+		scanRequestCh:       scanRequestCh,
+		discTypeRespCh:      discTypeRespCh,
 		licenseRespCh:       licenseRespCh,
 		encodeProgressBar:   progress.New(progress.WithDefaultGradient()),
 		showLogs:            false,
@@ -315,6 +336,9 @@ func NewModel(
 		hbBinary:            presetOpts.HBBinary,
 		presetAssignments:   presetOpts.Assignments,
 		presetAssignCh:      presetOpts.AssignCh,
+		skipTranscodePrompt: transcodeOpts.SkipPrompt,
+		defaultTranscode:    transcodeOpts.Default,
+		settingsCh:          transcodeOpts.Ch,
 	}
 }
 
@@ -415,7 +439,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		card := m.getOrCreateCard(msg.DriveID)
 		card.State = CardStateDiscTypeSelect
 		card.Status = ""
-		card.DiscTypeChosen = false
+		// If skip_prompt is on, jump straight to disc-type selection
+		card.DiscTypeChosen = m.skipTranscodePrompt
 		if m.activeInput == "" {
 			m.activeInput = msg.DriveID
 		}
@@ -460,6 +485,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			card.Progress = msg.Progress
 			card.CurrentTitle = msg.CurrentTitle
 			card.TotalTitles = msg.TotalTitles
+			if msg.SourceFileName != "" {
+				card.SourceFileName = msg.SourceFileName
+			}
 			if msg.Progress > 0 && msg.Progress < 100 {
 				card.ETA = calcETA(card.StartTime, msg.Progress)
 			} else if msg.Progress >= 100 {
@@ -617,6 +645,11 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleTitleSelectOverlayKey(msg)
 	}
 
+	// Settings overlay
+	if m.showSettings {
+		return m.handleSettingsKey(msg)
+	}
+
 	// Preset manager overlay
 	if m.showPresets {
 		return m.handlePresetManagerKey(msg)
@@ -661,7 +694,9 @@ func (m Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "s":
-		return m, openConfigInEditor()
+		m.showSettings = true
+		m.settingsCursor = 0
+		return m, nil
 
 	case "esc":
 		if m.currentEncode != nil && m.currentEncode.Status == encode.StatusEncoding {
@@ -765,14 +800,18 @@ func (m Model) handleDiscTypeKey(card *RipCard, msg tea.KeyMsg) (tea.Model, tea.
 			}
 		}
 	} else {
+		transcode := true
+		if m.skipTranscodePrompt {
+			transcode = m.defaultTranscode
+		}
 		var sel disk.DiscSelection
 		switch msg.String() {
 		case "1":
-			sel = disk.DiscSelection{Type: disk.DiscTypeBluRay, Transcode: true}
+			sel = disk.DiscSelection{Type: disk.DiscTypeBluRay, Transcode: transcode}
 		case "2":
-			sel = disk.DiscSelection{Type: disk.DiscTypeDVD, Transcode: true}
+			sel = disk.DiscSelection{Type: disk.DiscTypeDVD, Transcode: transcode}
 		case "3":
-			sel = disk.DiscSelection{Type: disk.DiscTypeUHD4K, Transcode: true}
+			sel = disk.DiscSelection{Type: disk.DiscTypeUHD4K, Transcode: transcode}
 		default:
 			return m, nil
 		}
@@ -892,6 +931,49 @@ func (m Model) handleTitleSelectKey(card *RipCard, msg tea.KeyMsg) (tea.Model, t
 				m.activeInput = m.nextInputCard()
 			}
 		}
+	}
+	return m, nil
+}
+
+// ---------- Settings key handler -----------------------------------------------
+
+func (m Model) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+
+	case "up", "k":
+		if m.settingsCursor > 0 {
+			m.settingsCursor--
+		}
+
+	case "down", "j":
+		if m.settingsCursor < 1 {
+			m.settingsCursor++
+		}
+
+	case " ", "enter":
+		switch m.settingsCursor {
+		case 0:
+			m.skipTranscodePrompt = !m.skipTranscodePrompt
+		case 1:
+			if m.skipTranscodePrompt {
+				m.defaultTranscode = !m.defaultTranscode
+			}
+		}
+		// Persist change via channel
+		if m.settingsCh != nil {
+			ch := m.settingsCh
+			skip := m.skipTranscodePrompt
+			def := m.defaultTranscode
+			return m, func() tea.Msg {
+				ch <- TranscodeSettingsMsg{SkipPrompt: skip, Default: def}
+				return nil
+			}
+		}
+
+	case "esc", "b":
+		m.showSettings = false
 	}
 	return m, nil
 }
@@ -1232,6 +1314,9 @@ func (m Model) renderRipCard(card *RipCard, focused bool) string {
 		if card.DiskName != "" {
 			bodyLines = append(bodyLines, truncate(card.DiskName+" · "+card.DiskType, cardInnerWidth))
 		}
+		if card.SourceFileName != "" {
+			bodyLines = append(bodyLines, dim.Render(truncate("src: "+card.SourceFileName, cardInnerWidth)))
+		}
 		// ASCII progress bar
 		barWidth := cardInnerWidth - 6
 		if barWidth < 8 {
@@ -1377,6 +1462,8 @@ func (m Model) View() string {
 		sections = append(sections, m.renderLicensePrompt())
 	} else if m.showPresets {
 		sections = append(sections, m.renderPresetManager())
+	} else if m.showSettings {
+		sections = append(sections, m.renderSettings())
 	} else if m.showTitleSelect {
 		sections = append(sections, m.renderTitleSelection())
 	} else {
@@ -1730,6 +1817,58 @@ func (m Model) renderLogSection(usedLines int) string {
 	return "\n" + strings.Join(lines, "\n")
 }
 
+// ---------- Settings overlay ---------------------------------------------------
+
+func (m Model) renderSettings() string {
+	hl := lipgloss.NewStyle().Foreground(lipgloss.Color("205")).Bold(true)
+	dim := lipgloss.NewStyle().Faint(true)
+	bold := lipgloss.NewStyle().Bold(true)
+	on := lipgloss.NewStyle().Foreground(lipgloss.Color("82")).Bold(true)
+	off := lipgloss.NewStyle().Faint(true)
+
+	toggle := func(v bool) string {
+		if v {
+			return on.Render("[ON] ")
+		}
+		return off.Render("[OFF]")
+	}
+
+	var lines []string
+	lines = append(lines, bold.Render("SETTINGS"))
+	lines = append(lines, "")
+	lines = append(lines, bold.Render("Transcode Prompt"))
+
+	rows := []struct {
+		label string
+		value bool
+		desc  string
+	}{
+		{"Skip transcode prompt", m.skipTranscodePrompt, "Skip Y/N question — use default below"},
+		{"Default: transcode", m.defaultTranscode, "Used when skip prompt is ON"},
+	}
+
+	for i, row := range rows {
+		cur := "  "
+		if i == m.settingsCursor {
+			cur = "→ "
+		}
+		disabled := i == 1 && !m.skipTranscodePrompt
+		label := row.label
+		desc := row.desc
+		if disabled {
+			label = dim.Render(label)
+			desc = dim.Render(desc)
+		}
+		rowStr := fmt.Sprintf("%s%s %s  %s", cur, toggle(row.value), label, dim.Render(desc))
+		if i == m.settingsCursor && !disabled {
+			rowStr = hl.Render(fmt.Sprintf("%s%s %s  %s", cur, toggle(row.value), row.label, row.desc))
+		}
+		lines = append(lines, rowStr)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
 // ---------- Title selection overlay --------------------------------------------
 
 func (m Model) renderTitleSelection() string {
@@ -1798,6 +1937,8 @@ func (m Model) renderControls() string {
 		} else {
 			controls = "[Type key]  [Enter] Activate  [Ctrl+C] Quit"
 		}
+	} else if m.showSettings {
+		controls = "[↑↓/JK] Navigate  [Space/Enter] Toggle  [Esc/B] Back  [Q] Quit"
 	} else if m.showTitleSelect {
 		controls = "[↑↓/JK] Navigate  [Space] Toggle  [A] All  [N] None  [Enter] Confirm  [Q] Quit"
 	} else if m.showPresets {
