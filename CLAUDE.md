@@ -1,6 +1,15 @@
 # mkvauto
 
-Go TUI for automated disc ripping (MakeMKV) + encoding (HandBrake). Targets Linux (Arch).
+Go app for automated disc ripping (MakeMKV) + encoding (HandBrake). Targets Linux (Arch).
+
+## Branches
+
+| Branch | UI | Status |
+|--------|-----|--------|
+| `main` | Bubble Tea TUI (`internal/ui/tui.go`) | Stable |
+| `wails` | Wails v2 desktop GUI (WebView) | In progress — replaces TUI with web frontend |
+
+The `wails` branch removes `internal/ui/tui.go` and the Bubble Tea dependency. `app.go` is adapted to emit Wails events (`runtime.EventsEmit`) instead of `tea.Program.Send`. All backend logic (disk, encode, makemkv, config, etc.) is unchanged.
 
 ## Build & Run
 
@@ -66,6 +75,8 @@ See `example.config.txt` for full reference. Key fields:
 External binaries required at runtime: `makemkvcon`, `HandBrakeCLI`.
 
 Go deps (key): `charmbracelet/bubbletea`, `charmbracelet/bubbles`, `charmbracelet/lipgloss`, `spf13/viper`, `google/uuid`.
+
+On the `wails` branch: Bubble Tea deps are replaced by `github.com/wailsapp/wails/v2`. Build requires Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`) and `webkit2gtk` on Linux.
 
 ## TUI Key Bindings
 
