@@ -263,6 +263,11 @@ func (a *App) GetConfig() *config.Config {
 	return a.config
 }
 
+func (a *App) SetPaths(rawDir, encodedDir string) {
+	a.config.RawDir = rawDir
+	a.config.EncodedDir = encodedDir
+}
+
 // --- Internal goroutines ---
 
 func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.ProgressUpdate, logCh chan<- string) {

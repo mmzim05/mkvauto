@@ -96,6 +96,16 @@
     <div id="modal-settings" class="modal hidden">
       <h3>Settings</h3>
       <div class="setting-row">
+        <label class="setting-label">Raw directory</label>
+        <input type="text" id="setting-raw-dir" class="setting-path" placeholder="/path/to/raw">
+        <p class="setting-desc">Where ripped MKV files are stored.</p>
+      </div>
+      <div class="setting-row">
+        <label class="setting-label">Encoded directory</label>
+        <input type="text" id="setting-encoded-dir" class="setting-path" placeholder="/path/to/encoded">
+        <p class="setting-desc">Where transcoded files are saved.</p>
+      </div>
+      <div class="setting-row">
         <label>
           <input type="checkbox" id="setting-skip-prompt"> Skip transcode prompt
         </label>

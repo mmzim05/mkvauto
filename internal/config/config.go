@@ -205,6 +205,35 @@ func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool
 	return os.WriteFile(configPath, []byte(strings.Join(lines, "\n")), 0644)
 }
 
+// WritePaths patches raw_dir and encoded_dir in-place in the YAML config file.
+func WritePaths(configPath, rawDir, encodedDir string) error {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(data), "\n")
+
+	wroteRaw := false
+	wroteEncoded := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "raw_dir:") {
+			lines[i] = "raw_dir: \"" + rawDir + "\""
+			wroteRaw = true
+		} else if strings.HasPrefix(line, "encoded_dir:") {
+			lines[i] = "encoded_dir: \"" + encodedDir + "\""
+			wroteEncoded = true
+		}
+	}
+	if !wroteRaw {
+		lines = append(lines, "raw_dir: \""+rawDir+"\"")
+	}
+	if !wroteEncoded {
+		lines = append(lines, "encoded_dir: \""+encodedDir+"\"")
+	}
+
+	return os.WriteFile(configPath, []byte(strings.Join(lines, "\n")), 0644)
+}
+
 // expandHome replaces a leading ~ with the user's home directory.
 func expandHome(path string) string {
 	if path == "" || path[0] != '~' {

@@ -148,6 +148,17 @@ func (w *WailsApp) UpdateSettings(skipPrompt bool, defaultTranscode bool) {
 	w.backend.SendSettings(skipPrompt, defaultTranscode)
 }
 
+// UpdatePaths updates raw_dir and encoded_dir in the config file and live config.
+func (w *WailsApp) UpdatePaths(rawDir, encodedDir string) error {
+	if err := config.WritePaths(w.configPath, rawDir, encodedDir); err != nil {
+		return err
+	}
+	w.backend.SetPaths(rawDir, encodedDir)
+	w.cfg.RawDir = rawDir
+	w.cfg.EncodedDir = encodedDir
+	return nil
+}
+
 // GetQueueItems returns all items currently in the encode queue.
 func (w *WailsApp) GetQueueItems() []*encode.QueueItem {
 	return w.backend.GetQueueItems()

@@ -546,9 +546,20 @@ function setupControls() {
   document.getElementById('btn-cancel-license').addEventListener('click', hideModal)
 
   // Settings modal
-  document.getElementById('btn-save-settings').addEventListener('click', () => {
+  document.getElementById('btn-save-settings').addEventListener('click', async () => {
+    const rawDir = document.getElementById('setting-raw-dir').value.trim()
+    const encodedDir = document.getElementById('setting-encoded-dir').value.trim()
     const skip = document.getElementById('setting-skip-prompt').checked
     const def = document.getElementById('setting-default-transcode').checked
+    if (rawDir && encodedDir) {
+      try {
+        await go()?.UpdatePaths(rawDir, encodedDir)
+        state.config.rawDir = rawDir
+        state.config.encodedDir = encodedDir
+      } catch (e) {
+        appendLog('Error saving paths: ' + e)
+      }
+    }
     go()?.UpdateSettings(skip, def)
     hideModal()
   })
@@ -582,6 +593,8 @@ function setupControls() {
 
 function openSettingsModal() {
   const cfg = state.config
+  document.getElementById('setting-raw-dir').value = cfg.rawDir || ''
+  document.getElementById('setting-encoded-dir').value = cfg.encodedDir || ''
   document.getElementById('setting-skip-prompt').checked = cfg.skipPrompt || false
   document.getElementById('setting-default-transcode').checked = cfg.defaultTranscode || false
   showModal('modal-settings')
