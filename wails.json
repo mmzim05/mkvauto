@@ -1,0 +1,9 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "mkvauto",
+  "outputfilename": "mkvauto",
+  "author": {
+    "name": "mmzim",
+    "email": "120349835+mmzim05@users.noreply.github.com"
+  }
+}

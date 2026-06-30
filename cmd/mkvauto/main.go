@@ -1,29 +1,35 @@
 package main
 
 import (
+	"embed"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/mmzim/mkvauto/internal/app"
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/setup"
+	"github.com/mmzim/mkvauto/internal/ui"
+	wails "github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
+//go:embed all:frontend
+var frontendFS embed.FS
+
 func main() {
-	// Parse command-line flags
 	addFile := flag.String("add", "", "Add a file to the encoding queue (path to MKV file)")
 	addDiscType := flag.String("type", "auto", "Disc type for added file: bluray, dvd, or auto (default: auto)")
 	addOutput := flag.String("output", "", "Output path for encoded file (default: same directory with _encoded suffix)")
 	flag.Parse()
 
-	// Resolve config path
 	configPath := os.Getenv("MKVAUTO_CONFIG")
 	if configPath == "" {
 		homeDir, err := os.UserHomeDir()
@@ -34,16 +40,12 @@ func main() {
 		configPath = filepath.Join(homeDir, ".config", "mkvauto", "config.yaml")
 	}
 
-	// If the config doesn't exist, run the first-time setup wizard.
-	// The wizard also checks for and offers to install missing dependencies.
 	if !setup.ConfigExists(configPath) {
 		if err := setup.RunWizard(configPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
 			os.Exit(1)
 		}
 	} else {
-		// Config exists — still check that required binaries are present and
-		// offer to install any that are missing before trying to load the config.
 		if err := setup.CheckAndInstallDeps(); err != nil {
 			fmt.Fprintf(os.Stderr, "Dependency check failed: %v\n", err)
 			os.Exit(1)
@@ -56,7 +58,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Handle --add flag
 	if *addFile != "" {
 		if err := addFileToQueue(cfg, *addFile, *addDiscType, *addOutput); err != nil {
 			fmt.Fprintf(os.Stderr, "Error adding file to queue: %v\n", err)
@@ -66,16 +67,32 @@ func main() {
 		return
 	}
 
-	// Create and run application
-	application := app.New(cfg, configPath)
-	if err := application.Run(); err != nil {
+	assets, err := fs.Sub(frontendFS, "frontend")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to load frontend assets: %v\n", err)
+		os.Exit(1)
+	}
+
+	wailsApp := ui.NewWailsApp(cfg, configPath)
+
+	if err := wails.Run(&options.App{
+		Title:  "mkvauto",
+		Width:  1280,
+		Height: 900,
+		AssetServer: &assetserver.Options{
+			Assets: assets,
+		},
+		BackgroundColour: &options.RGBA{R: 18, G: 18, B: 18, A: 255},
+		OnStartup:        wailsApp.Startup,
+		OnShutdown:       wailsApp.Shutdown,
+		Bind:             []interface{}{wailsApp},
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Application error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath string) error {
-	// Validate source file exists
 	absSourcePath, err := filepath.Abs(sourcePath)
 	if err != nil {
 		return fmt.Errorf("invalid source path: %w", err)
@@ -85,7 +102,6 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		return fmt.Errorf("source file does not exist: %s", absSourcePath)
 	}
 
-	// Determine disc type
 	var discType disk.DiscType
 	switch strings.ToLower(discTypeStr) {
 	case "bluray", "blu-ray", "br":
@@ -93,7 +109,6 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 	case "dvd":
 		discType = disk.DiscTypeDVD
 	case "auto":
-		// Auto-detect based on file size (rough heuristic: >8GB = BluRay)
 		info, err := os.Stat(absSourcePath)
 		if err != nil {
 			return fmt.Errorf("failed to stat file: %w", err)
@@ -107,7 +122,6 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		return fmt.Errorf("invalid disc type: %s (use bluray, dvd, or auto)", discTypeStr)
 	}
 
-	// Determine output path
 	var absOutputPath string
 	if outputPath != "" {
 		absOutputPath, err = filepath.Abs(outputPath)
@@ -115,7 +129,6 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 			return fmt.Errorf("invalid output path: %w", err)
 		}
 	} else {
-		// Default: same directory, add _encoded suffix
 		dir := filepath.Dir(absSourcePath)
 		base := filepath.Base(absSourcePath)
 		ext := filepath.Ext(base)
@@ -123,7 +136,6 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		absOutputPath = filepath.Join(dir, nameWithoutExt+"_encoded"+ext)
 	}
 
-	// Create queue item
 	item := &encode.QueueItem{
 		ID:         uuid.New().String(),
 		SourcePath: absSourcePath,
@@ -136,14 +148,12 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		CreatedAt:  time.Now(),
 	}
 
-	// Load queue and add item
 	homeDir, _ := os.UserHomeDir()
 	stateDir := filepath.Join(homeDir, ".mkvauto")
 	statePath := filepath.Join(stateDir, "queue.json")
 
 	queue := encode.NewQueue(statePath)
 	if err := queue.LoadState(); err != nil {
-		// Ignore error if queue file doesn't exist yet
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("failed to load queue: %w", err)
 		}

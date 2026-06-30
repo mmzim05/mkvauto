@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>mkvauto</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>mkvauto</h1>
+      <div id="header-actions">
+        <button id="btn-scan" title="Scan raw_dir for missing encodes">Scan Missing</button>
+        <button id="btn-settings" title="Settings">Settings</button>
+        <button id="btn-presets" title="Preset Manager">Presets</button>
+        <button id="btn-license" title="Set MakeMKV License">License</button>
+      </div>
+    </header>
+
+    <section id="drives-section">
+      <h2>DRIVES</h2>
+      <div id="drives-grid"></div>
+    </section>
+
+    <section id="queue-section">
+      <div id="queue-header">
+        <h2 id="queue-title">ENCODING QUEUE</h2>
+        <div id="queue-actions">
+          <button id="btn-pause-resume">Pause</button>
+          <button id="btn-stop">Stop</button>
+          <button id="btn-delete">Delete</button>
+          <button id="btn-clear">Clear Done</button>
+          <button id="btn-retry">Retry Failed</button>
+        </div>
+      </div>
+      <div id="queue-list"></div>
+    </section>
+
+    <section id="log-section">
+      <div id="log-header">
+        <h2>LOGS</h2>
+        <button id="btn-toggle-log">Hide</button>
+      </div>
+      <div id="log-output"></div>
+    </section>
+  </div>
+
+  <!-- Modals -->
+  <div id="modal-overlay" class="hidden">
+    <!-- Disc type selection -->
+    <div id="modal-disc-type" class="modal hidden">
+      <h3>Disc Inserted</h3>
+      <p id="disc-type-drive"></p>
+      <div class="modal-group">
+        <p>Transcode after ripping?</p>
+        <div class="btn-row">
+          <button id="btn-transcode-yes" class="btn-primary">Yes — Transcode</button>
+          <button id="btn-transcode-no">No — Rip Only</button>
+        </div>
+      </div>
+      <div class="modal-group" id="disc-type-step2">
+        <p>Select disc type:</p>
+        <div class="btn-row">
+          <button class="disc-type-btn" data-type="1">Blu-ray</button>
+          <button class="disc-type-btn" data-type="0">DVD</button>
+          <button class="disc-type-btn" data-type="2">4K UHD</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Title selection -->
+    <div id="modal-title-select" class="modal hidden">
+      <h3>Select Titles to Rip</h3>
+      <p id="title-select-disc"></p>
+      <div id="title-list"></div>
+      <div class="btn-row">
+        <button id="btn-select-all">Select All</button>
+        <button id="btn-select-none">Select None</button>
+        <button id="btn-confirm-titles" class="btn-primary">Confirm</button>
+      </div>
+    </div>
+
+    <!-- License -->
+    <div id="modal-license" class="modal hidden">
+      <h3>MakeMKV License</h3>
+      <p>Enter your MakeMKV beta key. Get it at the <a href="#" id="license-forum-link">MakeMKV forum</a>.</p>
+      <input type="text" id="license-input" placeholder="T-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX">
+      <div class="btn-row">
+        <button id="btn-submit-license" class="btn-primary">Save Key</button>
+        <button id="btn-cancel-license">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Settings -->
+    <div id="modal-settings" class="modal hidden">
+      <h3>Settings</h3>
+      <div class="setting-row">
+        <label>
+          <input type="checkbox" id="setting-skip-prompt"> Skip transcode prompt
+        </label>
+        <p class="setting-desc">When enabled, skips the "Transcode after ripping?" question per disc.</p>
+      </div>
+      <div class="setting-row">
+        <label>
+          <input type="checkbox" id="setting-default-transcode"> Default: transcode
+        </label>
+        <p class="setting-desc">When skip prompt is on, use this as the default choice.</p>
+      </div>
+      <div class="btn-row">
+        <button id="btn-save-settings" class="btn-primary">Save</button>
+        <button id="btn-cancel-settings">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Preset Manager -->
+    <div id="modal-presets" class="modal hidden">
+      <h3>Preset Manager</h3>
+      <div id="preset-assignments">
+        <h4>Disc Type Assignments</h4>
+        <table id="preset-table">
+          <thead><tr><th>Disc Type</th><th>Preset</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr data-dtype="1"><td>Blu-ray</td><td class="preset-name">—</td><td><button class="btn-assign">Assign</button></td></tr>
+            <tr data-dtype="0"><td>DVD</td><td class="preset-name">—</td><td><button class="btn-assign">Assign</button></td></tr>
+            <tr data-dtype="2"><td>4K UHD</td><td class="preset-name">—</td><td><button class="btn-assign">Assign</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="preset-list-section">
+        <h4>Installed Presets</h4>
+        <div id="preset-list"></div>
+        <div class="btn-row">
+          <input type="text" id="preset-install-path" placeholder="/path/to/preset.json">
+          <button id="btn-install-preset" class="btn-primary">Install Preset</button>
+        </div>
+      </div>
+      <div id="preset-picker" class="hidden">
+        <h4 id="preset-picker-title">Assign Preset</h4>
+        <div id="preset-picker-list"></div>
+        <button id="btn-cancel-assign">Cancel</button>
+      </div>
+      <button id="btn-close-presets">Close</button>
+    </div>
+  </div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
