@@ -60,6 +60,7 @@ type ConfigInfo struct {
 
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`
+	NtfyURL        string `json:"ntfyURL"`
 
 	// TMDB
 	TMDBEnabled bool   `json:"tmdbEnabled"`

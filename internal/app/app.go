@@ -30,7 +30,7 @@ type App struct {
 	queue          *encode.Queue
 	makemkvClient  *makemkv.Client
 	diskDetectors  []*disk.Detector
-	notifier       *notify.DiscordWebhook
+	notifier       notify.Notifier
 	tmdbClient     *tmdb.Client
 	workerControl  chan encode.WorkerControl
 	titleSelectCh  chan []int
@@ -69,7 +69,10 @@ func New(cfg *config.Config, configPath string) *App {
 		queue:          encode.NewQueue(statePath),
 		makemkvClient:  makemkv.NewClient(cfg.MakeMKV.BinaryPath),
 		diskDetectors:  detectors,
-		notifier:       notify.NewDiscordWebhook(cfg.DiscordWebhook),
+		notifier:       notify.NewMulti(
+			notify.NewDiscordWebhook(cfg.DiscordWebhook),
+			notify.NewNtfy(cfg.NtfyURL),
+		),
 		tmdbClient:     tmdbClient,
 		workerControl:  make(chan encode.WorkerControl, 10),
 		titleSelectCh:  make(chan []int, 1),
@@ -293,6 +296,11 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.Transcode.SkipPrompt = s.SkipPrompt
 	a.config.Transcode.Default = s.DefaultTranscode
 	a.config.DiscordWebhook = s.DiscordWebhook
+	a.config.NtfyURL = s.NtfyURL
+	a.notifier = notify.NewMulti(
+		notify.NewDiscordWebhook(s.DiscordWebhook),
+		notify.NewNtfy(s.NtfyURL),
+	)
 	a.config.TMDB.Enabled = s.TMDBEnabled
 	a.config.TMDB.APIKey = s.TMDBAPIKey
 }

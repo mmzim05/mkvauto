@@ -196,6 +196,7 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		SkipPrompt:     cfg.Transcode.SkipPrompt,
 		DefaultTranscode: cfg.Transcode.Default,
 		DiscordWebhook: cfg.DiscordWebhook,
+		NtfyURL:        cfg.NtfyURL,
 		TMDBEnabled:    cfg.TMDB.Enabled,
 		TMDBAPIKey:     cfg.TMDB.APIKey,
 	}

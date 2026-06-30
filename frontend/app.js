@@ -573,6 +573,7 @@ function setupControls() {
       skipPrompt:      document.getElementById('setting-skip-prompt').checked,
       defaultTranscode: document.getElementById('setting-default-transcode').checked,
       discordWebhook:  document.getElementById('setting-discord').value.trim(),
+      ntfyURL:         document.getElementById('setting-ntfy-url').value.trim(),
       tmdbEnabled:     document.getElementById('setting-tmdb-enabled').checked,
       tmdbAPIKey:      document.getElementById('setting-tmdb-key').value.trim(),
     }
@@ -588,7 +589,8 @@ function setupControls() {
         mkvBinary: s.mkvBinary, movieMinMins: s.movieMinMins, episodeMinMins: s.episodeMinMins,
         sizeTolerance: s.sizeTolerance, skipBluray: s.skipBluray, skipDVD: s.skipDVD,
         skipUHD4K: s.skipUHD4K, skipPrompt: s.skipPrompt, defaultTranscode: s.defaultTranscode,
-        discordWebhook: s.discordWebhook, tmdbEnabled: s.tmdbEnabled, tmdbAPIKey: s.tmdbAPIKey,
+        discordWebhook: s.discordWebhook, ntfyURL: s.ntfyURL,
+        tmdbEnabled: s.tmdbEnabled, tmdbAPIKey: s.tmdbAPIKey,
       }
       hideModal()
       appendLog('Settings saved.')
@@ -648,6 +650,7 @@ function openSettingsModal() {
   document.getElementById('setting-skip-prompt').checked = c.skipPrompt || false
   document.getElementById('setting-default-transcode').checked = c.defaultTranscode || false
   document.getElementById('setting-discord').value = c.discordWebhook || ''
+  document.getElementById('setting-ntfy-url').value = c.ntfyURL || ''
   document.getElementById('setting-tmdb-enabled').checked = c.tmdbEnabled || false
   document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || ''
   showModal('modal-settings')

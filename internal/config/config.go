@@ -14,6 +14,7 @@ type Config struct {
 	RawDir          string                  `mapstructure:"raw_dir"`
 	EncodedDir      string                  `mapstructure:"encoded_dir"`
 	DiscordWebhook  string                  `mapstructure:"discord_webhook"`
+	NtfyURL         string                  `mapstructure:"ntfy_url"`
 	Drive           DriveConfig             `mapstructure:"drive"`
 	Thresholds      Thresholds              `mapstructure:"thresholds"`
 	MakeMKV         MakeMKVConfig           `mapstructure:"makemkv"`
@@ -229,6 +230,7 @@ type AllSettings struct {
 	SkipPrompt     bool     `json:"skipPrompt"`
 	DefaultTranscode bool   `json:"defaultTranscode"`
 	DiscordWebhook string   `json:"discordWebhook"`
+	NtfyURL        string   `json:"ntfyURL"`
 	TMDBEnabled    bool     `json:"tmdbEnabled"`
 	TMDBAPIKey     string   `json:"tmdbAPIKey"`
 }
@@ -268,6 +270,7 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("transcode.skip_prompt", s.SkipPrompt)
 	v.Set("transcode.default", s.DefaultTranscode)
 	v.Set("discord_webhook", s.DiscordWebhook)
+	v.Set("ntfy_url", s.NtfyURL)
 	v.Set("tmdb.enabled", s.TMDBEnabled)
 	v.Set("tmdb.api_key", s.TMDBAPIKey)
 

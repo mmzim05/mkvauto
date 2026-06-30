@@ -23,6 +23,7 @@ export namespace config {
 	    skipPrompt: boolean;
 	    defaultTranscode: boolean;
 	    discordWebhook: string;
+	    ntfyURL: string;
 	    tmdbEnabled: boolean;
 	    tmdbAPIKey: string;
 	
@@ -54,6 +55,7 @@ export namespace config {
 	        this.skipPrompt = source["skipPrompt"];
 	        this.defaultTranscode = source["defaultTranscode"];
 	        this.discordWebhook = source["discordWebhook"];
+	        this.ntfyURL = source["ntfyURL"];
 	        this.tmdbEnabled = source["tmdbEnabled"];
 	        this.tmdbAPIKey = source["tmdbAPIKey"];
 	    }
@@ -150,6 +152,7 @@ export namespace ui {
 	    skipPrompt: boolean;
 	    defaultTranscode: boolean;
 	    discordWebhook: string;
+	    ntfyURL: string;
 	    tmdbEnabled: boolean;
 	    tmdbAPIKey: string;
 	
@@ -185,6 +188,7 @@ export namespace ui {
 	        this.skipPrompt = source["skipPrompt"];
 	        this.defaultTranscode = source["defaultTranscode"];
 	        this.discordWebhook = source["discordWebhook"];
+	        this.ntfyURL = source["ntfyURL"];
 	        this.tmdbEnabled = source["tmdbEnabled"];
 	        this.tmdbAPIKey = source["tmdbAPIKey"];
 	    }
