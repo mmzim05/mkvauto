@@ -547,21 +547,54 @@ function setupControls() {
 
   // Settings modal
   document.getElementById('btn-save-settings').addEventListener('click', async () => {
-    const rawDir = document.getElementById('setting-raw-dir').value.trim()
-    const encodedDir = document.getElementById('setting-encoded-dir').value.trim()
-    const skip = document.getElementById('setting-skip-prompt').checked
-    const def = document.getElementById('setting-default-transcode').checked
-    if (rawDir && encodedDir) {
-      try {
-        await go()?.UpdatePaths(rawDir, encodedDir)
-        state.config.rawDir = rawDir
-        state.config.encodedDir = encodedDir
-      } catch (e) {
-        appendLog('Error saving paths: ' + e)
-      }
+    const csv = s => s.split(',').map(x => x.trim()).filter(Boolean)
+    const drives = document.getElementById('setting-drives').value
+      .split('\n').map(x => x.trim()).filter(Boolean)
+    const s = {
+      rawDir:          document.getElementById('setting-raw-dir').value.trim(),
+      encodedDir:      document.getElementById('setting-encoded-dir').value.trim(),
+      drives:          drives.length ? drives : (state.config.drives || []),
+      hbBinary:        document.getElementById('setting-hb-binary').value.trim(),
+      hbPresetsDir:    document.getElementById('setting-hb-presets-dir').value.trim(),
+      hbThreads:       parseInt(document.getElementById('setting-hb-threads').value) || 0,
+      blurayAudio:     csv(document.getElementById('setting-bluray-audio').value),
+      bluraySubtitle:  csv(document.getElementById('setting-bluray-sub').value),
+      dvdAudio:        csv(document.getElementById('setting-dvd-audio').value),
+      dvdSubtitle:     csv(document.getElementById('setting-dvd-sub').value),
+      uhd4kAudio:      csv(document.getElementById('setting-uhd4k-audio').value),
+      uhd4kSubtitle:   csv(document.getElementById('setting-uhd4k-sub').value),
+      mkvBinary:       document.getElementById('setting-mkv-binary').value.trim(),
+      movieMinMins:    parseInt(document.getElementById('setting-movie-min').value) || 60,
+      episodeMinMins:  parseInt(document.getElementById('setting-episode-min').value) || 18,
+      sizeTolerance:   parseFloat(document.getElementById('setting-size-tolerance').value) || 0.1,
+      skipBluray:      document.getElementById('setting-skip-bluray').checked,
+      skipDVD:         document.getElementById('setting-skip-dvd').checked,
+      skipUHD4K:       document.getElementById('setting-skip-uhd4k').checked,
+      skipPrompt:      document.getElementById('setting-skip-prompt').checked,
+      defaultTranscode: document.getElementById('setting-default-transcode').checked,
+      discordWebhook:  document.getElementById('setting-discord').value.trim(),
+      tmdbEnabled:     document.getElementById('setting-tmdb-enabled').checked,
+      tmdbAPIKey:      document.getElementById('setting-tmdb-key').value.trim(),
     }
-    go()?.UpdateSettings(skip, def)
-    hideModal()
+    try {
+      await go()?.UpdateAllSettings(s)
+      // Sync local state
+      state.config = { ...state.config,
+        rawDir: s.rawDir, encodedDir: s.encodedDir, drives: s.drives,
+        hbBinary: s.hbBinary, hbPresetsDir: s.hbPresetsDir, hbThreads: s.hbThreads,
+        blurayAudio: s.blurayAudio.join(', '), bluraySubtitle: s.bluraySubtitle.join(', '),
+        dvdAudio: s.dvdAudio.join(', '), dvdSubtitle: s.dvdSubtitle.join(', '),
+        uhd4kAudio: s.uhd4kAudio.join(', '), uhd4kSubtitle: s.uhd4kSubtitle.join(', '),
+        mkvBinary: s.mkvBinary, movieMinMins: s.movieMinMins, episodeMinMins: s.episodeMinMins,
+        sizeTolerance: s.sizeTolerance, skipBluray: s.skipBluray, skipDVD: s.skipDVD,
+        skipUHD4K: s.skipUHD4K, skipPrompt: s.skipPrompt, defaultTranscode: s.defaultTranscode,
+        discordWebhook: s.discordWebhook, tmdbEnabled: s.tmdbEnabled, tmdbAPIKey: s.tmdbAPIKey,
+      }
+      hideModal()
+      appendLog('Settings saved.')
+    } catch (e) {
+      appendLog('Error saving settings: ' + e)
+    }
   })
   document.getElementById('btn-cancel-settings').addEventListener('click', hideModal)
 
@@ -592,11 +625,31 @@ function setupControls() {
 }
 
 function openSettingsModal() {
-  const cfg = state.config
-  document.getElementById('setting-raw-dir').value = cfg.rawDir || ''
-  document.getElementById('setting-encoded-dir').value = cfg.encodedDir || ''
-  document.getElementById('setting-skip-prompt').checked = cfg.skipPrompt || false
-  document.getElementById('setting-default-transcode').checked = cfg.defaultTranscode || false
+  const c = state.config
+  document.getElementById('setting-raw-dir').value = c.rawDir || ''
+  document.getElementById('setting-encoded-dir').value = c.encodedDir || ''
+  document.getElementById('setting-drives').value = (c.drives || []).join('\n')
+  document.getElementById('setting-hb-binary').value = c.hbBinary || ''
+  document.getElementById('setting-hb-threads').value = c.hbThreads ?? 0
+  document.getElementById('setting-hb-presets-dir').value = c.hbPresetsDir || ''
+  document.getElementById('setting-bluray-audio').value = c.blurayAudio || ''
+  document.getElementById('setting-bluray-sub').value = c.bluraySubtitle || ''
+  document.getElementById('setting-dvd-audio').value = c.dvdAudio || ''
+  document.getElementById('setting-dvd-sub').value = c.dvdSubtitle || ''
+  document.getElementById('setting-uhd4k-audio').value = c.uhd4kAudio || ''
+  document.getElementById('setting-uhd4k-sub').value = c.uhd4kSubtitle || ''
+  document.getElementById('setting-mkv-binary').value = c.mkvBinary || ''
+  document.getElementById('setting-movie-min').value = c.movieMinMins ?? 60
+  document.getElementById('setting-episode-min').value = c.episodeMinMins ?? 18
+  document.getElementById('setting-size-tolerance').value = c.sizeTolerance ?? 0.1
+  document.getElementById('setting-skip-bluray').checked = c.skipBluray || false
+  document.getElementById('setting-skip-dvd').checked = c.skipDVD || false
+  document.getElementById('setting-skip-uhd4k').checked = c.skipUHD4K || false
+  document.getElementById('setting-skip-prompt').checked = c.skipPrompt || false
+  document.getElementById('setting-default-transcode').checked = c.defaultTranscode || false
+  document.getElementById('setting-discord').value = c.discordWebhook || ''
+  document.getElementById('setting-tmdb-enabled').checked = c.tmdbEnabled || false
+  document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || ''
   showModal('modal-settings')
 }
 

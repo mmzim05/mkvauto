@@ -205,33 +205,73 @@ func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool
 	return os.WriteFile(configPath, []byte(strings.Join(lines, "\n")), 0644)
 }
 
-// WritePaths patches raw_dir and encoded_dir in-place in the YAML config file.
-func WritePaths(configPath, rawDir, encodedDir string) error {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(data), "\n")
+// AllSettings is the flat struct used to read/write all editable config fields via the UI.
+type AllSettings struct {
+	RawDir         string   `json:"rawDir"`
+	EncodedDir     string   `json:"encodedDir"`
+	Drives         []string `json:"drives"`
+	HBBinary       string   `json:"hbBinary"`
+	HBPresetsDir   string   `json:"hbPresetsDir"`
+	HBThreads      int      `json:"hbThreads"`
+	BlurayAudio    []string `json:"blurayAudio"`
+	BluraySubtitle []string `json:"bluraySubtitle"`
+	DVDAudio       []string `json:"dvdAudio"`
+	DVDSubtitle    []string `json:"dvdSubtitle"`
+	UHD4KAudio     []string `json:"uhd4kAudio"`
+	UHD4KSubtitle  []string `json:"uhd4kSubtitle"`
+	MKVBinary      string   `json:"mkvBinary"`
+	MovieMinMins   int      `json:"movieMinMins"`
+	EpisodeMinMins int      `json:"episodeMinMins"`
+	SizeTolerance  float64  `json:"sizeTolerance"`
+	SkipBluray     bool     `json:"skipBluray"`
+	SkipDVD        bool     `json:"skipDVD"`
+	SkipUHD4K      bool     `json:"skipUHD4K"`
+	SkipPrompt     bool     `json:"skipPrompt"`
+	DefaultTranscode bool   `json:"defaultTranscode"`
+	DiscordWebhook string   `json:"discordWebhook"`
+	TMDBEnabled    bool     `json:"tmdbEnabled"`
+	TMDBAPIKey     string   `json:"tmdbAPIKey"`
+}
 
-	wroteRaw := false
-	wroteEncoded := false
-	for i, line := range lines {
-		if strings.HasPrefix(line, "raw_dir:") {
-			lines[i] = "raw_dir: \"" + rawDir + "\""
-			wroteRaw = true
-		} else if strings.HasPrefix(line, "encoded_dir:") {
-			lines[i] = "encoded_dir: \"" + encodedDir + "\""
-			wroteEncoded = true
-		}
-	}
-	if !wroteRaw {
-		lines = append(lines, "raw_dir: \""+rawDir+"\"")
-	}
-	if !wroteEncoded {
-		lines = append(lines, "encoded_dir: \""+encodedDir+"\"")
-	}
+// WriteAllSettings persists all editable settings to the YAML config file using Viper.
+// Existing keys not managed here (e.g. mounts, preset assignments) are preserved.
+func WriteAllSettings(configPath string, s AllSettings) error {
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	_ = v.ReadInConfig()
 
-	return os.WriteFile(configPath, []byte(strings.Join(lines, "\n")), 0644)
+	v.Set("raw_dir", s.RawDir)
+	v.Set("encoded_dir", s.EncodedDir)
+	if len(s.Drives) == 1 {
+		v.Set("drive.path", s.Drives[0])
+		v.Set("drive.paths", []string{})
+	} else if len(s.Drives) > 1 {
+		v.Set("drive.paths", s.Drives)
+		v.Set("drive.path", "")
+	}
+	v.Set("handbrake.binary_path", s.HBBinary)
+	v.Set("handbrake.presets_dir", s.HBPresetsDir)
+	v.Set("handbrake.threads", s.HBThreads)
+	v.Set("handbrake.bluray.audio_languages", s.BlurayAudio)
+	v.Set("handbrake.bluray.subtitle_languages", s.BluraySubtitle)
+	v.Set("handbrake.dvd.audio_languages", s.DVDAudio)
+	v.Set("handbrake.dvd.subtitle_languages", s.DVDSubtitle)
+	v.Set("handbrake.uhd4k.audio_languages", s.UHD4KAudio)
+	v.Set("handbrake.uhd4k.subtitle_languages", s.UHD4KSubtitle)
+	v.Set("makemkv.binary_path", s.MKVBinary)
+	v.Set("thresholds.movie_min_minutes", s.MovieMinMins)
+	v.Set("thresholds.episode_min_minutes", s.EpisodeMinMins)
+	v.Set("thresholds.main_feature_size_tolerance_gb", s.SizeTolerance)
+	v.Set("skip_encoding.bluray", s.SkipBluray)
+	v.Set("skip_encoding.dvd", s.SkipDVD)
+	v.Set("skip_encoding.uhd4k", s.SkipUHD4K)
+	v.Set("transcode.skip_prompt", s.SkipPrompt)
+	v.Set("transcode.default", s.DefaultTranscode)
+	v.Set("discord_webhook", s.DiscordWebhook)
+	v.Set("tmdb.enabled", s.TMDBEnabled)
+	v.Set("tmdb.api_key", s.TMDBAPIKey)
+
+	return v.WriteConfig()
 }
 
 // expandHome replaces a leading ~ with the user's home directory.

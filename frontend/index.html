@@ -93,31 +93,138 @@
     </div>
 
     <!-- Settings -->
-    <div id="modal-settings" class="modal hidden">
+    <div id="modal-settings" class="modal modal-wide hidden">
       <h3>Settings</h3>
-      <div class="setting-row">
-        <label class="setting-label">Raw directory</label>
-        <input type="text" id="setting-raw-dir" class="setting-path" placeholder="/path/to/raw">
-        <p class="setting-desc">Where ripped MKV files are stored.</p>
-      </div>
-      <div class="setting-row">
-        <label class="setting-label">Encoded directory</label>
-        <input type="text" id="setting-encoded-dir" class="setting-path" placeholder="/path/to/encoded">
-        <p class="setting-desc">Where transcoded files are saved.</p>
-      </div>
-      <div class="setting-row">
-        <label>
-          <input type="checkbox" id="setting-skip-prompt"> Skip transcode prompt
-        </label>
-        <p class="setting-desc">When enabled, skips the "Transcode after ripping?" question per disc.</p>
-      </div>
-      <div class="setting-row">
-        <label>
-          <input type="checkbox" id="setting-default-transcode"> Default: transcode
-        </label>
-        <p class="setting-desc">When skip prompt is on, use this as the default choice.</p>
-      </div>
-      <div class="btn-row">
+      <div class="settings-body">
+
+        <div class="settings-section">
+          <div class="settings-section-title">Directories</div>
+          <div class="setting-row">
+            <label class="setting-label">Raw directory</label>
+            <input type="text" id="setting-raw-dir" class="setting-path" placeholder="/path/to/raw">
+            <p class="setting-desc">Where ripped MKV files are stored.</p>
+          </div>
+          <div class="setting-row">
+            <label class="setting-label">Encoded directory</label>
+            <input type="text" id="setting-encoded-dir" class="setting-path" placeholder="/path/to/encoded">
+            <p class="setting-desc">Where transcoded files are saved.</p>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Drives</div>
+          <div class="setting-row">
+            <label class="setting-label">Drive paths (one per line)</label>
+            <textarea id="setting-drives" class="setting-path setting-textarea" rows="2" placeholder="/dev/sr0"></textarea>
+            <p class="setting-desc">Optical drives to monitor for inserted discs.</p>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">HandBrake</div>
+          <div class="settings-row-2col">
+            <div class="setting-row">
+              <label class="setting-label">Binary path</label>
+              <input type="text" id="setting-hb-binary" class="setting-path" placeholder="HandBrakeCLI">
+            </div>
+            <div class="setting-row">
+              <label class="setting-label">Threads (0 = auto)</label>
+              <input type="number" id="setting-hb-threads" class="setting-path" min="0" placeholder="0">
+            </div>
+          </div>
+          <div class="setting-row">
+            <label class="setting-label">Presets directory</label>
+            <input type="text" id="setting-hb-presets-dir" class="setting-path" placeholder="/path/to/presets">
+          </div>
+          <div class="settings-section-subtitle">Per-disc audio / subtitle languages (ISO 639-2, comma-separated)</div>
+          <div class="settings-lang-grid">
+            <div class="lang-group">
+              <span class="lang-group-label">Blu-ray</span>
+              <input type="text" id="setting-bluray-audio" class="setting-path" placeholder="eng">
+              <input type="text" id="setting-bluray-sub" class="setting-path" placeholder="eng">
+            </div>
+            <div class="lang-group">
+              <span class="lang-group-label">DVD</span>
+              <input type="text" id="setting-dvd-audio" class="setting-path" placeholder="eng">
+              <input type="text" id="setting-dvd-sub" class="setting-path" placeholder="eng">
+            </div>
+            <div class="lang-group">
+              <span class="lang-group-label">4K UHD</span>
+              <input type="text" id="setting-uhd4k-audio" class="setting-path" placeholder="eng">
+              <input type="text" id="setting-uhd4k-sub" class="setting-path" placeholder="eng">
+            </div>
+          </div>
+          <div class="lang-row-labels">
+            <span></span><span class="lang-col-label">Audio</span><span class="lang-col-label">Subtitles</span>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">MakeMKV</div>
+          <div class="setting-row">
+            <label class="setting-label">Binary path</label>
+            <input type="text" id="setting-mkv-binary" class="setting-path" placeholder="makemkvcon">
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Thresholds</div>
+          <div class="settings-row-3col">
+            <div class="setting-row">
+              <label class="setting-label">Movie min (minutes)</label>
+              <input type="number" id="setting-movie-min" class="setting-path" min="0" placeholder="60">
+            </div>
+            <div class="setting-row">
+              <label class="setting-label">Episode min (minutes)</label>
+              <input type="number" id="setting-episode-min" class="setting-path" min="0" placeholder="18">
+            </div>
+            <div class="setting-row">
+              <label class="setting-label">Size tolerance (GB)</label>
+              <input type="number" id="setting-size-tolerance" class="setting-path" min="0" step="0.1" placeholder="0.1">
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Skip Encoding</div>
+          <p class="setting-desc" style="margin-bottom:8px">Rip-only mode — files are ripped but not added to the encode queue.</p>
+          <div class="setting-checks">
+            <label><input type="checkbox" id="setting-skip-bluray"> Skip Blu-ray</label>
+            <label><input type="checkbox" id="setting-skip-dvd"> Skip DVD</label>
+            <label><input type="checkbox" id="setting-skip-uhd4k"> Skip 4K UHD</label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Transcode Prompt</div>
+          <div class="setting-checks">
+            <label><input type="checkbox" id="setting-skip-prompt"> Skip transcode prompt</label>
+            <label><input type="checkbox" id="setting-default-transcode"> Default: transcode</label>
+          </div>
+          <p class="setting-desc">When skip prompt is on, the default choice is used automatically.</p>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Notifications</div>
+          <div class="setting-row">
+            <label class="setting-label">Discord webhook URL</label>
+            <input type="text" id="setting-discord" class="setting-path" placeholder="https://discord.com/api/webhooks/...">
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">TMDB</div>
+          <div class="setting-checks" style="margin-bottom:8px">
+            <label><input type="checkbox" id="setting-tmdb-enabled"> Enable TMDB metadata lookup</label>
+          </div>
+          <div class="setting-row">
+            <label class="setting-label">API key</label>
+            <input type="text" id="setting-tmdb-key" class="setting-path" placeholder="your-tmdb-api-key">
+          </div>
+        </div>
+
+      </div><!-- .settings-body -->
+      <div class="btn-row settings-footer">
         <button id="btn-save-settings" class="btn-primary">Save</button>
         <button id="btn-cancel-settings">Cancel</button>
       </div>

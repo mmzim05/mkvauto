@@ -263,9 +263,38 @@ func (a *App) GetConfig() *config.Config {
 	return a.config
 }
 
-func (a *App) SetPaths(rawDir, encodedDir string) {
-	a.config.RawDir = rawDir
-	a.config.EncodedDir = encodedDir
+// ApplyAllSettings updates the live config struct so changes take effect without restart.
+func (a *App) ApplyAllSettings(s config.AllSettings) {
+	a.config.RawDir = s.RawDir
+	a.config.EncodedDir = s.EncodedDir
+	if len(s.Drives) == 1 {
+		a.config.Drive.Path = s.Drives[0]
+		a.config.Drive.Paths = nil
+	} else if len(s.Drives) > 1 {
+		a.config.Drive.Paths = s.Drives
+		a.config.Drive.Path = ""
+	}
+	a.config.HandBrake.BinaryPath = s.HBBinary
+	a.config.HandBrake.PresetsDir = s.HBPresetsDir
+	a.config.HandBrake.Threads = s.HBThreads
+	a.config.HandBrake.BluRay.AudioLanguages = s.BlurayAudio
+	a.config.HandBrake.BluRay.SubtitleLanguages = s.BluraySubtitle
+	a.config.HandBrake.DVD.AudioLanguages = s.DVDAudio
+	a.config.HandBrake.DVD.SubtitleLanguages = s.DVDSubtitle
+	a.config.HandBrake.UHD4K.AudioLanguages = s.UHD4KAudio
+	a.config.HandBrake.UHD4K.SubtitleLanguages = s.UHD4KSubtitle
+	a.config.MakeMKV.BinaryPath = s.MKVBinary
+	a.config.Thresholds.MovieMinMinutes = s.MovieMinMins
+	a.config.Thresholds.EpisodeMinMinutes = s.EpisodeMinMins
+	a.config.Thresholds.MainFeatureSizeToleranceGB = s.SizeTolerance
+	a.config.SkipEncoding.BluRay = s.SkipBluray
+	a.config.SkipEncoding.DVD = s.SkipDVD
+	a.config.SkipEncoding.UHD4K = s.SkipUHD4K
+	a.config.Transcode.SkipPrompt = s.SkipPrompt
+	a.config.Transcode.Default = s.DefaultTranscode
+	a.config.DiscordWebhook = s.DiscordWebhook
+	a.config.TMDB.Enabled = s.TMDBEnabled
+	a.config.TMDB.APIKey = s.TMDBAPIKey
 }
 
 // --- Internal goroutines ---

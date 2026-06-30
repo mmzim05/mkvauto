@@ -1,3 +1,66 @@
+export namespace config {
+	
+	export class AllSettings {
+	    rawDir: string;
+	    encodedDir: string;
+	    drives: string[];
+	    hbBinary: string;
+	    hbPresetsDir: string;
+	    hbThreads: number;
+	    blurayAudio: string[];
+	    bluraySubtitle: string[];
+	    dvdAudio: string[];
+	    dvdSubtitle: string[];
+	    uhd4kAudio: string[];
+	    uhd4kSubtitle: string[];
+	    mkvBinary: string;
+	    movieMinMins: number;
+	    episodeMinMins: number;
+	    sizeTolerance: number;
+	    skipBluray: boolean;
+	    skipDVD: boolean;
+	    skipUHD4K: boolean;
+	    skipPrompt: boolean;
+	    defaultTranscode: boolean;
+	    discordWebhook: string;
+	    tmdbEnabled: boolean;
+	    tmdbAPIKey: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AllSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rawDir = source["rawDir"];
+	        this.encodedDir = source["encodedDir"];
+	        this.drives = source["drives"];
+	        this.hbBinary = source["hbBinary"];
+	        this.hbPresetsDir = source["hbPresetsDir"];
+	        this.hbThreads = source["hbThreads"];
+	        this.blurayAudio = source["blurayAudio"];
+	        this.bluraySubtitle = source["bluraySubtitle"];
+	        this.dvdAudio = source["dvdAudio"];
+	        this.dvdSubtitle = source["dvdSubtitle"];
+	        this.uhd4kAudio = source["uhd4kAudio"];
+	        this.uhd4kSubtitle = source["uhd4kSubtitle"];
+	        this.mkvBinary = source["mkvBinary"];
+	        this.movieMinMins = source["movieMinMins"];
+	        this.episodeMinMins = source["episodeMinMins"];
+	        this.sizeTolerance = source["sizeTolerance"];
+	        this.skipBluray = source["skipBluray"];
+	        this.skipDVD = source["skipDVD"];
+	        this.skipUHD4K = source["skipUHD4K"];
+	        this.skipPrompt = source["skipPrompt"];
+	        this.defaultTranscode = source["defaultTranscode"];
+	        this.discordWebhook = source["discordWebhook"];
+	        this.tmdbEnabled = source["tmdbEnabled"];
+	        this.tmdbAPIKey = source["tmdbAPIKey"];
+	    }
+	}
+
+}
+
 export namespace encode {
 	
 	export class QueueItem {
@@ -61,12 +124,34 @@ export namespace encode {
 export namespace ui {
 	
 	export class ConfigInfo {
-	    driveCount: number;
-	    drives: string[];
 	    rawDir: string;
 	    encodedDir: string;
+	    drives: string[];
+	    driveCount: number;
+	    hbBinary: string;
+	    hbPresetsDir: string;
+	    hbThreads: number;
+	    blurayAudio: string;
+	    bluraySubtitle: string;
+	    dvdAudio: string;
+	    dvdSubtitle: string;
+	    uhd4kAudio: string;
+	    uhd4kSubtitle: string;
+	    blurayPreset: string;
+	    dvdPreset: string;
+	    uhd4kPreset: string;
+	    mkvBinary: string;
+	    movieMinMins: number;
+	    episodeMinMins: number;
+	    sizeTolerance: number;
+	    skipBluray: boolean;
+	    skipDVD: boolean;
+	    skipUHD4K: boolean;
 	    skipPrompt: boolean;
 	    defaultTranscode: boolean;
+	    discordWebhook: string;
+	    tmdbEnabled: boolean;
+	    tmdbAPIKey: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ConfigInfo(source);
@@ -74,12 +159,34 @@ export namespace ui {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.driveCount = source["driveCount"];
-	        this.drives = source["drives"];
 	        this.rawDir = source["rawDir"];
 	        this.encodedDir = source["encodedDir"];
+	        this.drives = source["drives"];
+	        this.driveCount = source["driveCount"];
+	        this.hbBinary = source["hbBinary"];
+	        this.hbPresetsDir = source["hbPresetsDir"];
+	        this.hbThreads = source["hbThreads"];
+	        this.blurayAudio = source["blurayAudio"];
+	        this.bluraySubtitle = source["bluraySubtitle"];
+	        this.dvdAudio = source["dvdAudio"];
+	        this.dvdSubtitle = source["dvdSubtitle"];
+	        this.uhd4kAudio = source["uhd4kAudio"];
+	        this.uhd4kSubtitle = source["uhd4kSubtitle"];
+	        this.blurayPreset = source["blurayPreset"];
+	        this.dvdPreset = source["dvdPreset"];
+	        this.uhd4kPreset = source["uhd4kPreset"];
+	        this.mkvBinary = source["mkvBinary"];
+	        this.movieMinMins = source["movieMinMins"];
+	        this.episodeMinMins = source["episodeMinMins"];
+	        this.sizeTolerance = source["sizeTolerance"];
+	        this.skipBluray = source["skipBluray"];
+	        this.skipDVD = source["skipDVD"];
+	        this.skipUHD4K = source["skipUHD4K"];
 	        this.skipPrompt = source["skipPrompt"];
 	        this.defaultTranscode = source["defaultTranscode"];
+	        this.discordWebhook = source["discordWebhook"];
+	        this.tmdbEnabled = source["tmdbEnabled"];
+	        this.tmdbAPIKey = source["tmdbAPIKey"];
 	    }
 	}
 	export class PresetEntry {

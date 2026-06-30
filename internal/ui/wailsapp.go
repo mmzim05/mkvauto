@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/mmzim/mkvauto/internal/app"
 	"github.com/mmzim/mkvauto/internal/config"
@@ -143,20 +144,21 @@ func (w *WailsApp) DeletePreset(filename string) error {
 	return setup.DeletePreset(filename)
 }
 
-// UpdateSettings persists the transcode prompt settings.
-func (w *WailsApp) UpdateSettings(skipPrompt bool, defaultTranscode bool) {
-	w.backend.SendSettings(skipPrompt, defaultTranscode)
-}
-
-// UpdatePaths updates raw_dir and encoded_dir in the config file and live config.
-func (w *WailsApp) UpdatePaths(rawDir, encodedDir string) error {
-	if err := config.WritePaths(w.configPath, rawDir, encodedDir); err != nil {
+// UpdateAllSettings persists all editable settings to the config file and applies them live.
+func (w *WailsApp) UpdateAllSettings(s config.AllSettings) error {
+	if err := config.WriteAllSettings(w.configPath, s); err != nil {
 		return err
 	}
-	w.backend.SetPaths(rawDir, encodedDir)
-	w.cfg.RawDir = rawDir
-	w.cfg.EncodedDir = encodedDir
+	w.backend.ApplyAllSettings(s)
+	// Sync local cfg reference
+	w.cfg.RawDir = s.RawDir
+	w.cfg.EncodedDir = s.EncodedDir
 	return nil
+}
+
+// UpdateSettings persists the transcode prompt settings (kept for backwards compat).
+func (w *WailsApp) UpdateSettings(skipPrompt bool, defaultTranscode bool) {
+	w.backend.SendSettings(skipPrompt, defaultTranscode)
 }
 
 // GetQueueItems returns all items currently in the encode queue.
@@ -164,15 +166,37 @@ func (w *WailsApp) GetQueueItems() []*encode.QueueItem {
 	return w.backend.GetQueueItems()
 }
 
-// GetConfig returns relevant config info for the frontend.
+// GetConfig returns all config fields for the frontend settings form.
 func (w *WailsApp) GetConfig() ConfigInfo {
 	cfg := w.backend.GetConfig()
 	return ConfigInfo{
-		DriveCount:       len(cfg.Drive.GetPaths()),
-		Drives:           cfg.Drive.GetPaths(),
-		RawDir:           cfg.RawDir,
-		EncodedDir:       cfg.EncodedDir,
-		SkipPrompt:       cfg.Transcode.SkipPrompt,
+		RawDir:         cfg.RawDir,
+		EncodedDir:     cfg.EncodedDir,
+		Drives:         cfg.Drive.GetPaths(),
+		DriveCount:     len(cfg.Drive.GetPaths()),
+		HBBinary:       cfg.HandBrake.BinaryPath,
+		HBPresetsDir:   cfg.HandBrake.PresetsDir,
+		HBThreads:      cfg.HandBrake.Threads,
+		BlurayAudio:    strings.Join(cfg.HandBrake.BluRay.AudioLanguages, ", "),
+		BluraySubtitle: strings.Join(cfg.HandBrake.BluRay.SubtitleLanguages, ", "),
+		DVDAudio:       strings.Join(cfg.HandBrake.DVD.AudioLanguages, ", "),
+		DVDSubtitle:    strings.Join(cfg.HandBrake.DVD.SubtitleLanguages, ", "),
+		UHD4KAudio:     strings.Join(cfg.HandBrake.UHD4K.AudioLanguages, ", "),
+		UHD4KSubtitle:  strings.Join(cfg.HandBrake.UHD4K.SubtitleLanguages, ", "),
+		BlurayPreset:   cfg.HandBrake.BluRay.PresetFile,
+		DVDPreset:      cfg.HandBrake.DVD.PresetFile,
+		UHD4KPreset:    cfg.HandBrake.UHD4K.PresetFile,
+		MKVBinary:      cfg.MakeMKV.BinaryPath,
+		MovieMinMins:   cfg.Thresholds.MovieMinMinutes,
+		EpisodeMinMins: cfg.Thresholds.EpisodeMinMinutes,
+		SizeTolerance:  cfg.Thresholds.MainFeatureSizeToleranceGB,
+		SkipBluray:     cfg.SkipEncoding.BluRay,
+		SkipDVD:        cfg.SkipEncoding.DVD,
+		SkipUHD4K:      cfg.SkipEncoding.UHD4K,
+		SkipPrompt:     cfg.Transcode.SkipPrompt,
 		DefaultTranscode: cfg.Transcode.Default,
+		DiscordWebhook: cfg.DiscordWebhook,
+		TMDBEnabled:    cfg.TMDB.Enabled,
+		TMDBAPIKey:     cfg.TMDB.APIKey,
 	}
 }

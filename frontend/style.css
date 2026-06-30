@@ -424,11 +424,27 @@ input[type="text"]:focus { outline: 1px solid var(--accent); }
 .picker-item:hover { background: var(--bg3); }
 
 /* Settings */
-.setting-row { margin-bottom: 14px; }
+.modal-wide { width: min(700px, 92vw) !important; }
+.settings-body { max-height: 60vh; overflow-y: auto; padding-right: 4px; }
+.settings-footer { margin-top: 12px; }
+.settings-section { margin-bottom: 20px; }
+.settings-section-title { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-bottom: 10px; }
+.settings-section-subtitle { font-size: 11px; color: var(--text-dim); margin: 8px 0 6px; }
+.settings-row-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.settings-row-3col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+.settings-lang-grid { display: grid; grid-template-columns: auto 1fr 1fr; gap: 6px 10px; align-items: center; }
+.lang-group { display: contents; }
+.lang-group-label { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.lang-row-labels { display: grid; grid-template-columns: auto 1fr 1fr; gap: 6px 10px; margin-top: 2px; }
+.lang-col-label { font-size: 10px; color: var(--text-dim); text-align: center; }
+.setting-checks { display: flex; flex-wrap: wrap; gap: 14px; }
+.setting-checks label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.setting-row { margin-bottom: 10px; }
 .setting-row label { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-.setting-label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
+.setting-label { display: block; font-size: 11px; color: var(--text-dim); margin-bottom: 4px; }
 .setting-path { width: 100%; background: var(--bg3); border: 1px solid var(--border); color: var(--text); padding: 6px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; }
 .setting-path:focus { outline: none; border-color: var(--accent); }
+.setting-textarea { resize: vertical; min-height: 48px; }
 .setting-desc { font-size: 11px; color: var(--text-dim); margin-top: 4px; margin-left: 0; }
 
 /* Scrollbar */
