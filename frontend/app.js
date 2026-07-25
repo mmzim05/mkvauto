@@ -96,14 +96,6 @@ function renderDrives() {
     `
     grid.appendChild(card)
   })
-
-  // Cancel buttons
-  grid.querySelectorAll('.drive-cancel-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const driveID = btn.dataset.drive
-      go()?.CancelRip(driveID)
-    })
-  })
 }
 
 function renderQueue() {
@@ -226,21 +218,12 @@ function renderTitleList() {
   state.pendingTitles.forEach((t, idx) => {
     const item = document.createElement('div')
     item.className = `title-item${t.selected ? ' selected' : ''}`
+    item.dataset.idx = idx
     item.innerHTML = `
-      <input type="checkbox" ${t.selected ? 'checked' : ''} data-idx="${idx}">
+      <input type="checkbox" ${t.selected ? 'checked' : ''}>
       <span class="title-item-name">${t.name || 'Title ' + t.id}</span>
       <span class="title-item-meta">${t.duration} · ${t.size}</span>
     `
-    item.addEventListener('click', (e) => {
-      if (e.target.tagName !== 'INPUT') {
-        state.pendingTitles[idx].selected = !state.pendingTitles[idx].selected
-        renderTitleList()
-      }
-    })
-    item.querySelector('input').addEventListener('change', (e) => {
-      state.pendingTitles[idx].selected = e.target.checked
-      renderTitleList()
-    })
     list.appendChild(item)
   })
 }
@@ -465,6 +448,35 @@ async function refreshQueue() {
 // ---- Wiring UI controls ----
 
 function setupControls() {
+  // Drive card cancel — delegated so it works on freshly-rendered cards
+  document.getElementById('drives-grid').addEventListener('click', (e) => {
+    const btn = e.target.closest('.drive-cancel-btn')
+    if (btn) go()?.CancelRip(btn.dataset.drive)
+  })
+
+  // Title list — delegated so items are clickable immediately after render
+  const titleList = document.getElementById('title-list')
+  titleList.addEventListener('click', (e) => {
+    if (e.target.tagName === 'INPUT') return
+    const item = e.target.closest('.title-item')
+    if (!item) return
+    const idx = parseInt(item.dataset.idx)
+    if (!isNaN(idx)) {
+      state.pendingTitles[idx].selected = !state.pendingTitles[idx].selected
+      renderTitleList()
+    }
+  })
+  titleList.addEventListener('change', (e) => {
+    if (e.target.tagName !== 'INPUT') return
+    const item = e.target.closest('.title-item')
+    if (!item) return
+    const idx = parseInt(item.dataset.idx)
+    if (!isNaN(idx)) {
+      state.pendingTitles[idx].selected = e.target.checked
+      renderTitleList()
+    }
+  })
+
   // Header buttons
   document.getElementById('btn-scan').addEventListener('click', () => go()?.ScanForMissing())
   document.getElementById('btn-settings').addEventListener('click', openSettingsModal)
