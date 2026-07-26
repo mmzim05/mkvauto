@@ -241,6 +241,7 @@ function openLicenseModal(mandatory) {
 
 // Preset manager
 async function openPresetManager() {
+  document.querySelectorAll('.preset-inline-picker').forEach(p => p.classList.add('hidden'))
   await refreshPresets()
   renderPresetManager()
   showModal('modal-presets')
@@ -259,50 +260,57 @@ async function refreshPresets() {
 
 function renderPresetManager() {
   const cfg = state.config
-  const presets = state.presets.custom || []
+  const files = state.presets.custom || []
 
-  // Transcode checkboxes
-  document.getElementById('pm-skip-prompt').checked = cfg.skipPrompt || false
-  document.getElementById('pm-default-transcode').checked = cfg.defaultTranscode || false
+  // Presets directory
+  document.getElementById('pm-presets-dir').value = cfg.hbPresetsDir || ''
 
-  // Skip encoding checkboxes
-  document.querySelectorAll('.skip-encode').forEach(cb => {
-    const dtype = parseInt(cb.dataset.dtype)
-    cb.checked = dtype === 1 ? (cfg.skipBluray || false) : dtype === 0 ? (cfg.skipDVD || false) : (cfg.skipUHD4K || false)
-  })
+  // Per disc type rows
+  ;[{dtype: 1, preset: cfg.blurayPreset, auto: cfg.autoBluray},
+    {dtype: 0, preset: cfg.dvdPreset,    auto: cfg.autoDVD},
+    {dtype: 2, preset: cfg.uhd4kPreset,  auto: cfg.autoUHD4K}
+  ].forEach(({dtype, preset, auto}) => {
+    const btn = document.querySelector(`.btn-select-preset[data-dtype="${dtype}"]`)
+    btn.textContent = preset ? preset.replace(/\.json$/i, '') + ' ✓' : 'Select Preset'
 
-  // Populate preset selects with presets from the directory
-  document.querySelectorAll('.preset-select').forEach(sel => {
-    const dtype = parseInt(sel.dataset.dtype)
-    const current = dtype === 1 ? cfg.blurayPreset : dtype === 0 ? cfg.dvdPreset : cfg.uhd4kPreset
-    sel.innerHTML = '<option value="">— none —</option>'
-    presets.forEach(p => {
-      const opt = document.createElement('option')
-      opt.value = p.file
-      opt.textContent = p.name.replace(/\.json$/i, '')
-      if (p.file === current) opt.selected = true
-      sel.appendChild(opt)
-    })
-  })
-
-  // Preset files list
-  const list = document.getElementById('preset-list')
-  list.innerHTML = ''
-  if (presets.length === 0) {
-    list.innerHTML = '<div style="color:var(--text-dim);font-size:11px">No preset files. Install a HandBrake .json preset file below.</div>'
-  } else {
-    presets.forEach(p => {
-      const el = document.createElement('div')
-      el.className = 'preset-entry'
-      el.innerHTML = `<span>${p.name}</span><button class="btn-delete-preset" data-file="${p.file}">Delete</button>`
-      el.querySelector('.btn-delete-preset').addEventListener('click', async () => {
-        await go()?.DeletePreset(p.file)
-        await refreshPresets()
-        renderPresetManager()
+    const picker = document.querySelector(`.preset-inline-picker[data-dtype="${dtype}"]`)
+    picker.innerHTML = ''
+    if (files.length === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'picker-empty'
+      empty.textContent = 'No preset files found. Set a presets directory above and save.'
+      picker.appendChild(empty)
+    } else {
+      const noneBtn = document.createElement('button')
+      noneBtn.className = 'preset-file-btn' + (!preset ? ' active' : '')
+      noneBtn.textContent = '— none —'
+      noneBtn.addEventListener('pointerdown', e => { e.preventDefault(); selectPreset(dtype, '') })
+      picker.appendChild(noneBtn)
+      files.forEach(p => {
+        const fb = document.createElement('button')
+        fb.className = 'preset-file-btn' + (p.file === preset ? ' active' : '')
+        fb.textContent = p.name.replace(/\.json$/i, '')
+        fb.addEventListener('pointerdown', e => { e.preventDefault(); selectPreset(dtype, p.file) })
+        picker.appendChild(fb)
       })
-      list.appendChild(el)
-    })
-  }
+    }
+
+    const cb = document.querySelector(`.auto-transcode[data-dtype="${dtype}"]`)
+    cb.disabled = !preset
+    cb.checked = !!(auto && preset)
+  })
+
+  // Disable prompt
+  document.getElementById('pm-disable-prompt').checked = cfg.skipPrompt || false
+}
+
+function selectPreset(dtype, filename) {
+  go()?.AssignPreset(dtype, filename, '')
+  if (dtype === 1) state.config.blurayPreset = filename
+  else if (dtype === 0) state.config.dvdPreset = filename
+  else if (dtype === 2) state.config.uhd4kPreset = filename
+  document.querySelectorAll('.preset-inline-picker').forEach(p => p.classList.add('hidden'))
+  renderPresetManager()
 }
 
 // ---- Event handlers from Go ----
@@ -316,10 +324,6 @@ function setupEvents() {
   })
 
   on('disc:inserted', ({ driveID }) => {
-    const card = getDriveCard(driveID)
-    card.state = 'disc-type-select'
-    card.statusText = 'Waiting for disc type...'
-    renderDrives()
     openDiscTypeModal(driveID)
   })
 
@@ -539,7 +543,6 @@ function setupControls() {
       encodedDir:      document.getElementById('setting-encoded-dir').value.trim(),
       drives:          drives.length ? drives : (state.config.drives || []),
       hbBinary:        document.getElementById('setting-hb-binary').value.trim(),
-      hbPresetsDir:    document.getElementById('setting-hb-presets-dir').value.trim(),
       hbThreads:       parseInt(document.getElementById('setting-hb-threads').value) || 0,
       blurayAudio:     csv(document.getElementById('setting-bluray-audio').value),
       bluraySubtitle:  csv(document.getElementById('setting-bluray-sub').value),
@@ -551,11 +554,10 @@ function setupControls() {
       movieMinMins:    parseInt(document.getElementById('setting-movie-min').value) || 60,
       episodeMinMins:  parseInt(document.getElementById('setting-episode-min').value) || 18,
       sizeTolerance:   parseFloat(document.getElementById('setting-size-tolerance').value) || 0.1,
-      skipBluray:       state.config.skipBluray || false,
-      skipDVD:          state.config.skipDVD || false,
-      skipUHD4K:        state.config.skipUHD4K || false,
-      skipPrompt:       state.config.skipPrompt || false,
-      defaultTranscode: state.config.defaultTranscode || false,
+      autoBluray:      state.config.autoBluray || false,
+      autoDVD:         state.config.autoDVD || false,
+      autoUHD4K:       state.config.autoUHD4K || false,
+      skipPrompt:      state.config.skipPrompt || false,
       discordWebhook:  document.getElementById('setting-discord').value.trim(),
       ntfyURL:         document.getElementById('setting-ntfy-url').value.trim(),
       tmdbEnabled:     document.getElementById('setting-tmdb-enabled').checked,
@@ -566,13 +568,12 @@ function setupControls() {
       // Sync local state
       state.config = { ...state.config,
         rawDir: s.rawDir, encodedDir: s.encodedDir, drives: s.drives,
-        hbBinary: s.hbBinary, hbPresetsDir: s.hbPresetsDir, hbThreads: s.hbThreads,
+        hbBinary: s.hbBinary, hbThreads: s.hbThreads,
         blurayAudio: s.blurayAudio.join(', '), bluraySubtitle: s.bluraySubtitle.join(', '),
         dvdAudio: s.dvdAudio.join(', '), dvdSubtitle: s.dvdSubtitle.join(', '),
         uhd4kAudio: s.uhd4kAudio.join(', '), uhd4kSubtitle: s.uhd4kSubtitle.join(', '),
         mkvBinary: s.mkvBinary, movieMinMins: s.movieMinMins, episodeMinMins: s.episodeMinMins,
-        sizeTolerance: s.sizeTolerance, skipBluray: s.skipBluray, skipDVD: s.skipDVD,
-        skipUHD4K: s.skipUHD4K,
+        sizeTolerance: s.sizeTolerance,
         discordWebhook: s.discordWebhook, ntfyURL: s.ntfyURL,
         tmdbEnabled: s.tmdbEnabled, tmdbAPIKey: s.tmdbAPIKey,
       }
@@ -587,53 +588,49 @@ function setupControls() {
   // Preset manager
   document.getElementById('btn-close-presets').addEventListener('click', hideModal)
 
-  // Preset select dropdowns — each change immediately saves the assignment
-  document.querySelectorAll('.preset-select').forEach(sel => {
-    sel.addEventListener('change', () => {
-      const dtype = parseInt(sel.dataset.dtype)
-      const file = sel.value
-      go()?.AssignPreset(dtype, file, '')
-      if (dtype === 1) state.config.blurayPreset = file
-      else if (dtype === 0) state.config.dvdPreset = file
-      else if (dtype === 2) state.config.uhd4kPreset = file
+  // Select Preset buttons — toggle inline picker
+  document.querySelectorAll('.btn-select-preset').forEach(btn => {
+    btn.addEventListener('pointerdown', e => {
+      e.preventDefault()
+      const dtype = btn.dataset.dtype
+      const picker = document.querySelector(`.preset-inline-picker[data-dtype="${dtype}"]`)
+      const isOpen = !picker.classList.contains('hidden')
+      document.querySelectorAll('.preset-inline-picker').forEach(p => p.classList.add('hidden'))
+      if (!isOpen) picker.classList.remove('hidden')
     })
   })
 
-  // Skip encoding checkboxes — auto-save on change
-  document.querySelectorAll('.skip-encode').forEach(cb => {
+  // Auto transcode checkboxes — auto-save on change
+  document.querySelectorAll('.auto-transcode').forEach(cb => {
     cb.addEventListener('change', () => {
-      const bluray = document.querySelector('.skip-encode[data-dtype="1"]').checked
-      const dvd    = document.querySelector('.skip-encode[data-dtype="0"]').checked
-      const uhd4k  = document.querySelector('.skip-encode[data-dtype="2"]').checked
-      go()?.UpdateSkipEncoding(bluray, dvd, uhd4k)
-      state.config.skipBluray = bluray
-      state.config.skipDVD = dvd
-      state.config.skipUHD4K = uhd4k
+      const bluray = document.querySelector('.auto-transcode[data-dtype="1"]').checked
+      const dvd    = document.querySelector('.auto-transcode[data-dtype="0"]').checked
+      const uhd4k  = document.querySelector('.auto-transcode[data-dtype="2"]').checked
+      go()?.UpdateAutoTranscode(bluray, dvd, uhd4k)
+      state.config.autoBluray = bluray
+      state.config.autoDVD = dvd
+      state.config.autoUHD4K = uhd4k
     })
   })
 
-  // Transcode checkboxes — auto-save on change
-  const saveTranscode = () => {
-    const skip = document.getElementById('pm-skip-prompt').checked
-    const def  = document.getElementById('pm-default-transcode').checked
-    go()?.UpdateSettings(skip, def)
+  // Disable prompt checkbox — auto-save on change
+  document.getElementById('pm-disable-prompt').addEventListener('change', e => {
+    const skip = e.target.checked
+    go()?.UpdateSettings(skip, false)
     state.config.skipPrompt = skip
-    state.config.defaultTranscode = def
-  }
-  document.getElementById('pm-skip-prompt').addEventListener('change', saveTranscode)
-  document.getElementById('pm-default-transcode').addEventListener('change', saveTranscode)
+  })
 
-  document.getElementById('btn-install-preset').addEventListener('click', async () => {
-    const path = document.getElementById('preset-install-path').value.trim()
-    if (!path) return
+  // Save presets dir
+  document.getElementById('btn-save-presets-dir').addEventListener('click', async () => {
+    const dir = document.getElementById('pm-presets-dir').value.trim()
     try {
-      await go()?.InstallPreset(path)
-      document.getElementById('preset-install-path').value = ''
+      await go()?.UpdatePresetsDir(dir)
+      state.config.hbPresetsDir = dir
       await refreshPresets()
       renderPresetManager()
-      appendLog('Preset installed.')
+      appendLog('Presets directory saved.')
     } catch (e) {
-      appendLog('Install preset error: ' + e)
+      appendLog('Error saving presets dir: ' + e)
     }
   })
 }
@@ -645,7 +642,6 @@ function openSettingsModal() {
   document.getElementById('setting-drives').value = (c.drives || []).join('\n')
   document.getElementById('setting-hb-binary').value = c.hbBinary || ''
   document.getElementById('setting-hb-threads').value = c.hbThreads ?? 0
-  document.getElementById('setting-hb-presets-dir').value = c.hbPresetsDir || ''
   document.getElementById('setting-bluray-audio').value = c.blurayAudio || ''
   document.getElementById('setting-bluray-sub').value = c.bluraySubtitle || ''
   document.getElementById('setting-dvd-audio').value = c.dvdAudio || ''

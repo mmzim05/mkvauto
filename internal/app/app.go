@@ -282,23 +282,21 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 		a.config.Drive.Path = ""
 	}
 	a.config.HandBrake.BinaryPath = s.HBBinary
-	a.config.HandBrake.PresetsDir = s.HBPresetsDir
 	a.config.HandBrake.Threads = s.HBThreads
 	a.config.HandBrake.BluRay.AudioLanguages = s.BlurayAudio
 	a.config.HandBrake.BluRay.SubtitleLanguages = s.BluraySubtitle
+	a.config.HandBrake.BluRay.AutoTranscode = s.AutoBluray
 	a.config.HandBrake.DVD.AudioLanguages = s.DVDAudio
 	a.config.HandBrake.DVD.SubtitleLanguages = s.DVDSubtitle
+	a.config.HandBrake.DVD.AutoTranscode = s.AutoDVD
 	a.config.HandBrake.UHD4K.AudioLanguages = s.UHD4KAudio
 	a.config.HandBrake.UHD4K.SubtitleLanguages = s.UHD4KSubtitle
+	a.config.HandBrake.UHD4K.AutoTranscode = s.AutoUHD4K
 	a.config.MakeMKV.BinaryPath = s.MKVBinary
 	a.config.Thresholds.MovieMinMinutes = s.MovieMinMins
 	a.config.Thresholds.EpisodeMinMinutes = s.EpisodeMinMins
 	a.config.Thresholds.MainFeatureSizeToleranceGB = s.SizeTolerance
-	a.config.SkipEncoding.BluRay = s.SkipBluray
-	a.config.SkipEncoding.DVD = s.SkipDVD
-	a.config.SkipEncoding.UHD4K = s.SkipUHD4K
 	a.config.Transcode.SkipPrompt = s.SkipPrompt
-	a.config.Transcode.Default = s.DefaultTranscode
 	a.config.DiscordWebhook = s.DiscordWebhook
 	a.config.NtfyURL = s.NtfyURL
 	a.notifier = notify.NewMulti(
@@ -571,20 +569,7 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 
 	a.emit("disc:detected", map[string]interface{}{"driveID": disc.Device})
 
-	a.interactionMu.Lock()
-	a.emit("disc:inserted", map[string]interface{}{"driveID": disc.Device})
-
-	var discSel disk.DiscSelection
-	select {
-	case <-ripCtx.Done():
-		a.interactionMu.Unlock()
-		return
-	case discSel = <-a.discTypeRespCh:
-	}
-	disc.DiscType = discSel.Type
-
-	a.interactionMu.Unlock()
-
+	// Scan first so we know the disc type before deciding whether to prompt.
 	scanStatusCh := make(chan string, 10)
 	scanProgressCh := make(chan float64, 10)
 	go func() {
@@ -624,6 +609,7 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		return
 	}
 
+	disc.DiscType = mapDiscTypeString(scanResult.DiscType)
 	disc.Name = disk.SanitizeFilename(scanResult.DiscName)
 
 	a.emit("scan:complete", map[string]interface{}{
@@ -631,6 +617,42 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		"discName": scanResult.DiscName,
 		"discType": disc.DiscType.String(),
 	})
+
+	// Decide: auto-transcode, rip-only, or show prompt.
+	var discSel disk.DiscSelection
+	discSel.Type = disc.DiscType
+
+	var profile *config.HandBrakeProfile
+	switch disc.DiscType {
+	case disk.DiscTypeDVD:
+		profile = &a.config.HandBrake.DVD
+	case disk.DiscTypeUHD4K:
+		profile = &a.config.HandBrake.UHD4K
+	default:
+		profile = &a.config.HandBrake.BluRay
+	}
+
+	if profile.AutoTranscode && profile.PresetFile != "" {
+		discSel.Transcode = true
+		discSel.PresetFile = profile.PresetFile
+		logCh <- fmt.Sprintf("[%s] Auto-transcode: %s using preset %s", disc.Device, disc.DiscType.String(), profile.PresetFile)
+	} else if a.config.Transcode.SkipPrompt {
+		discSel.Transcode = false
+		logCh <- fmt.Sprintf("[%s] Transcode prompt disabled; ripping only", disc.Device)
+	} else {
+		a.interactionMu.Lock()
+		a.emit("disc:inserted", map[string]interface{}{"driveID": disc.Device})
+
+		select {
+		case <-ripCtx.Done():
+			a.interactionMu.Unlock()
+			return
+		case resp := <-a.discTypeRespCh:
+			discSel.Transcode = resp.Transcode
+			discSel.PresetFile = resp.PresetFile
+		}
+		a.interactionMu.Unlock()
+	}
 
 	movieThreshold := time.Duration(a.config.Thresholds.MovieMinMinutes) * time.Minute
 	episodeThreshold := time.Duration(a.config.Thresholds.EpisodeMinMinutes) * time.Minute
@@ -860,6 +882,17 @@ func findNewestMKVFile(dir string, newerThan time.Time) (string, error) {
 	}
 
 	return newestFile, nil
+}
+
+func mapDiscTypeString(s string) disk.DiscType {
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "dvd") {
+		return disk.DiscTypeDVD
+	}
+	if strings.Contains(lower, "uhd") || strings.Contains(lower, "4k") {
+		return disk.DiscTypeUHD4K
+	}
+	return disk.DiscTypeBluRay
 }
 
 func (a *App) scanForMissingEncodes(logCh chan<- string) error {

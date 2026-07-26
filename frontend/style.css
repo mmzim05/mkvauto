@@ -431,21 +431,55 @@ input[type="text"]:focus { outline: 1px solid var(--accent); }
 .pm-section { margin-bottom: 18px; }
 .pm-section-title { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-bottom: 10px; }
 
-.skip-cell { text-align: center; }
-.skip-cell label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 12px; }
+.pm-dir-row { display: flex; gap: 8px; align-items: center; }
+.pm-dir-row input { flex: 1; }
+.pm-disable-prompt-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; }
 
-.preset-select {
+.preset-btn-cell { min-width: 180px; vertical-align: top; }
+
+.btn-select-preset {
+  width: 100%;
+  text-align: left;
   background: var(--bg3);
   border: 1px solid var(--border);
   color: var(--text);
+  padding: 4px 8px;
   border-radius: 3px;
-  padding: 4px 6px;
-  font-family: inherit;
-  font-size: 12px;
-  min-width: 160px;
   cursor: pointer;
+  font-size: 12px;
 }
-.preset-select:focus { outline: 1px solid var(--accent); }
+.btn-select-preset:hover { background: #3a3a3a; }
+
+.preset-inline-picker {
+  margin-top: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.preset-file-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  padding: 5px 8px;
+  cursor: pointer;
+  font-size: 12px;
+  border-radius: 0;
+}
+.preset-file-btn:last-child { border-bottom: none; }
+.preset-file-btn:hover { background: var(--bg3); }
+.preset-file-btn.active { color: var(--accent); }
+
+.auto-cell { text-align: center; white-space: nowrap; }
+.auto-cell label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 12px; }
+
+.picker-empty { font-size: 11px; color: var(--text-dim); padding: 6px 8px; }
 
 /* Settings */
 .modal-wide { width: min(700px, 92vw) !important; }

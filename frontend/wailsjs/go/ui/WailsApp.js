@@ -78,10 +78,14 @@ export function UpdateAllSettings(arg1) {
   return window['go']['ui']['WailsApp']['UpdateAllSettings'](arg1);
 }
 
-export function UpdateSettings(arg1, arg2) {
-  return window['go']['ui']['WailsApp']['UpdateSettings'](arg1, arg2);
+export function UpdateAutoTranscode(arg1, arg2, arg3) {
+  return window['go']['ui']['WailsApp']['UpdateAutoTranscode'](arg1, arg2, arg3);
 }
 
-export function UpdateSkipEncoding(arg1, arg2, arg3) {
-  return window['go']['ui']['WailsApp']['UpdateSkipEncoding'](arg1, arg2, arg3);
+export function UpdatePresetsDir(arg1) {
+  return window['go']['ui']['WailsApp']['UpdatePresetsDir'](arg1);
+}
+
+export function UpdateSettings(arg1, arg2) {
+  return window['go']['ui']['WailsApp']['UpdateSettings'](arg1, arg2);
 }

@@ -41,6 +41,11 @@ type ConfigInfo struct {
 	DVDPreset    string `json:"dvdPreset"`
 	UHD4KPreset  string `json:"uhd4kPreset"`
 
+	// Auto transcode per disc type (requires preset to be set)
+	AutoBluray bool `json:"autoBluray"`
+	AutoDVD    bool `json:"autoDVD"`
+	AutoUHD4K  bool `json:"autoUHD4K"`
+
 	// MakeMKV
 	MKVBinary string `json:"mkvBinary"`
 
@@ -49,14 +54,8 @@ type ConfigInfo struct {
 	EpisodeMinMins int     `json:"episodeMinMins"`
 	SizeTolerance  float64 `json:"sizeTolerance"`
 
-	// Skip Encoding per disc type
-	SkipBluray bool `json:"skipBluray"`
-	SkipDVD    bool `json:"skipDVD"`
-	SkipUHD4K  bool `json:"skipUHD4K"`
-
 	// Transcode prompt
-	SkipPrompt       bool `json:"skipPrompt"`
-	DefaultTranscode bool `json:"defaultTranscode"`
+	SkipPrompt bool `json:"skipPrompt"`
 
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`

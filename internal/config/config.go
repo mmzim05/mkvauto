@@ -82,9 +82,11 @@ type HandBrakeConfig struct {
 type HandBrakeProfile struct {
 	PresetFile        string   `mapstructure:"preset_file"`        // Filename in presets_dir
 	PresetName        string   `mapstructure:"preset_name"`        // Name of preset within the file
+	AutoTranscode     bool     `mapstructure:"auto_transcode"`     // Auto-transcode when this disc type is detected
 	AudioLanguages    []string `mapstructure:"audio_languages"`    // Audio languages to include (e.g., ["eng"])
 	SubtitleLanguages []string `mapstructure:"subtitle_languages"` // Subtitle languages to include (e.g., ["eng"])
 }
+
 
 // Load reads the configuration from the config file
 func Load(configPath string) (*Config, error) {
@@ -149,6 +151,26 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("at least one drive path is required (set drive.path or drive.paths)")
 	}
 	return nil
+}
+
+// WriteAutoTranscode persists handbrake.{bluray,dvd,uhd4k}.auto_transcode to the config file.
+func WriteAutoTranscode(configPath string, bluray, dvd, uhd4k bool) error {
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	_ = v.ReadInConfig()
+	v.Set("handbrake.bluray.auto_transcode", bluray)
+	v.Set("handbrake.dvd.auto_transcode", dvd)
+	v.Set("handbrake.uhd4k.auto_transcode", uhd4k)
+	return v.WriteConfig()
+}
+
+// WritePresetsDir persists handbrake.presets_dir to the config file.
+func WritePresetsDir(configPath, dir string) error {
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	_ = v.ReadInConfig()
+	v.Set("handbrake.presets_dir", dir)
+	return v.WriteConfig()
 }
 
 // WriteSkipEncoding persists skip_encoding.{bluray,dvd,uhd4k} to the config file.
@@ -223,7 +245,6 @@ type AllSettings struct {
 	EncodedDir     string   `json:"encodedDir"`
 	Drives         []string `json:"drives"`
 	HBBinary       string   `json:"hbBinary"`
-	HBPresetsDir   string   `json:"hbPresetsDir"`
 	HBThreads      int      `json:"hbThreads"`
 	BlurayAudio    []string `json:"blurayAudio"`
 	BluraySubtitle []string `json:"bluraySubtitle"`
@@ -231,15 +252,14 @@ type AllSettings struct {
 	DVDSubtitle    []string `json:"dvdSubtitle"`
 	UHD4KAudio     []string `json:"uhd4kAudio"`
 	UHD4KSubtitle  []string `json:"uhd4kSubtitle"`
+	AutoBluray     bool     `json:"autoBluray"`
+	AutoDVD        bool     `json:"autoDVD"`
+	AutoUHD4K      bool     `json:"autoUHD4K"`
 	MKVBinary      string   `json:"mkvBinary"`
 	MovieMinMins   int      `json:"movieMinMins"`
 	EpisodeMinMins int      `json:"episodeMinMins"`
 	SizeTolerance  float64  `json:"sizeTolerance"`
-	SkipBluray     bool     `json:"skipBluray"`
-	SkipDVD        bool     `json:"skipDVD"`
-	SkipUHD4K      bool     `json:"skipUHD4K"`
 	SkipPrompt     bool     `json:"skipPrompt"`
-	DefaultTranscode bool   `json:"defaultTranscode"`
 	DiscordWebhook string   `json:"discordWebhook"`
 	NtfyURL        string   `json:"ntfyURL"`
 	TMDBEnabled    bool     `json:"tmdbEnabled"`
@@ -263,23 +283,21 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 		v.Set("drive.path", "")
 	}
 	v.Set("handbrake.binary_path", s.HBBinary)
-	v.Set("handbrake.presets_dir", s.HBPresetsDir)
 	v.Set("handbrake.threads", s.HBThreads)
 	v.Set("handbrake.bluray.audio_languages", s.BlurayAudio)
 	v.Set("handbrake.bluray.subtitle_languages", s.BluraySubtitle)
+	v.Set("handbrake.bluray.auto_transcode", s.AutoBluray)
 	v.Set("handbrake.dvd.audio_languages", s.DVDAudio)
 	v.Set("handbrake.dvd.subtitle_languages", s.DVDSubtitle)
+	v.Set("handbrake.dvd.auto_transcode", s.AutoDVD)
 	v.Set("handbrake.uhd4k.audio_languages", s.UHD4KAudio)
 	v.Set("handbrake.uhd4k.subtitle_languages", s.UHD4KSubtitle)
+	v.Set("handbrake.uhd4k.auto_transcode", s.AutoUHD4K)
 	v.Set("makemkv.binary_path", s.MKVBinary)
 	v.Set("thresholds.movie_min_minutes", s.MovieMinMins)
 	v.Set("thresholds.episode_min_minutes", s.EpisodeMinMins)
 	v.Set("thresholds.main_feature_size_tolerance_gb", s.SizeTolerance)
-	v.Set("skip_encoding.bluray", s.SkipBluray)
-	v.Set("skip_encoding.dvd", s.SkipDVD)
-	v.Set("skip_encoding.uhd4k", s.SkipUHD4K)
 	v.Set("transcode.skip_prompt", s.SkipPrompt)
-	v.Set("transcode.default", s.DefaultTranscode)
 	v.Set("discord_webhook", s.DiscordWebhook)
 	v.Set("ntfy_url", s.NtfyURL)
 	v.Set("tmdb.enabled", s.TMDBEnabled)

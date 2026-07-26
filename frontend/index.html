@@ -129,10 +129,6 @@
               <input type="number" id="setting-hb-threads" class="setting-path" min="0" placeholder="0">
             </div>
           </div>
-          <div class="setting-row">
-            <label class="setting-label">Presets directory</label>
-            <input type="text" id="setting-hb-presets-dir" class="setting-path" placeholder="/path/to/presets">
-          </div>
           <div class="settings-section-subtitle">Per-disc audio / subtitle languages (ISO 639-2, comma-separated)</div>
           <div class="settings-lang-grid">
             <div class="lang-group">
@@ -218,46 +214,50 @@
       <h3>Preset Manager</h3>
 
       <div class="pm-section">
-        <div class="pm-section-title">Transcode Prompt</div>
-        <div class="setting-checks">
-          <label><input type="checkbox" id="pm-skip-prompt"> Skip transcode prompt</label>
-          <label><input type="checkbox" id="pm-default-transcode"> Default: transcode</label>
+        <div class="pm-section-title">Presets Directory</div>
+        <div class="pm-dir-row">
+          <input type="text" id="pm-presets-dir" class="setting-path" placeholder="/path/to/handbrake/presets">
+          <button id="btn-save-presets-dir" class="btn-primary">Save</button>
         </div>
-        <p class="setting-desc">When off, you are asked each disc. When on, the default choice fires automatically.</p>
+        <p class="setting-desc">Directory where HandBrake .json preset files are stored.</p>
       </div>
 
       <div class="pm-section">
-        <div class="pm-section-title">Disc Type Defaults</div>
-        <p class="setting-desc" style="margin-bottom:8px">Fallback preset per disc type. Skip = rip only, don't add to encode queue.</p>
+        <div class="pm-section-title">Disc Types</div>
         <table id="preset-table">
-          <thead><tr><th>Disc Type</th><th>Preset</th><th>Skip Encoding</th></tr></thead>
+          <thead><tr><th>Disc Type</th><th>Preset</th><th>Auto Transcode</th></tr></thead>
           <tbody>
             <tr data-dtype="1">
               <td>Blu-ray</td>
-              <td><select class="preset-select" data-dtype="1"><option value="">— none —</option></select></td>
-              <td class="skip-cell"><label><input type="checkbox" class="skip-encode" data-dtype="1"> Skip</label></td>
+              <td class="preset-btn-cell">
+                <button class="btn-select-preset" data-dtype="1">Select Preset</button>
+                <div class="preset-inline-picker hidden" data-dtype="1"></div>
+              </td>
+              <td class="auto-cell"><label><input type="checkbox" class="auto-transcode" data-dtype="1" disabled> Enable</label></td>
             </tr>
             <tr data-dtype="0">
               <td>DVD</td>
-              <td><select class="preset-select" data-dtype="0"><option value="">— none —</option></select></td>
-              <td class="skip-cell"><label><input type="checkbox" class="skip-encode" data-dtype="0"> Skip</label></td>
+              <td class="preset-btn-cell">
+                <button class="btn-select-preset" data-dtype="0">Select Preset</button>
+                <div class="preset-inline-picker hidden" data-dtype="0"></div>
+              </td>
+              <td class="auto-cell"><label><input type="checkbox" class="auto-transcode" data-dtype="0" disabled> Enable</label></td>
             </tr>
             <tr data-dtype="2">
               <td>4K UHD</td>
-              <td><select class="preset-select" data-dtype="2"><option value="">— none —</option></select></td>
-              <td class="skip-cell"><label><input type="checkbox" class="skip-encode" data-dtype="2"> Skip</label></td>
+              <td class="preset-btn-cell">
+                <button class="btn-select-preset" data-dtype="2">Select Preset</button>
+                <div class="preset-inline-picker hidden" data-dtype="2"></div>
+              </td>
+              <td class="auto-cell"><label><input type="checkbox" class="auto-transcode" data-dtype="2" disabled> Enable</label></td>
             </tr>
           </tbody>
         </table>
       </div>
 
       <div class="pm-section">
-        <div class="pm-section-title">Preset Files</div>
-        <div id="preset-list"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <input type="text" id="preset-install-path" placeholder="/path/to/preset.json">
-          <button id="btn-install-preset" class="btn-primary">Install</button>
-        </div>
+        <label class="pm-disable-prompt-label"><input type="checkbox" id="pm-disable-prompt"> Disable transcode prompt</label>
+        <p class="setting-desc">When enabled, discs without Auto Transcode are ripped only — no prompt shown.</p>
       </div>
 
       <button id="btn-close-presets">Close</button>

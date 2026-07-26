@@ -42,6 +42,8 @@ export function SubmitTitleSelection(arg1:Array<number>):Promise<void>;
 
 export function UpdateAllSettings(arg1:config.AllSettings):Promise<void>;
 
-export function UpdateSettings(arg1:boolean,arg2:boolean):Promise<void>;
+export function UpdateAutoTranscode(arg1:boolean,arg2:boolean,arg3:boolean):Promise<void>;
 
-export function UpdateSkipEncoding(arg1:boolean,arg2:boolean,arg3:boolean):Promise<void>;
+export function UpdatePresetsDir(arg1:string):Promise<void>;
+
+export function UpdateSettings(arg1:boolean,arg2:boolean):Promise<void>;

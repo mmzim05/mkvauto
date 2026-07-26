@@ -170,22 +170,29 @@ func (w *WailsApp) UpdateAllSettings(s config.AllSettings) error {
 		return err
 	}
 	w.backend.ApplyAllSettings(s)
-	// Sync local cfg reference
 	w.cfg.RawDir = s.RawDir
 	w.cfg.EncodedDir = s.EncodedDir
 	return nil
 }
 
-// UpdateSkipEncoding persists the rip-only flags for each disc type and applies them live.
-func (w *WailsApp) UpdateSkipEncoding(bluray, dvd, uhd4k bool) error {
-	w.cfg.SkipEncoding.BluRay = bluray
-	w.cfg.SkipEncoding.DVD = dvd
-	w.cfg.SkipEncoding.UHD4K = uhd4k
+// UpdateAutoTranscode persists the auto-transcode flags for each disc type and applies them live.
+func (w *WailsApp) UpdateAutoTranscode(bluray, dvd, uhd4k bool) error {
+	w.cfg.HandBrake.BluRay.AutoTranscode = bluray
+	w.cfg.HandBrake.DVD.AutoTranscode = dvd
+	w.cfg.HandBrake.UHD4K.AutoTranscode = uhd4k
 	live := w.backend.GetConfig()
-	live.SkipEncoding.BluRay = bluray
-	live.SkipEncoding.DVD = dvd
-	live.SkipEncoding.UHD4K = uhd4k
-	return config.WriteSkipEncoding(w.configPath, bluray, dvd, uhd4k)
+	live.HandBrake.BluRay.AutoTranscode = bluray
+	live.HandBrake.DVD.AutoTranscode = dvd
+	live.HandBrake.UHD4K.AutoTranscode = uhd4k
+	return config.WriteAutoTranscode(w.configPath, bluray, dvd, uhd4k)
+}
+
+// UpdatePresetsDir persists the HandBrake presets directory and applies it live.
+func (w *WailsApp) UpdatePresetsDir(dir string) error {
+	w.cfg.HandBrake.PresetsDir = dir
+	live := w.backend.GetConfig()
+	live.HandBrake.PresetsDir = dir
+	return config.WritePresetsDir(w.configPath, dir)
 }
 
 // UpdateSettings persists the transcode prompt settings (kept for backwards compat).
@@ -218,15 +225,14 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		BlurayPreset:   cfg.HandBrake.BluRay.PresetFile,
 		DVDPreset:      cfg.HandBrake.DVD.PresetFile,
 		UHD4KPreset:    cfg.HandBrake.UHD4K.PresetFile,
+		AutoBluray:     cfg.HandBrake.BluRay.AutoTranscode,
+		AutoDVD:        cfg.HandBrake.DVD.AutoTranscode,
+		AutoUHD4K:      cfg.HandBrake.UHD4K.AutoTranscode,
 		MKVBinary:      cfg.MakeMKV.BinaryPath,
 		MovieMinMins:   cfg.Thresholds.MovieMinMinutes,
 		EpisodeMinMins: cfg.Thresholds.EpisodeMinMinutes,
 		SizeTolerance:  cfg.Thresholds.MainFeatureSizeToleranceGB,
-		SkipBluray:     cfg.SkipEncoding.BluRay,
-		SkipDVD:        cfg.SkipEncoding.DVD,
-		SkipUHD4K:      cfg.SkipEncoding.UHD4K,
 		SkipPrompt:     cfg.Transcode.SkipPrompt,
-		DefaultTranscode: cfg.Transcode.Default,
 		DiscordWebhook: cfg.DiscordWebhook,
 		NtfyURL:        cfg.NtfyURL,
 		TMDBEnabled:    cfg.TMDB.Enabled,
