@@ -217,16 +217,33 @@ function renderTitleList() {
   state.pendingTitles.forEach((t, idx) => {
     const item = document.createElement('div')
     item.className = `title-item${t.selected ? ' selected' : ''}`
-    item.innerHTML = `
-      <span class="title-check">${t.selected ? '☑' : '☐'}</span>
-      <span class="title-item-name">${t.name || 'Title ' + t.id}</span>
-      <span class="title-item-meta">${t.duration} · ${t.size}</span>
-    `
+
+    const check = document.createElement('span')
+    check.className = 'title-check'
+    check.textContent = t.selected ? '☑' : '☐'
+
+    const name = document.createElement('span')
+    name.className = 'title-item-name'
+    name.textContent = t.name || 'Title ' + t.id
+
+    const meta = document.createElement('span')
+    meta.className = 'title-item-meta'
+    meta.textContent = `${t.duration} · ${t.size}`
+
+    item.appendChild(check)
+    item.appendChild(name)
+    item.appendChild(meta)
+
+    // Toggle in-place — do NOT call renderTitleList() here; re-rendering from within
+    // a pointerdown handler destroys the element and causes webkit2gtk to misfire events.
     item.addEventListener('pointerdown', (e) => {
       e.preventDefault()
-      state.pendingTitles[idx].selected = !state.pendingTitles[idx].selected
-      renderTitleList()
+      const sel = !state.pendingTitles[idx].selected
+      state.pendingTitles[idx].selected = sel
+      item.classList.toggle('selected', sel)
+      check.textContent = sel ? '☑' : '☐'
     })
+
     list.appendChild(item)
   })
 }
