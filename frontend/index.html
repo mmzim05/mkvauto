@@ -59,13 +59,10 @@
           <button id="btn-transcode-no">No — Rip Only</button>
         </div>
       </div>
-      <div class="modal-group" id="disc-type-step2">
-        <p>Select disc type:</p>
-        <div class="btn-row">
-          <button class="disc-type-btn" data-type="1">Blu-ray</button>
-          <button class="disc-type-btn" data-type="0">DVD</button>
-          <button class="disc-type-btn" data-type="2">4K UHD</button>
-        </div>
+      <div class="modal-group hidden" id="disc-type-step2">
+        <p style="margin-bottom:8px">Select preset:</p>
+        <div id="preset-picker-inline"></div>
+        <p id="preset-picker-empty" class="hidden" style="color:var(--text-dim);font-size:11px">No presets found in presets directory. Install presets via the Preset Manager.</p>
       </div>
     </div>
 

@@ -41,6 +41,8 @@ type QueueItem struct {
 	DiscType    disk.DiscType    `json:"disc_type"`
 	DiscName    string           `json:"disc_name"`
 	TitleName   string           `json:"title_name"`
+	PresetFile  string           `json:"preset_file,omitempty"`  // user-chosen preset filename
+	PresetLabel string           `json:"preset_label,omitempty"` // display name (filename without .json)
 	Status      ItemStatus       `json:"status"`
 	Progress    float64          `json:"progress"`
 	CreatedAt   time.Time        `json:"created_at"`

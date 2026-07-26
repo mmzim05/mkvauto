@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/mmzim/mkvauto/internal/app"
@@ -44,10 +45,29 @@ func (w *WailsApp) Startup(ctx context.Context) {
 
 func (w *WailsApp) Shutdown(ctx context.Context) {}
 
-// SubmitDiscType is called when the user selects the disc type and transcode preference.
-// discType: 0=DVD, 1=BluRay, 2=4K UHD
-func (w *WailsApp) SubmitDiscType(discType int, transcode bool) {
-	w.backend.SendDiscType(discType, transcode)
+// SubmitDiscType is called when the user picks a preset and transcode preference.
+// The disc type defaults to BluRay; only the preset file matters for encoding.
+func (w *WailsApp) SubmitDiscType(transcode bool, presetFile string) {
+	w.backend.SendDiscType(int(disk.DiscTypeBluRay), transcode, presetFile)
+}
+
+// GetPresetFiles returns the filenames of all .json presets in the configured presets dir.
+func (w *WailsApp) GetPresetFiles() []string {
+	dir := w.cfg.HandBrake.PresetsDir
+	if dir == "" {
+		dir = setup.DefaultPresetsDir()
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			files = append(files, e.Name())
+		}
+	}
+	return files
 }
 
 // SubmitTitleSelection is called when the user confirms title selection.

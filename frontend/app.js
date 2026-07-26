@@ -120,7 +120,7 @@ function renderQueue() {
     const isFailed = item.Status === 'failed'
     el.className = `queue-item${isEncoding ? ' encoding' : ''}${isCompleted ? ' completed' : ''}${isFailed ? ' failed' : ''}`
 
-    const discTypeStr = item.DiscType === 1 ? 'BluRay' : item.DiscType === 2 ? '4K UHD' : 'DVD'
+    const discTypeStr = item.PresetLabel || (item.DiscType === 1 ? 'BluRay' : item.DiscType === 2 ? '4K UHD' : 'DVD')
     const name = item.TitleName || item.DiscName || 'Unknown'
 
     if (isEncoding) {
@@ -197,9 +197,8 @@ function openDiscTypeModal(driveID) {
   showModal('modal-disc-type')
 }
 
-function submitDiscType(discType) {
-  const transcode = state.pendingTranscode !== false
-  go()?.SubmitDiscType(discType, transcode)
+function submitWithPreset(presetFile) {
+  go()?.SubmitDiscType(true, presetFile)
   hideModal()
 }
 
@@ -216,14 +215,18 @@ function renderTitleList() {
   const list = document.getElementById('title-list')
   list.innerHTML = ''
   state.pendingTitles.forEach((t, idx) => {
-    const item = document.createElement('label')
+    const item = document.createElement('div')
     item.className = `title-item${t.selected ? ' selected' : ''}`
-    item.dataset.idx = idx
     item.innerHTML = `
-      <input type="checkbox" ${t.selected ? 'checked' : ''}>
+      <span class="title-check">${t.selected ? '☑' : '☐'}</span>
       <span class="title-item-name">${t.name || 'Title ' + t.id}</span>
       <span class="title-item-meta">${t.duration} · ${t.size}</span>
     `
+    item.addEventListener('pointerdown', (e) => {
+      e.preventDefault()
+      state.pendingTitles[idx].selected = !state.pendingTitles[idx].selected
+      renderTitleList()
+    })
     list.appendChild(item)
   })
 }
@@ -454,18 +457,7 @@ function setupControls() {
     if (btn) go()?.CancelRip(btn.dataset.drive)
   })
 
-  // Title list — label elements handle click→checkbox natively; only change needed
-  const titleList = document.getElementById('title-list')
-  titleList.addEventListener('change', (e) => {
-    if (e.target.tagName !== 'INPUT') return
-    const item = e.target.closest('.title-item')
-    if (!item) return
-    const idx = parseInt(item.dataset.idx)
-    if (!isNaN(idx)) {
-      state.pendingTitles[idx].selected = e.target.checked
-      renderTitleList()
-    }
-  })
+  // Title list uses pointerdown on each item directly — no delegation needed
 
   // Header buttons
   document.getElementById('btn-scan').addEventListener('click', () => go()?.ScanForMissing())
@@ -502,20 +494,28 @@ function setupControls() {
   })
 
   // Disc type modal
-  document.getElementById('btn-transcode-yes').addEventListener('click', () => {
-    state.pendingTranscode = true
+  document.getElementById('btn-transcode-yes').addEventListener('click', async () => {
+    const files = await go()?.GetPresetFiles() || []
+    const picker = document.getElementById('preset-picker-inline')
+    const empty = document.getElementById('preset-picker-empty')
+    picker.innerHTML = ''
+    if (files.length === 0) {
+      empty.classList.remove('hidden')
+    } else {
+      empty.classList.add('hidden')
+      files.forEach(f => {
+        const btn = document.createElement('button')
+        btn.textContent = f.replace(/\.json$/i, '')
+        btn.style.cssText = 'display:block;width:100%;text-align:left;margin-bottom:6px'
+        btn.addEventListener('click', () => submitWithPreset(f))
+        picker.appendChild(btn)
+      })
+    }
     document.getElementById('disc-type-step2').classList.remove('hidden')
   })
   document.getElementById('btn-transcode-no').addEventListener('click', () => {
-    state.pendingTranscode = false
-    // Default to BluRay when rip-only
-    submitDiscType(1)
-  })
-  document.querySelectorAll('.disc-type-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const dt = parseInt(btn.dataset.type)
-      submitDiscType(dt)
-    })
+    go()?.SubmitDiscType(false, '')
+    hideModal()
   })
 
   // Title selection modal

@@ -72,6 +72,8 @@ export namespace encode {
 	    disc_type: number;
 	    disc_name: string;
 	    title_name: string;
+	    preset_file?: string;
+	    preset_label?: string;
 	    status: number;
 	    progress: number;
 	    // Go type: time
@@ -94,6 +96,8 @@ export namespace encode {
 	        this.disc_type = source["disc_type"];
 	        this.disc_name = source["disc_name"];
 	        this.title_name = source["title_name"];
+	        this.preset_file = source["preset_file"];
+	        this.preset_label = source["preset_label"];
 	        this.status = source["status"];
 	        this.progress = source["progress"];
 	        this.created_at = this.convertValues(source["created_at"], null);

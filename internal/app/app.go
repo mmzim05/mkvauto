@@ -194,9 +194,13 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 
 // --- Exported channel-write methods called by WailsApp ---
 
-func (a *App) SendDiscType(discType int, transcode bool) {
+func (a *App) SendDiscType(discType int, transcode bool, presetFile string) {
 	select {
-	case a.discTypeRespCh <- disk.DiscSelection{Type: disk.DiscType(discType), Transcode: transcode}:
+	case a.discTypeRespCh <- disk.DiscSelection{
+		Type:       disk.DiscType(discType),
+		Transcode:  transcode,
+		PresetFile: presetFile,
+	}:
 	default:
 	}
 }
@@ -770,16 +774,19 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 			actualFilename := filepath.Base(actualRawPath)
 			actualEncodedPath := filepath.Join(encodedFolder, actualFilename)
 
+			presetLabel := strings.TrimSuffix(discSel.PresetFile, ".json")
 			queueItem := &encode.QueueItem{
-				ID:         uuid.New().String(),
-				SourcePath: actualRawPath,
-				DestPath:   actualEncodedPath,
-				DiscType:   disc.DiscType,
-				DiscName:   scanResult.DiscName,
-				TitleName:  title.Name,
-				Status:     encode.StatusQueued,
-				Progress:   0,
-				CreatedAt:  time.Now(),
+				ID:          uuid.New().String(),
+				SourcePath:  actualRawPath,
+				DestPath:    actualEncodedPath,
+				DiscType:    disc.DiscType,
+				DiscName:    scanResult.DiscName,
+				TitleName:   title.Name,
+				PresetFile:  discSel.PresetFile,
+				PresetLabel: presetLabel,
+				Status:      encode.StatusQueued,
+				Progress:    0,
+				CreatedAt:   time.Now(),
 			}
 			a.queue.Add(queueItem)
 			a.emit("queue:update", map[string]interface{}{})

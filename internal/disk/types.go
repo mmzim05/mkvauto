@@ -31,10 +31,11 @@ type DetectedDisc struct {
 	DiscType DiscType
 }
 
-// DiscSelection is the user's per-disc answer to both "what type?" and "transcode?".
+// DiscSelection is the user's per-disc answer: transcode?, and which preset to use.
 type DiscSelection struct {
-	Type      DiscType
-	Transcode bool // false = rip only, do not add to encoding queue
+	Type       DiscType
+	Transcode  bool   // false = rip only, do not add to encoding queue
+	PresetFile string // preset filename chosen by the user (empty = use disc-type default)
 }
 
 // DetectDiscTypeFromInfo determines the disc type from MakeMKV scan output.

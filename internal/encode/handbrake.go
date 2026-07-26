@@ -144,56 +144,57 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 	return nil
 }
 
-// buildArgs constructs HandBrake command-line arguments based on profile
+// buildArgs constructs HandBrake command-line arguments.
+// If item.PresetFile is set (user picked a preset at rip time), it is used directly.
+// Otherwise the disc-type profile from config is used as before.
 func (hb *HandBrake) buildArgs(item *QueueItem) []string {
-	var profile config.HandBrakeProfile
-
-	// Select profile based on disc type
-	switch item.DiscType {
-	case disk.DiscTypeBluRay:
-		profile = hb.config.HandBrake.BluRay
-	case disk.DiscTypeUHD4K:
-		profile = hb.config.HandBrake.UHD4K
-	default:
-		profile = hb.config.HandBrake.DVD
-	}
-
 	args := []string{
 		"-i", item.SourcePath,
 		"-o", item.DestPath,
 	}
 
-	// Apply preset — custom file takes priority, then built-in by name
-	if profile.PresetFile != "" {
-		presetPath := profile.PresetFile
+	if item.PresetFile != "" {
+		presetPath := item.PresetFile
 		if hb.config.HandBrake.PresetsDir != "" {
-			presetPath = hb.config.HandBrake.PresetsDir + "/" + profile.PresetFile
+			presetPath = hb.config.HandBrake.PresetsDir + "/" + item.PresetFile
 		}
 		args = append(args, "--preset-import-file", presetPath)
-		if profile.PresetName != "" {
-			args = append(args, "--preset", profile.PresetName)
+	} else {
+		var profile config.HandBrakeProfile
+		switch item.DiscType {
+		case disk.DiscTypeBluRay:
+			profile = hb.config.HandBrake.BluRay
+		case disk.DiscTypeUHD4K:
+			profile = hb.config.HandBrake.UHD4K
+		default:
+			profile = hb.config.HandBrake.DVD
 		}
-	} else if profile.PresetName != "" {
-		// Built-in HandBrake preset selected by name
-		args = append(args, "-Z", profile.PresetName)
+
+		if profile.PresetFile != "" {
+			presetPath := profile.PresetFile
+			if hb.config.HandBrake.PresetsDir != "" {
+				presetPath = hb.config.HandBrake.PresetsDir + "/" + profile.PresetFile
+			}
+			args = append(args, "--preset-import-file", presetPath)
+			if profile.PresetName != "" {
+				args = append(args, "--preset", profile.PresetName)
+			}
+		} else if profile.PresetName != "" {
+			args = append(args, "-Z", profile.PresetName)
+		}
+
+		if len(profile.AudioLanguages) > 0 {
+			langs := strings.Join(profile.AudioLanguages, ",")
+			args = append(args, "--audio-lang-list", langs)
+			args = append(args, "--first-audio")
+		}
+
+		if len(profile.SubtitleLanguages) > 0 {
+			langs := strings.Join(profile.SubtitleLanguages, ",")
+			args = append(args, "--subtitle-lang-list", langs)
+		}
 	}
 
-	// Override audio languages if specified
-	if len(profile.AudioLanguages) > 0 {
-		langs := strings.Join(profile.AudioLanguages, ",")
-		args = append(args, "--audio-lang-list", langs)
-		// Also select first audio track (prevents selecting all)
-		args = append(args, "--first-audio")
-	}
-
-	// Override subtitle languages if specified
-	if len(profile.SubtitleLanguages) > 0 {
-		langs := strings.Join(profile.SubtitleLanguages, ",")
-		args = append(args, "--subtitle-lang-list", langs)
-	}
-
-	// Set thread count if specified (0 = auto)
-	// For SVT-AV1 and other encoders, pass threads as encoder options
 	if hb.config.HandBrake.Threads > 0 {
 		args = append(args, "--encopts", fmt.Sprintf("threads=%d", hb.config.HandBrake.Threads))
 	}
