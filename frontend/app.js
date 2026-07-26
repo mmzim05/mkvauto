@@ -248,7 +248,8 @@ async function openPresetManager() {
 
 async function refreshPresets() {
   try {
-    state.presets = await go()?.GetPresets()
+    const files = await go()?.GetPresetFiles() || []
+    state.presets.custom = files.map(f => ({ file: f, name: f }))
     const cfg = await go()?.GetConfig()
     if (cfg) state.config = cfg
   } catch (e) {
@@ -263,6 +264,12 @@ function renderPresetManager() {
   // Transcode checkboxes
   document.getElementById('pm-skip-prompt').checked = cfg.skipPrompt || false
   document.getElementById('pm-default-transcode').checked = cfg.defaultTranscode || false
+
+  // Skip encoding checkboxes
+  document.querySelectorAll('.skip-encode').forEach(cb => {
+    const dtype = parseInt(cb.dataset.dtype)
+    cb.checked = dtype === 1 ? (cfg.skipBluray || false) : dtype === 0 ? (cfg.skipDVD || false) : (cfg.skipUHD4K || false)
+  })
 
   // Populate preset selects with presets from the directory
   document.querySelectorAll('.preset-select').forEach(sel => {
@@ -544,9 +551,9 @@ function setupControls() {
       movieMinMins:    parseInt(document.getElementById('setting-movie-min').value) || 60,
       episodeMinMins:  parseInt(document.getElementById('setting-episode-min').value) || 18,
       sizeTolerance:   parseFloat(document.getElementById('setting-size-tolerance').value) || 0.1,
-      skipBluray:       document.getElementById('setting-skip-bluray').checked,
-      skipDVD:          document.getElementById('setting-skip-dvd').checked,
-      skipUHD4K:        document.getElementById('setting-skip-uhd4k').checked,
+      skipBluray:       state.config.skipBluray || false,
+      skipDVD:          state.config.skipDVD || false,
+      skipUHD4K:        state.config.skipUHD4K || false,
       skipPrompt:       state.config.skipPrompt || false,
       defaultTranscode: state.config.defaultTranscode || false,
       discordWebhook:  document.getElementById('setting-discord').value.trim(),
@@ -589,6 +596,19 @@ function setupControls() {
       if (dtype === 1) state.config.blurayPreset = file
       else if (dtype === 0) state.config.dvdPreset = file
       else if (dtype === 2) state.config.uhd4kPreset = file
+    })
+  })
+
+  // Skip encoding checkboxes — auto-save on change
+  document.querySelectorAll('.skip-encode').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const bluray = document.querySelector('.skip-encode[data-dtype="1"]').checked
+      const dvd    = document.querySelector('.skip-encode[data-dtype="0"]').checked
+      const uhd4k  = document.querySelector('.skip-encode[data-dtype="2"]').checked
+      go()?.UpdateSkipEncoding(bluray, dvd, uhd4k)
+      state.config.skipBluray = bluray
+      state.config.skipDVD = dvd
+      state.config.skipUHD4K = uhd4k
     })
   })
 
@@ -636,9 +656,6 @@ function openSettingsModal() {
   document.getElementById('setting-movie-min').value = c.movieMinMins ?? 60
   document.getElementById('setting-episode-min').value = c.episodeMinMins ?? 18
   document.getElementById('setting-size-tolerance').value = c.sizeTolerance ?? 0.1
-  document.getElementById('setting-skip-bluray').checked = c.skipBluray || false
-  document.getElementById('setting-skip-dvd').checked = c.skipDVD || false
-  document.getElementById('setting-skip-uhd4k').checked = c.skipUHD4K || false
   document.getElementById('setting-discord').value = c.discordWebhook || ''
   document.getElementById('setting-ntfy-url').value = c.ntfyURL || ''
   document.getElementById('setting-tmdb-enabled').checked = c.tmdbEnabled || false

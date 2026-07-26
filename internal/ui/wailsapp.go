@@ -176,6 +176,18 @@ func (w *WailsApp) UpdateAllSettings(s config.AllSettings) error {
 	return nil
 }
 
+// UpdateSkipEncoding persists the rip-only flags for each disc type and applies them live.
+func (w *WailsApp) UpdateSkipEncoding(bluray, dvd, uhd4k bool) error {
+	w.cfg.SkipEncoding.BluRay = bluray
+	w.cfg.SkipEncoding.DVD = dvd
+	w.cfg.SkipEncoding.UHD4K = uhd4k
+	live := w.backend.GetConfig()
+	live.SkipEncoding.BluRay = bluray
+	live.SkipEncoding.DVD = dvd
+	live.SkipEncoding.UHD4K = uhd4k
+	return config.WriteSkipEncoding(w.configPath, bluray, dvd, uhd4k)
+}
+
 // UpdateSettings persists the transcode prompt settings (kept for backwards compat).
 func (w *WailsApp) UpdateSettings(skipPrompt bool, defaultTranscode bool) {
 	w.backend.SendSettings(skipPrompt, defaultTranscode)

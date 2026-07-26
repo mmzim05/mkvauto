@@ -151,6 +151,17 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// WriteSkipEncoding persists skip_encoding.{bluray,dvd,uhd4k} to the config file.
+func WriteSkipEncoding(configPath string, bluray, dvd, uhd4k bool) error {
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	_ = v.ReadInConfig()
+	v.Set("skip_encoding.bluray", bluray)
+	v.Set("skip_encoding.dvd", dvd)
+	v.Set("skip_encoding.uhd4k", uhd4k)
+	return v.WriteConfig()
+}
+
 // WriteTranscodeSettings patches transcode.skip_prompt and transcode.default
 // in-place in the YAML config file, inserting a transcode: block if absent.
 func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool) error {

@@ -16,6 +16,8 @@ export function DeletePreset(arg1:string):Promise<void>;
 
 export function GetConfig():Promise<ui.ConfigInfo>;
 
+export function GetPresetFiles():Promise<Array<string>>;
+
 export function GetPresets():Promise<ui.PresetData>;
 
 export function GetQueueItems():Promise<Array<encode.QueueItem>>;
@@ -32,7 +34,7 @@ export function ScanForMissing():Promise<void>;
 
 export function StopEncode():Promise<void>;
 
-export function SubmitDiscType(arg1:number,arg2:boolean):Promise<void>;
+export function SubmitDiscType(arg1:boolean,arg2:string):Promise<void>;
 
 export function SubmitLicense(arg1:string):Promise<void>;
 
@@ -41,3 +43,5 @@ export function SubmitTitleSelection(arg1:Array<number>):Promise<void>;
 export function UpdateAllSettings(arg1:config.AllSettings):Promise<void>;
 
 export function UpdateSettings(arg1:boolean,arg2:boolean):Promise<void>;
+
+export function UpdateSkipEncoding(arg1:boolean,arg2:boolean,arg3:boolean):Promise<void>;

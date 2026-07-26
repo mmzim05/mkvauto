@@ -26,6 +26,10 @@ export function GetConfig() {
   return window['go']['ui']['WailsApp']['GetConfig']();
 }
 
+export function GetPresetFiles() {
+  return window['go']['ui']['WailsApp']['GetPresetFiles']();
+}
+
 export function GetPresets() {
   return window['go']['ui']['WailsApp']['GetPresets']();
 }
@@ -76,4 +80,8 @@ export function UpdateAllSettings(arg1) {
 
 export function UpdateSettings(arg1, arg2) {
   return window['go']['ui']['WailsApp']['UpdateSettings'](arg1, arg2);
+}
+
+export function UpdateSkipEncoding(arg1, arg2, arg3) {
+  return window['go']['ui']['WailsApp']['UpdateSkipEncoding'](arg1, arg2, arg3);
 }

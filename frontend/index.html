@@ -183,16 +183,6 @@
         </div>
 
         <div class="settings-section">
-          <div class="settings-section-title">Skip Encoding</div>
-          <p class="setting-desc" style="margin-bottom:8px">Rip-only mode — files are ripped but not added to the encode queue.</p>
-          <div class="setting-checks">
-            <label><input type="checkbox" id="setting-skip-bluray"> Skip Blu-ray</label>
-            <label><input type="checkbox" id="setting-skip-dvd"> Skip DVD</label>
-            <label><input type="checkbox" id="setting-skip-uhd4k"> Skip 4K UHD</label>
-          </div>
-        </div>
-
-        <div class="settings-section">
           <div class="settings-section-title">Notifications</div>
           <div class="setting-row">
             <label class="setting-label">Discord webhook URL</label>
@@ -238,13 +228,25 @@
 
       <div class="pm-section">
         <div class="pm-section-title">Disc Type Defaults</div>
-        <p class="setting-desc" style="margin-bottom:8px">Fallback preset used per disc type when none is chosen at rip time.</p>
+        <p class="setting-desc" style="margin-bottom:8px">Fallback preset per disc type. Skip = rip only, don't add to encode queue.</p>
         <table id="preset-table">
-          <thead><tr><th>Disc Type</th><th>Preset</th></tr></thead>
+          <thead><tr><th>Disc Type</th><th>Preset</th><th>Skip Encoding</th></tr></thead>
           <tbody>
-            <tr data-dtype="1"><td>Blu-ray</td><td><select class="preset-select" data-dtype="1"><option value="">— none —</option></select></td></tr>
-            <tr data-dtype="0"><td>DVD</td><td><select class="preset-select" data-dtype="0"><option value="">— none —</option></select></td></tr>
-            <tr data-dtype="2"><td>4K UHD</td><td><select class="preset-select" data-dtype="2"><option value="">— none —</option></select></td></tr>
+            <tr data-dtype="1">
+              <td>Blu-ray</td>
+              <td><select class="preset-select" data-dtype="1"><option value="">— none —</option></select></td>
+              <td class="skip-cell"><label><input type="checkbox" class="skip-encode" data-dtype="1"> Skip</label></td>
+            </tr>
+            <tr data-dtype="0">
+              <td>DVD</td>
+              <td><select class="preset-select" data-dtype="0"><option value="">— none —</option></select></td>
+              <td class="skip-cell"><label><input type="checkbox" class="skip-encode" data-dtype="0"> Skip</label></td>
+            </tr>
+            <tr data-dtype="2">
+              <td>4K UHD</td>
+              <td><select class="preset-select" data-dtype="2"><option value="">— none —</option></select></td>
+              <td class="skip-cell"><label><input type="checkbox" class="skip-encode" data-dtype="2"> Skip</label></td>
+            </tr>
           </tbody>
         </table>
       </div>
