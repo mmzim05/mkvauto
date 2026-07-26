@@ -257,70 +257,45 @@ async function refreshPresets() {
 }
 
 function renderPresetManager() {
-  // Update assignment table
-  const rows = document.querySelectorAll('#preset-table tbody tr')
-  rows.forEach(row => {
-    const dtype = parseInt(row.dataset.dtype)
-    const nameCell = row.querySelector('.preset-name')
-    const cfg = state.config
-    let name = '—'
-    if (dtype === 1 && cfg.blurayPreset) name = cfg.blurayPreset
-    else if (dtype === 0 && cfg.dvdPreset) name = cfg.dvdPreset
-    else if (dtype === 2 && cfg.uhd4kPreset) name = cfg.uhd4kPreset
-    nameCell.textContent = name
+  const cfg = state.config
+  const presets = state.presets.custom || []
+
+  // Transcode checkboxes
+  document.getElementById('pm-skip-prompt').checked = cfg.skipPrompt || false
+  document.getElementById('pm-default-transcode').checked = cfg.defaultTranscode || false
+
+  // Populate preset selects with presets from the directory
+  document.querySelectorAll('.preset-select').forEach(sel => {
+    const dtype = parseInt(sel.dataset.dtype)
+    const current = dtype === 1 ? cfg.blurayPreset : dtype === 0 ? cfg.dvdPreset : cfg.uhd4kPreset
+    sel.innerHTML = '<option value="">— none —</option>'
+    presets.forEach(p => {
+      const opt = document.createElement('option')
+      opt.value = p.file
+      opt.textContent = p.name.replace(/\.json$/i, '')
+      if (p.file === current) opt.selected = true
+      sel.appendChild(opt)
+    })
   })
 
-  // Render installed presets
+  // Preset files list
   const list = document.getElementById('preset-list')
   list.innerHTML = ''
-  ;(state.presets.custom || []).forEach(p => {
-    const el = document.createElement('div')
-    el.className = 'preset-entry'
-    el.innerHTML = `<span>${p.name}</span><button class="btn-delete-preset" data-file="${p.file}">Delete</button>`
-    el.querySelector('.btn-delete-preset').addEventListener('click', async () => {
-      await go()?.DeletePreset(p.file)
-      await refreshPresets()
-      renderPresetManager()
+  if (presets.length === 0) {
+    list.innerHTML = '<div style="color:var(--text-dim);font-size:11px">No preset files. Install a HandBrake .json preset file below.</div>'
+  } else {
+    presets.forEach(p => {
+      const el = document.createElement('div')
+      el.className = 'preset-entry'
+      el.innerHTML = `<span>${p.name}</span><button class="btn-delete-preset" data-file="${p.file}">Delete</button>`
+      el.querySelector('.btn-delete-preset').addEventListener('click', async () => {
+        await go()?.DeletePreset(p.file)
+        await refreshPresets()
+        renderPresetManager()
+      })
+      list.appendChild(el)
     })
-    list.appendChild(el)
-  })
-  if ((state.presets.custom || []).length === 0) {
-    list.innerHTML = '<div style="color:var(--text-dim);font-size:11px">No installed presets.</div>'
   }
-}
-
-function openPresetPicker(dtype) {
-  state.presetAssignTarget = dtype
-  const dtypeNames = { 0: 'DVD', 1: 'Blu-ray', 2: '4K UHD' }
-  document.getElementById('preset-picker-title').textContent = `Assign Preset — ${dtypeNames[dtype] || dtype}`
-
-  const pickerList = document.getElementById('preset-picker-list')
-  pickerList.innerHTML = ''
-
-  const allPresets = [
-    { name: '[Clear assignment]', file: '', builtin: false },
-    ...(state.presets.custom || []).map(p => ({ name: p.name, file: p.file, builtin: false })),
-    ...(state.presets.builtin || []).map(p => ({ name: p.name + ' (built-in)', file: '', name2: p.name, builtin: true })),
-  ]
-
-  allPresets.forEach(p => {
-    const el = document.createElement('div')
-    el.className = 'picker-item'
-    el.textContent = p.name
-    el.addEventListener('click', () => {
-      const file = p.file || ''
-      const name = p.builtin ? (p.name2 || p.name) : ''
-      go()?.AssignPreset(state.presetAssignTarget, file, name)
-      document.getElementById('preset-picker').classList.add('hidden')
-      document.getElementById('preset-assignments').classList.remove('hidden')
-      document.getElementById('preset-list-section').classList.remove('hidden')
-    })
-    pickerList.appendChild(el)
-  })
-
-  document.getElementById('preset-assignments').classList.add('hidden')
-  document.getElementById('preset-list-section').classList.add('hidden')
-  document.getElementById('preset-picker').classList.remove('hidden')
 }
 
 // ---- Event handlers from Go ----
@@ -569,11 +544,11 @@ function setupControls() {
       movieMinMins:    parseInt(document.getElementById('setting-movie-min').value) || 60,
       episodeMinMins:  parseInt(document.getElementById('setting-episode-min').value) || 18,
       sizeTolerance:   parseFloat(document.getElementById('setting-size-tolerance').value) || 0.1,
-      skipBluray:      document.getElementById('setting-skip-bluray').checked,
-      skipDVD:         document.getElementById('setting-skip-dvd').checked,
-      skipUHD4K:       document.getElementById('setting-skip-uhd4k').checked,
-      skipPrompt:      document.getElementById('setting-skip-prompt').checked,
-      defaultTranscode: document.getElementById('setting-default-transcode').checked,
+      skipBluray:       document.getElementById('setting-skip-bluray').checked,
+      skipDVD:          document.getElementById('setting-skip-dvd').checked,
+      skipUHD4K:        document.getElementById('setting-skip-uhd4k').checked,
+      skipPrompt:       state.config.skipPrompt || false,
+      defaultTranscode: state.config.defaultTranscode || false,
       discordWebhook:  document.getElementById('setting-discord').value.trim(),
       ntfyURL:         document.getElementById('setting-ntfy-url').value.trim(),
       tmdbEnabled:     document.getElementById('setting-tmdb-enabled').checked,
@@ -590,7 +565,7 @@ function setupControls() {
         uhd4kAudio: s.uhd4kAudio.join(', '), uhd4kSubtitle: s.uhd4kSubtitle.join(', '),
         mkvBinary: s.mkvBinary, movieMinMins: s.movieMinMins, episodeMinMins: s.episodeMinMins,
         sizeTolerance: s.sizeTolerance, skipBluray: s.skipBluray, skipDVD: s.skipDVD,
-        skipUHD4K: s.skipUHD4K, skipPrompt: s.skipPrompt, defaultTranscode: s.defaultTranscode,
+        skipUHD4K: s.skipUHD4K,
         discordWebhook: s.discordWebhook, ntfyURL: s.ntfyURL,
         tmdbEnabled: s.tmdbEnabled, tmdbAPIKey: s.tmdbAPIKey,
       }
@@ -604,15 +579,30 @@ function setupControls() {
 
   // Preset manager
   document.getElementById('btn-close-presets').addEventListener('click', hideModal)
-  document.querySelectorAll('.btn-assign').forEach(btn => {
-    const dtype = parseInt(btn.closest('tr').dataset.dtype)
-    btn.addEventListener('click', () => openPresetPicker(dtype))
+
+  // Preset select dropdowns — each change immediately saves the assignment
+  document.querySelectorAll('.preset-select').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const dtype = parseInt(sel.dataset.dtype)
+      const file = sel.value
+      go()?.AssignPreset(dtype, file, '')
+      if (dtype === 1) state.config.blurayPreset = file
+      else if (dtype === 0) state.config.dvdPreset = file
+      else if (dtype === 2) state.config.uhd4kPreset = file
+    })
   })
-  document.getElementById('btn-cancel-assign').addEventListener('click', () => {
-    document.getElementById('preset-picker').classList.add('hidden')
-    document.getElementById('preset-assignments').classList.remove('hidden')
-    document.getElementById('preset-list-section').classList.remove('hidden')
-  })
+
+  // Transcode checkboxes — auto-save on change
+  const saveTranscode = () => {
+    const skip = document.getElementById('pm-skip-prompt').checked
+    const def  = document.getElementById('pm-default-transcode').checked
+    go()?.UpdateSettings(skip, def)
+    state.config.skipPrompt = skip
+    state.config.defaultTranscode = def
+  }
+  document.getElementById('pm-skip-prompt').addEventListener('change', saveTranscode)
+  document.getElementById('pm-default-transcode').addEventListener('change', saveTranscode)
+
   document.getElementById('btn-install-preset').addEventListener('click', async () => {
     const path = document.getElementById('preset-install-path').value.trim()
     if (!path) return
@@ -649,8 +639,6 @@ function openSettingsModal() {
   document.getElementById('setting-skip-bluray').checked = c.skipBluray || false
   document.getElementById('setting-skip-dvd').checked = c.skipDVD || false
   document.getElementById('setting-skip-uhd4k').checked = c.skipUHD4K || false
-  document.getElementById('setting-skip-prompt').checked = c.skipPrompt || false
-  document.getElementById('setting-default-transcode').checked = c.defaultTranscode || false
   document.getElementById('setting-discord').value = c.discordWebhook || ''
   document.getElementById('setting-ntfy-url').value = c.ntfyURL || ''
   document.getElementById('setting-tmdb-enabled').checked = c.tmdbEnabled || false

@@ -193,15 +193,6 @@
         </div>
 
         <div class="settings-section">
-          <div class="settings-section-title">Transcode Prompt</div>
-          <div class="setting-checks">
-            <label><input type="checkbox" id="setting-skip-prompt"> Skip transcode prompt</label>
-            <label><input type="checkbox" id="setting-default-transcode"> Default: transcode</label>
-          </div>
-          <p class="setting-desc">When skip prompt is on, the default choice is used automatically.</p>
-        </div>
-
-        <div class="settings-section">
           <div class="settings-section-title">Notifications</div>
           <div class="setting-row">
             <label class="setting-label">Discord webhook URL</label>
@@ -235,30 +226,38 @@
     <!-- Preset Manager -->
     <div id="modal-presets" class="modal hidden">
       <h3>Preset Manager</h3>
-      <div id="preset-assignments">
-        <h4>Disc Type Assignments</h4>
+
+      <div class="pm-section">
+        <div class="pm-section-title">Transcode Prompt</div>
+        <div class="setting-checks">
+          <label><input type="checkbox" id="pm-skip-prompt"> Skip transcode prompt</label>
+          <label><input type="checkbox" id="pm-default-transcode"> Default: transcode</label>
+        </div>
+        <p class="setting-desc">When off, you are asked each disc. When on, the default choice fires automatically.</p>
+      </div>
+
+      <div class="pm-section">
+        <div class="pm-section-title">Disc Type Defaults</div>
+        <p class="setting-desc" style="margin-bottom:8px">Fallback preset used per disc type when none is chosen at rip time.</p>
         <table id="preset-table">
-          <thead><tr><th>Disc Type</th><th>Preset</th><th>Action</th></tr></thead>
+          <thead><tr><th>Disc Type</th><th>Preset</th></tr></thead>
           <tbody>
-            <tr data-dtype="1"><td>Blu-ray</td><td class="preset-name">—</td><td><button class="btn-assign">Assign</button></td></tr>
-            <tr data-dtype="0"><td>DVD</td><td class="preset-name">—</td><td><button class="btn-assign">Assign</button></td></tr>
-            <tr data-dtype="2"><td>4K UHD</td><td class="preset-name">—</td><td><button class="btn-assign">Assign</button></td></tr>
+            <tr data-dtype="1"><td>Blu-ray</td><td><select class="preset-select" data-dtype="1"><option value="">— none —</option></select></td></tr>
+            <tr data-dtype="0"><td>DVD</td><td><select class="preset-select" data-dtype="0"><option value="">— none —</option></select></td></tr>
+            <tr data-dtype="2"><td>4K UHD</td><td><select class="preset-select" data-dtype="2"><option value="">— none —</option></select></td></tr>
           </tbody>
         </table>
       </div>
-      <div id="preset-list-section">
-        <h4>Installed Presets</h4>
+
+      <div class="pm-section">
+        <div class="pm-section-title">Preset Files</div>
         <div id="preset-list"></div>
-        <div class="btn-row">
+        <div class="btn-row" style="margin-top:8px">
           <input type="text" id="preset-install-path" placeholder="/path/to/preset.json">
-          <button id="btn-install-preset" class="btn-primary">Install Preset</button>
+          <button id="btn-install-preset" class="btn-primary">Install</button>
         </div>
       </div>
-      <div id="preset-picker" class="hidden">
-        <h4 id="preset-picker-title">Assign Preset</h4>
-        <div id="preset-picker-list"></div>
-        <button id="btn-cancel-assign">Cancel</button>
-      </div>
+
       <button id="btn-close-presets">Close</button>
     </div>
   </div>
