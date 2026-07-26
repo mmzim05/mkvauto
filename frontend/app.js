@@ -216,7 +216,7 @@ function renderTitleList() {
   const list = document.getElementById('title-list')
   list.innerHTML = ''
   state.pendingTitles.forEach((t, idx) => {
-    const item = document.createElement('div')
+    const item = document.createElement('label')
     item.className = `title-item${t.selected ? ' selected' : ''}`
     item.dataset.idx = idx
     item.innerHTML = `
@@ -454,18 +454,8 @@ function setupControls() {
     if (btn) go()?.CancelRip(btn.dataset.drive)
   })
 
-  // Title list — delegated so items are clickable immediately after render
+  // Title list — label elements handle click→checkbox natively; only change needed
   const titleList = document.getElementById('title-list')
-  titleList.addEventListener('click', (e) => {
-    if (e.target.tagName === 'INPUT') return
-    const item = e.target.closest('.title-item')
-    if (!item) return
-    const idx = parseInt(item.dataset.idx)
-    if (!isNaN(idx)) {
-      state.pendingTitles[idx].selected = !state.pendingTitles[idx].selected
-      renderTitleList()
-    }
-  })
   titleList.addEventListener('change', (e) => {
     if (e.target.tagName !== 'INPUT') return
     const item = e.target.closest('.title-item')

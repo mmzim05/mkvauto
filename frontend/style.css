@@ -369,7 +369,7 @@ input[type="text"]:focus { outline: 1px solid var(--accent); }
   gap: 10px;
   padding: 6px 8px;
   border-radius: 3px;
-  cursor: pointer;
+  cursor: pointer !important;
   user-select: none;
 }
 
