@@ -422,6 +422,10 @@ func (a *App) handleEncodeProgress(ctx context.Context, progressCh <-chan encode
 		case <-ctx.Done():
 			return
 		case update := <-progressCh:
+			if update.Done {
+				a.emit("queue:update", map[string]interface{}{})
+				continue
+			}
 			a.emit("encode:progress", map[string]interface{}{
 				"itemID":   update.ItemID,
 				"progress": update.Progress,

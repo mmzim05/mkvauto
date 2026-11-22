@@ -98,6 +98,13 @@ function renderDrives() {
   })
 }
 
+// Index matches encode.ItemStatus in internal/encode/queue.go.
+const QUEUE_STATUSES = ['queued', 'encoding', 'paused', 'completed', 'failed']
+
+function queueStatus(item) {
+  return QUEUE_STATUSES[item.status] || 'queued'
+}
+
 function renderQueue() {
   const list = document.getElementById('queue-list')
   const title = document.getElementById('queue-title')
@@ -114,14 +121,15 @@ function renderQueue() {
   items.forEach(item => {
     const el = document.createElement('div')
     const statusIcons = { queued: '⏸', encoding: '▶', completed: '✓', failed: '✗', paused: '⏸' }
-    const icon = statusIcons[item.Status] || '⏸'
-    const isEncoding = item.Status === 'encoding'
-    const isCompleted = item.Status === 'completed'
-    const isFailed = item.Status === 'failed'
+    const icon = statusIcons[queueStatus(item)] || '⏸'
+    const isEncoding = queueStatus(item) === 'encoding'
+    const isCompleted = queueStatus(item) === 'completed'
+    const isFailed = queueStatus(item) === 'failed'
     el.className = `queue-item${isEncoding ? ' encoding' : ''}${isCompleted ? ' completed' : ''}${isFailed ? ' failed' : ''}`
 
-    const discTypeStr = item.PresetLabel || (item.DiscType === 1 ? 'BluRay' : item.DiscType === 2 ? '4K UHD' : 'DVD')
-    const name = item.TitleName || item.DiscName || 'Unknown'
+    const discTypeStr = item.preset_label ||
+      (item.disc_type === 1 ? 'BluRay' : item.disc_type === 2 ? '4K UHD' : 'DVD')
+    const name = item.title_name || item.disc_name || 'Unknown'
 
     if (isEncoding) {
       el.innerHTML = `
@@ -131,12 +139,12 @@ function renderQueue() {
           <span class="queue-item-type">${discTypeStr}/AV1</span>
         </div>
         <div class="encode-progress-row">
-          <div class="encode-progress-track"><div class="encode-progress-fill" style="width:${item.Progress || 0}%"></div></div>
-          <div class="encode-progress-text">${(item.Progress || 0).toFixed(1)}%</div>
+          <div class="encode-progress-track"><div class="encode-progress-fill" style="width:${item.progress || 0}%"></div></div>
+          <div class="encode-progress-text">${(item.progress || 0).toFixed(1)}%</div>
         </div>
       `
     } else {
-      const errorSuffix = isFailed && item.Error ? ` — ${item.Error.substring(0, 50)}` : ''
+      const errorSuffix = isFailed && item.error ? ` — ${item.error.substring(0, 50)}` : ''
       el.innerHTML = `
         <span class="queue-item-icon">${icon}</span>
         <span class="queue-item-name">${name}${errorSuffix}</span>
@@ -150,8 +158,8 @@ function renderQueue() {
   // Update pause button label
   const pauseBtn = document.getElementById('btn-pause-resume')
   if (pauseBtn) {
-    const isEncoding = items.some(i => i.Status === 'encoding')
-    const isPaused = items.some(i => i.Status === 'paused')
+    const isEncoding = items.some(i => queueStatus(i) === 'encoding')
+    const isPaused = items.some(i => queueStatus(i) === 'paused')
     pauseBtn.textContent = isPaused ? 'Resume' : 'Pause'
     state.encodeRunning = isEncoding
     state.encodePaused = isPaused
@@ -407,10 +415,10 @@ function setupEvents() {
   })
 
   on('encode:progress', ({ itemID, progress }) => {
-    const item = state.queue.find(i => i.ID === itemID)
+    const item = state.queue.find(i => i.id === itemID)
     if (item) {
-      item.Progress = progress
-      item.Status = 'encoding'
+      item.progress = progress
+      item.status = QUEUE_STATUSES.indexOf('encoding')
       renderQueue()
     } else {
       refreshQueue()
@@ -708,7 +716,7 @@ async function init() {
   // Load initial state
   try {
     state.config = await go()?.GetConfig() || {}
-    state.queue = await go()?.GetQueueItems() || {}
+    state.queue = await go()?.GetQueueItems() || []
     renderQueue()
   } catch (e) {
     // Not ready yet — events will update state

@@ -1,2 +1,3 @@
 /mkvauto
 cmd/mkvauto/frontend/wailsjs/
+build/bin/

@@ -19,6 +19,9 @@ const (
 type ProgressUpdate struct {
 	ItemID   string
 	Progress float64
+	// Done is set once the item has left the encoding state
+	// (completed, failed, cancelled or removed).
+	Done bool
 }
 
 type Worker struct {
@@ -68,6 +71,7 @@ func (w *Worker) Run(ctx context.Context) {
 
 			// Process the item
 			w.encodeItem(ctx, item)
+			w.progressCh <- ProgressUpdate{ItemID: item.ID, Done: true}
 		}
 	}
 }
@@ -108,7 +112,9 @@ func (w *Worker) encodeItem(ctx context.Context, item *QueueItem) {
 	progressCh := make(chan float64, 10)
 
 	// Forward progress updates
+	forwardDone := make(chan struct{})
 	go func() {
+		defer close(forwardDone)
 		for progress := range progressCh {
 			w.queue.UpdateProgress(item.ID, progress)
 			w.progressCh <- ProgressUpdate{
@@ -137,6 +143,8 @@ func (w *Worker) encodeItem(ctx context.Context, item *QueueItem) {
 
 handleResult:
 	close(progressCh)
+	// Drain forwarded progress so it cannot arrive after the Done update.
+	<-forwardDone
 
 	if err != nil {
 		// Check if it was cancelled (process killed)
