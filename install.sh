@@ -55,6 +55,7 @@ DEPS=(
     "mkvtoolnix-cli"       # For merging multi-disc movies
     "git"                  # For version control
     "base-devel"          # For building packages
+    "webkit2gtk-4.1"      # WebView for the Wails GUI
 )
 
 info "Installing system packages..."
@@ -315,7 +316,7 @@ INSTALL_DIR="$(dirname "$(readlink -f "$0")")"
 cd "$INSTALL_DIR"
 
 # Build the binary
-go build -o mkvauto ./cmd/mkvauto
+go build -tags desktop,production,webkit2_41 -o mkvauto .
 
 success "mkvauto built successfully"
 
@@ -350,11 +351,11 @@ case $INSTALL_METHOD in
 pkgname=mkvauto
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Automated MakeMKV disc ripping and HandBrake encoding TUI"
+pkgdesc="Automated MakeMKV disc ripping and HandBrake encoding desktop GUI"
 arch=('x86_64')
 url="https://github.com/mmzim/mkvauto"
 license=('MIT')
-depends=('makemkv' 'handbrake-cli')
+depends=('makemkv' 'handbrake-cli' 'webkit2gtk-4.1')
 makedepends=('go')
 
 build() {
@@ -364,7 +365,7 @@ build() {
   export CGO_CXXFLAGS="${CXXFLAGS}"
   export CGO_LDFLAGS="${LDFLAGS}"
   export GOFLAGS="-buildmode=pie -trimpath -modcacherw"
-  go build -o mkvauto ./cmd/mkvauto
+  go build -tags desktop,production,webkit2_41 -o mkvauto .
 }
 
 package() {
@@ -491,15 +492,8 @@ else
 fi
 echo ""
 info "Usage:"
-echo "  mkvauto                          # Start the TUI"
+echo "  mkvauto                          # Start the GUI"
 echo "  mkvauto --add file.mkv           # Add file to queue"
-echo ""
-info "Controls (in TUI):"
-echo "  A - Scan for missing encodes"
-echo "  T - Retry failed items"
-echo "  C - Clear completed items"
-echo "  L - Toggle logs"
-echo "  Q - Quit"
 echo ""
 
 if [ "$MAKEMKV_KEY" == "" ]; then

@@ -2,21 +2,20 @@
 
 Go app for automated disc ripping (MakeMKV) + encoding (HandBrake). Targets Linux (Arch).
 
-## Branches
-
-| Branch | UI | Status |
-|--------|-----|--------|
-| `main` | Bubble Tea TUI (`internal/ui/tui.go`) | Stable |
-| `wails` | Wails v2 desktop GUI (WebView) | In progress — replaces TUI with web frontend |
-
-The `wails` branch removes `internal/ui/tui.go` and the Bubble Tea dependency. `app.go` is adapted to emit Wails events (`runtime.EventsEmit`) instead of `tea.Program.Send`. All backend logic (disk, encode, makemkv, config, etc.) is unchanged.
-
 ## Build & Run
 
+Desktop GUI built with Wails v2 (WebView). Needs `webkit2gtk-4.1`.
+
 ```bash
-go build -o mkvauto ./cmd/mkvauto
+go build -tags desktop,production,webkit2_41 -o mkvauto .
 ./mkvauto
 ```
+
+Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`) is
+optional; `wails dev` may fail on newer Go toolchains. For browser-based UI
+testing, build with `-tags dev,webkit2_41` and run with
+`devserver=localhost:34115 assetdir=$PWD/frontend`: the UI and Go bindings
+are then served at http://localhost:34115.
 
 Install script (Arch, handles deps + MakeMKV license setup):
 ```bash
@@ -26,17 +25,19 @@ Install script (Arch, handles deps + MakeMKV license setup):
 ## Package Layout
 
 ```
-cmd/mkvauto/main.go       CLI entry point, flag parsing, --add flow
-internal/app/app.go       Main orchestrator: goroutines, drive/encode lifecycle
+main.go                   Entry point, flag parsing, --add flow, Wails setup
+frontend/                 Plain HTML/CSS/JS UI (embedded); wailsjs/ is generated
+internal/app/app.go       Main orchestrator: goroutines, drive/encode lifecycle,
+                          emits Wails events (runtime.EventsEmit)
 internal/config/          Config load/write (Viper, YAML)
 internal/disk/            Drive detection, disc types, eject
 internal/encode/          HandBrake wrapper, queue (JSON), worker, state
 internal/makemkv/         makemkvcon client, license, output parser, title selector
 internal/network/         SMB/NFS mount helpers (GVFS + mount.cifs)
-internal/notify/          Discord webhook notifications
+internal/notify/          Discord webhook + ntfy notifications
 internal/setup/           First-run wizard, dependency checker, preset updater
 internal/tmdb/            TMDB metadata + asset download
-internal/ui/              Bubble Tea TUI model and messages
+internal/ui/              WailsApp: methods bound to the frontend
 ```
 
 ## Runtime Files
@@ -51,7 +52,7 @@ internal/ui/              Bubble Tea TUI model and messages
 
 ## Key Design Constraints
 
-- **`interactionMu`** — serializes all TUI prompts (disc type, title selection) across concurrent drives so only one drive uses the interaction channels at a time.
+- **`interactionMu`** — serializes all UI prompts (disc type, title selection) across concurrent drives so only one drive uses the interaction channels at a time.
 - **`scanMu`** — serializes `makemkvcon info` scans; concurrent scans interfere via MakeMKV's shared settings file.
 - **`activeDrives` map** — prevents the same drive being processed twice if the detector fires duplicate events.
 - Ripped files go flat into `raw_dir`; MakeMKV names them with its own scheme. `findNewestMKVFile` locates the output by mtime after rip completes.
@@ -67,28 +68,15 @@ See `example.config.txt` for full reference. Key fields:
 - `handbrake.{bluray,dvd,uhd4k}.preset_file` — preset filename per disc type
 - `handbrake.threads` — 0 = auto
 - `skip_encoding.{bluray,dvd,uhd4k}` — rip-only mode per disc type
+- `handbrake.{bluray,dvd,uhd4k}.auto_transcode` — encode without prompting (set in the Presets dialog)
 - `thresholds.movie_min_minutes` / `episode_min_minutes` — title auto-selection cutoffs
-- `discord_webhook` — optional Discord notifications
+- `discord_webhook` / `ntfy_url` — optional notifications
 
 ## Dependencies
 
 External binaries required at runtime: `makemkvcon`, `HandBrakeCLI`.
 
-Go deps (key): `charmbracelet/bubbletea`, `charmbracelet/bubbles`, `charmbracelet/lipgloss`, `spf13/viper`, `google/uuid`.
+Go deps (key): `wailsapp/wails/v2`, `spf13/viper`, `google/uuid`.
 
-On the `wails` branch: Bubble Tea deps are replaced by `github.com/wailsapp/wails/v2`. Build requires Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`) and `webkit2gtk` on Linux.
-
-## TUI Key Bindings
-
-| Key | Action |
-|-----|--------|
-| X/E | Cancel rip + eject |
-| P / R | Pause / resume rip |
-| Space | Pause/resume encode |
-| S | Stop encode (keep as failed) |
-| D | Delete encode from queue |
-| C | Clear completed/failed |
-| T | Retry all failed |
-| A | Scan raw_dir for missing encodes |
-| L | Toggle log view |
-| Q | Quit |
+Queue items reach the frontend as `encode.QueueItem` JSON (snake_case, numeric
+`status`); keep `frontend/app.js` in sync with its tags.
