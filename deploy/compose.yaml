@@ -1,0 +1,39 @@
+# Stack for /opt/stacks/mkvauto. Copy this file and .env.example there,
+# fill in .env, then: docker compose up -d --build
+services:
+  mkvauto:
+    build: ${MKVAUTO_SRC}
+    image: mkvauto:local
+    container_name: mkvauto
+    restart: unless-stopped
+    init: true                            # reaps makemkvcon/HandBrakeCLI children
+    user: "1000:1000"
+    networks:
+      - proxy
+    env_file:
+      - ./.env
+    environment:
+      TZ: America/Chicago
+    volumes:
+      - ./config:/config                  # config.yaml, queue.json, log, MakeMKV license
+      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
+      - type: bind
+        source: ${MEDIA_DIR}
+        target: /media                    # raw/ and encoded/ are created inside
+    devices:                              # every listed node must exist or the container won't start
+      - /dev/sr0:/dev/sr0                 # optical drive
+      - /dev/sg0:/dev/sg0                 # its SCSI generic node (MakeMKV needs it): check `lsscsi -g`
+    group_add:
+      - "24"                              # host cdrom group
+    labels:
+      - caddy=${URL}
+      - caddy.reverse_proxy={{upstreams ${PORT}}}
+      - homepage.group=${HOMEPAGE_GROUP}
+      - homepage.name=${HOMEPAGE_NAME}
+      - homepage.href=${URL}
+      - homepage.description=${HOMEPAGE_DESCRIPTION}
+      - homepage.icon=${HOMEPAGE_ICON}
+
+networks:
+  proxy:
+    external: true

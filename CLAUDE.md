@@ -17,6 +17,13 @@ testing, build with `-tags dev,webkit2_41` and run with
 `devserver=localhost:34115 assetdir=$PWD/frontend`: the UI and Go bindings
 are then served at http://localhost:34115.
 
+Headless (no WebKit; serves the same frontend over HTTP on `$MKVAUTO_LISTEN`, default `:8080`):
+```bash
+go build -tags headless -o mkvauto .
+docker build -t mkvauto:local .   # image with makemkvcon + HandBrakeCLI; stack template in deploy/
+```
+`gui.go` (`!headless`) runs Wails; `headless.go` runs `internal/web`, which binds `ui.WailsApp` methods at `POST /api/call/{Method}` and streams events over SSE (`/api/events`, with replay for late-joining browsers). `/bridge.js` fakes `window.go`/`window.runtime` so `frontend/app.js` is unchanged. Headless first run writes a default config from `MKVAUTO_RAW_DIR`, `MKVAUTO_ENCODED_DIR`, `MKVAUTO_DRIVE` without prompting.
+
 Install script (Arch, handles deps + MakeMKV license setup):
 ```bash
 ./install.sh
@@ -25,10 +32,13 @@ Install script (Arch, handles deps + MakeMKV license setup):
 ## Package Layout
 
 ```
-main.go                   Entry point, flag parsing, --add flow, Wails setup
+main.go                   Entry point, flag parsing, --add flow
+gui.go                    Wails desktop window (default build)
+headless.go               Web server mode (`-tags headless`)
+internal/web/             HTTP bridge: method calls + SSE events for headless
 frontend/                 Plain HTML/CSS/JS UI (embedded); wailsjs/ is generated
 internal/app/app.go       Main orchestrator: goroutines, drive/encode lifecycle,
-                          emits Wails events (runtime.EventsEmit)
+                          emits events through the emit func it is started with
 internal/config/          Config load/write (Viper, YAML)
 internal/disk/            Drive detection, disc types, eject
 internal/encode/          HandBrake wrapper, queue (JSON), worker, state
@@ -66,7 +76,7 @@ See `example.config.txt` for full reference. Key fields:
 - `drive.path` or `drive.paths[]` — one or more optical drives
 - `handbrake.presets_dir` — directory of HandBrake JSON preset files
 - `handbrake.{bluray,dvd,uhd4k}.preset_file` — preset filename per disc type
-- `handbrake.threads` — 0 = auto
+- `handbrake.threads` — CPU cores HandBrake is pinned to via `taskset` (0 = all)
 - `skip_encoding.{bluray,dvd,uhd4k}` — rip-only mode per disc type
 - `handbrake.{bluray,dvd,uhd4k}.auto_transcode` — encode without prompting (set in the Presets dialog)
 - `thresholds.movie_min_minutes` / `episode_min_minutes` — title auto-selection cutoffs

@@ -79,7 +79,12 @@ func CheckAndInstallDeps() error {
 	}
 
 	// Final check — return an error if anything is still missing
-	for _, dep := range missing {
+	return CheckDeps()
+}
+
+// CheckDeps returns an error if a required binary is missing, without prompting.
+func CheckDeps() error {
+	for _, dep := range requiredDeps {
 		if _, err := exec.LookPath(dep.Binary); err != nil {
 			return fmt.Errorf("%s (%s) is required but not installed", dep.DisplayName, dep.Binary)
 		}

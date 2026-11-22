@@ -834,7 +834,8 @@ func getRunningPID(lockPath string) int {
 	}
 	pidStr := strings.TrimSpace(string(data))
 	pid, err := strconv.Atoi(pidStr)
-	if err != nil {
+	// A stale lock can carry our own PID after a container restart (PID 1 again).
+	if err != nil || pid == os.Getpid() {
 		return 0
 	}
 	process, err := os.FindProcess(pid)

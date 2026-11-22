@@ -73,7 +73,7 @@ type MakeMKVConfig struct {
 type HandBrakeConfig struct {
 	BinaryPath  string           `mapstructure:"binary_path"`
 	PresetsDir  string           `mapstructure:"presets_dir"`
-	Threads     int              `mapstructure:"threads"` // Number of threads (0 = auto)
+	Threads     int              `mapstructure:"threads"` // CPU cores HandBrake is pinned to (0 = all)
 	BluRay      HandBrakeProfile `mapstructure:"bluray"`
 	DVD         HandBrakeProfile `mapstructure:"dvd"`
 	UHD4K       HandBrakeProfile `mapstructure:"uhd4k"`

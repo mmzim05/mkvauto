@@ -41,7 +41,7 @@ func RunWizard(configPath string) error {
 		return fmt.Errorf("cannot create config directory: %w", err)
 	}
 
-	if err := writeDefaultConfig(configPath, rawDir, encodedDir, discordWebhook, drivePath, presetsDir); err != nil {
+	if err := WriteDefaultConfig(configPath, rawDir, encodedDir, discordWebhook, drivePath, presetsDir); err != nil {
 		return fmt.Errorf("cannot write config file: %w", err)
 	}
 
@@ -93,7 +93,8 @@ func promptOptional(label, defaultVal string) string {
 	return answer
 }
 
-func writeDefaultConfig(path, rawDir, encodedDir, discordWebhook, drivePath, presetsDir string) error {
+// WriteDefaultConfig writes a commented config file with the given values.
+func WriteDefaultConfig(path, rawDir, encodedDir, discordWebhook, drivePath, presetsDir string) error {
 	// Build presets_dir line
 	presetsDirLine := `  presets_dir: ""`
 	if presetsDir != "" {
@@ -131,7 +132,7 @@ makemkv:
 handbrake:
   binary_path: "HandBrakeCLI"
 %s
-  threads: 0   # 0 = auto-detect CPU count
+  threads: 0   # CPU cores HandBrake may use (0 = all)
 
   # Create presets in the HandBrake GUI, export them as JSON, and set preset_file below.
   bluray:

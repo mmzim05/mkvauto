@@ -26,7 +26,8 @@ type ConfigInfo struct {
 	// HandBrake
 	HBBinary     string `json:"hbBinary"`
 	HBPresetsDir string `json:"hbPresetsDir"`
-	HBThreads    int    `json:"hbThreads"`
+	HBThreads    int    `json:"hbThreads"` // CPU cores for encoding (0 = all)
+	MaxCores     int    `json:"maxCores"`
 
 	// Per-disc language settings (comma-separated ISO 639-2 codes)
 	BlurayAudio    string `json:"blurayAudio"`

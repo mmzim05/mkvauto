@@ -14,11 +14,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
-	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/ui"
-	wails "github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
 //go:embed all:frontend
@@ -40,16 +36,9 @@ func main() {
 		configPath = filepath.Join(homeDir, ".config", "mkvauto", "config.yaml")
 	}
 
-	if !setup.ConfigExists(configPath) {
-		if err := setup.RunWizard(configPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
-			os.Exit(1)
-		}
-	} else {
-		if err := setup.CheckAndInstallDeps(); err != nil {
-			fmt.Fprintf(os.Stderr, "Dependency check failed: %v\n", err)
-			os.Exit(1)
-		}
+	if err := prepare(configPath); err != nil {
+		fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
+		os.Exit(1)
 	}
 
 	cfg, err := config.Load(configPath)
@@ -73,20 +62,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	wailsApp := ui.NewWailsApp(cfg, configPath)
-
-	if err := wails.Run(&options.App{
-		Title:  "mkvauto",
-		Width:  1280,
-		Height: 900,
-		AssetServer: &assetserver.Options{
-			Assets: assets,
-		},
-		BackgroundColour: &options.RGBA{R: 18, G: 18, B: 18, A: 255},
-		OnStartup:        wailsApp.Startup,
-		OnShutdown:       wailsApp.Shutdown,
-		Bind:             []interface{}{wailsApp},
-	}); err != nil {
+	if err := run(ui.NewWailsApp(cfg, configPath), assets); err != nil {
 		fmt.Fprintf(os.Stderr, "Application error: %v\n", err)
 		os.Exit(1)
 	}

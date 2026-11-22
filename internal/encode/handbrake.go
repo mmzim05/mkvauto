@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +32,10 @@ func NewHandBrake(cfg *config.Config) *HandBrake {
 
 // Encode encodes a video file using HandBrake
 func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh chan<- float64, logCh chan<- string) error {
-	args := hb.buildArgs(item)
+	name, args := hb.command(item)
 
 	hb.pauseMu.Lock()
-	hb.cmd = exec.CommandContext(ctx, hb.config.HandBrake.BinaryPath, args...)
+	hb.cmd = exec.CommandContext(ctx, name, args...)
 	hb.pauseMu.Unlock()
 
 	// Start with a PTY to get unbuffered output
@@ -144,6 +145,25 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 	return nil
 }
 
+// command returns the program and arguments to run. When handbrake.threads is
+// set, HandBrakeCLI is pinned to that many CPU cores with taskset; taskset execs
+// HandBrakeCLI in place, so pause/resume signals still reach it.
+func (hb *HandBrake) command(item *QueueItem) (string, []string) {
+	args := hb.buildArgs(item)
+	cores := hb.config.HandBrake.Threads
+	if cores <= 0 {
+		return hb.config.HandBrake.BinaryPath, args
+	}
+	if n := runtime.NumCPU(); cores > n {
+		cores = n
+	}
+	cpus := "0"
+	if cores > 1 {
+		cpus = fmt.Sprintf("0-%d", cores-1)
+	}
+	return "taskset", append([]string{"-c", cpus, hb.config.HandBrake.BinaryPath}, args...)
+}
+
 // buildArgs constructs HandBrake command-line arguments.
 // If item.PresetFile is set (user picked a preset at rip time), it is used directly.
 // Otherwise the disc-type profile from config is used as before.
@@ -193,10 +213,6 @@ func (hb *HandBrake) buildArgs(item *QueueItem) []string {
 			langs := strings.Join(profile.SubtitleLanguages, ",")
 			args = append(args, "--subtitle-lang-list", langs)
 		}
-	}
-
-	if hb.config.HandBrake.Threads > 0 {
-		args = append(args, "--encopts", fmt.Sprintf("threads=%d", hb.config.HandBrake.Threads))
 	}
 
 	return args

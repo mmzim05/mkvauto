@@ -667,6 +667,10 @@ function openSettingsModal() {
   document.getElementById('setting-drives').value = (c.drives || []).join('\n')
   document.getElementById('setting-hb-binary').value = c.hbBinary || ''
   document.getElementById('setting-hb-threads').value = c.hbThreads ?? 0
+  if (c.maxCores) {
+    document.getElementById('setting-hb-threads').max = c.maxCores
+    document.getElementById('setting-hb-threads-label').textContent = `CPU cores for encoding (0 = all ${c.maxCores})`
+  }
   document.getElementById('setting-bluray-audio').value = c.blurayAudio || ''
   document.getElementById('setting-bluray-sub').value = c.bluraySubtitle || ''
   document.getElementById('setting-dvd-audio').value = c.dvdAudio || ''

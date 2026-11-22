@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/mmzim/mkvauto/internal/app"
@@ -12,13 +13,17 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/setup"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// WailsApp is the struct bound to the Wails frontend.
-// JS calls methods on this struct; Go emits events to the frontend.
+// EmitFunc pushes a named event with a payload to the frontend.
+type EmitFunc func(name string, data interface{})
+
+// WailsApp is the struct bound to the frontend, either by Wails (desktop) or by
+// the HTTP bridge (headless). JS calls methods on this struct; Go emits events
+// to the frontend through emit.
 type WailsApp struct {
 	ctx        context.Context
+	emit       EmitFunc
 	backend    *app.App
 	cfg        *config.Config
 	configPath string
@@ -32,18 +37,16 @@ func NewWailsApp(cfg *config.Config, configPath string) *WailsApp {
 	}
 }
 
-func (w *WailsApp) Startup(ctx context.Context) {
+// Start launches the backend in the background, sending events through emit.
+func (w *WailsApp) Start(ctx context.Context, emit EmitFunc) {
 	w.ctx = ctx
+	w.emit = emit
 	go func() {
-		if err := w.backend.Startup(ctx, func(name string, data interface{}) {
-			wailsruntime.EventsEmit(ctx, name, data)
-		}); err != nil {
-			wailsruntime.EventsEmit(ctx, "fatal-error", map[string]interface{}{"error": err.Error()})
+		if err := w.backend.Startup(ctx, emit); err != nil {
+			emit("fatal-error", map[string]interface{}{"error": err.Error()})
 		}
 	}()
 }
-
-func (w *WailsApp) Shutdown(ctx context.Context) {}
 
 // SubmitDiscType is called when the user picks a preset and transcode preference.
 // The disc type defaults to BluRay; only the preset file matters for encoding.
@@ -216,6 +219,7 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		HBBinary:       cfg.HandBrake.BinaryPath,
 		HBPresetsDir:   cfg.HandBrake.PresetsDir,
 		HBThreads:      cfg.HandBrake.Threads,
+		MaxCores:       runtime.NumCPU(),
 		BlurayAudio:    strings.Join(cfg.HandBrake.BluRay.AudioLanguages, ", "),
 		BluraySubtitle: strings.Join(cfg.HandBrake.BluRay.SubtitleLanguages, ", "),
 		DVDAudio:       strings.Join(cfg.HandBrake.DVD.AudioLanguages, ", "),

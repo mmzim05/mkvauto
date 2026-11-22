@@ -40,7 +40,7 @@ makemkv:
 handbrake:
   binary_path: "HandBrakeCLI"
   presets_dir: "/path/to/presets"  # Directory containing HandBrake preset JSON files
-  threads: 0                       # Number of encoding threads (0 = auto, or set to specific number like 8)
+  threads: 0                       # CPU cores HandBrake may use (0 = all, e.g. 8 pins it to cores 0-7)
 
   # Blu-ray encoding preset
   # Create presets in HandBrake GUI and export them as JSON to presets_dir
