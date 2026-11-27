@@ -10,9 +10,10 @@ type Title struct {
 	ID             int
 	Duration       time.Duration
 	Name           string
-	Size           int64    // Size in bytes
+	Size           int64 // Size in bytes
 	Chapters       int
 	SourceFileName string   // e.g. "00800.mpls" — used for tiebreaking
+	OutputFileName string   // file MakeMKV writes, e.g. "title_t05.mkv"
 	AudioLangs     []string // ISO 639-2 language codes of audio tracks in stream order, e.g. ["eng","spa"]
 }
 
@@ -20,6 +21,58 @@ type ScanResult struct {
 	Titles   []Title
 	DiscName string
 	DiscType string // "DVD" or "Blu-ray"
+	// Messages are MakeMKV's MSG lines, in order. They explain why a scan
+	// found no titles (e.g. an unknown AACS volume key).
+	Messages []Message
+}
+
+// Message is one MakeMKV MSG line.
+type Message struct {
+	Code int
+	Text string
+}
+
+// routineMessages are MSG codes MakeMKV prints on every run; they never
+// explain a failure.
+var routineMessages = map[int]bool{
+	1005: true, // "MakeMKV vX started"
+	1011: true, // "Using LibreDrive mode"
+	3007: true, // "Using direct disc access mode"
+	5050: true, // "Evaluation version, N days remaining"
+	5085: true, // "Loaded content hash table"
+}
+
+// msgVolumeKeyUnknown is MakeMKV's "The volume key is unknown for this
+// disc" message: it has no AACS key, so the disc cannot be decrypted.
+const msgVolumeKeyUnknown = 3303
+
+// NoTitlesError reports a scan that found no titles, with MakeMKV's reasons.
+type NoTitlesError struct {
+	Reasons []string
+	// KeyUnknown is set when MakeMKV lacks the disc's decryption key, which
+	// a KEYDB.cfg with that key fixes.
+	KeyUnknown bool
+}
+
+func (e *NoTitlesError) Error() string {
+	if len(e.Reasons) == 0 {
+		return "MakeMKV found no titles on the disc"
+	}
+	return "MakeMKV found no titles: " + strings.Join(e.Reasons, "; ")
+}
+
+// noTitlesError returns the reasons MakeMKV gave for a scan without titles.
+func (r *ScanResult) noTitlesError() *NoTitlesError {
+	noTitles := &NoTitlesError{Reasons: []string{}}
+	for _, msg := range r.Messages {
+		if !routineMessages[msg.Code] {
+			noTitles.Reasons = append(noTitles.Reasons, msg.Text)
+		}
+		if msg.Code == msgVolumeKeyUnknown {
+			noTitles.KeyUnknown = true
+		}
+	}
+	return noTitles
 }
 
 // streamInfo holds per-stream metadata collected while parsing SINFO lines.
@@ -42,6 +95,11 @@ func ParseInfo(output string) (*ScanResult, error) {
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
+			continue
+		}
+
+		if msg, ok := ParseMessage(line); ok {
+			result.Messages = append(result.Messages, msg)
 			continue
 		}
 
@@ -151,6 +209,8 @@ func parseTitleInfo(line string, titleMap map[int]*Title) {
 		title.Chapters = chapters
 	case 16: // Source playlist file (e.g. "00802.mpls"; attribute 27 is the output filename)
 		title.SourceFileName = value
+	case 27: // Output file name MakeMKV will write (e.g. "title_t05.mkv")
+		title.OutputFileName = value
 	}
 }
 
@@ -248,6 +308,40 @@ func CalculatePercentage(current, total, max int) float64 {
 		return 0
 	}
 	return float64(current) / float64(max) * 100.0
+}
+
+// ParseMessage parses a MakeMKV message line:
+// MSG:code,flags,count,"text","format",args...
+// The text may contain quotes escaped as \".
+func ParseMessage(line string) (Message, bool) {
+	if !strings.HasPrefix(line, "MSG:") {
+		return Message{}, false
+	}
+	fields := strings.SplitN(line[4:], ",", 4)
+	if len(fields) < 4 {
+		return Message{}, false
+	}
+	code, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return Message{}, false
+	}
+	quoted := fields[3]
+	if !strings.HasPrefix(quoted, "\"") {
+		return Message{}, false
+	}
+	var text strings.Builder
+	for i := 1; i < len(quoted); i++ {
+		switch ch := quoted[i]; {
+		case ch == '\\' && i+1 < len(quoted):
+			i++
+			text.WriteByte(quoted[i])
+		case ch == '"':
+			return Message{Code: code, Text: text.String()}, true
+		default:
+			text.WriteByte(ch)
+		}
+	}
+	return Message{}, false
 }
 
 // ParseStatusMessage parses PRGC/PRGT status messages

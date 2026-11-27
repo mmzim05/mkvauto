@@ -1,0 +1,351 @@
+package setup
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+)
+
+// Check is one requirement of the machine that mkvauto needs: a program,
+// a kernel module, access to a drive. The window shows every failing check
+// with a fix button (CanFix) or the command that fixes it (Fix).
+type Check struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+	// Fix is a command the user can run themselves.
+	Fix string `json:"fix,omitempty"`
+	// CanFix means FixCheck(ID) can do it with a desktop password prompt.
+	CanFix bool `json:"can_fix"`
+}
+
+// CheckOptions say what to check: the configured programs and drives.
+type CheckOptions struct {
+	MakeMKV   string // makemkvcon binary (default "makemkvcon")
+	HandBrake string // HandBrakeCLI binary (default "HandBrakeCLI")
+	Drives    []string
+}
+
+// Where the sg module is looked for; variables so tests can point them at
+// temporary folders.
+var (
+	sysModuleDir    = "/sys/module"
+	modulesLoadDirs = []string{"/etc/modules-load.d", "/run/modules-load.d",
+		"/usr/lib/modules-load.d"}
+	sgConfPath = "/etc/modules-load.d/mkvauto-sg.conf"
+)
+
+// RunChecks runs every check. It never prompts and never changes anything.
+func RunChecks(opts CheckOptions) []Check {
+	if opts.MakeMKV == "" {
+		opts.MakeMKV = "makemkvcon"
+	}
+	if opts.HandBrake == "" {
+		opts.HandBrake = "HandBrakeCLI"
+	}
+	distro := detectDistro()
+	canFix := canElevate()
+	checks := []Check{
+		programCheck("makemkv", "MakeMKV", opts.MakeMKV, distro, false),
+		programCheck("handbrake", "HandBrake", opts.HandBrake, distro, canFix),
+		ffmpegCheck(distro, canFix),
+		moduleCheck(canFix),
+	}
+	return append(checks, driveChecks(opts.Drives)...)
+}
+
+// Failing returns the checks that did not pass.
+func Failing(checks []Check) []Check {
+	var bad []Check
+	for _, c := range checks {
+		if !c.OK {
+			bad = append(bad, c)
+		}
+	}
+	return bad
+}
+
+func programCheck(id, name, binary string, d distroInfo, canFix bool) Check {
+	c := Check{ID: id, Name: name}
+	if path, err := exec.LookPath(binary); err == nil {
+		c.OK, c.Detail = true, path
+		return c
+	}
+	c.Detail = fmt.Sprintf("%s is not installed", binary)
+	c.Fix = d.installHint(id)
+	c.CanFix = canFix && d.packageCommand(id) != nil
+	return c
+}
+
+func ffmpegCheck(d distroInfo, canFix bool) Check {
+	c := Check{ID: "ffmpeg", Name: "ffmpeg (picks encoder settings per movie)"}
+	_, errFF := exec.LookPath("ffmpeg")
+	_, errProbe := exec.LookPath("ffprobe")
+	if errFF == nil && errProbe == nil {
+		c.OK, c.Detail = true, "found"
+		return c
+	}
+	c.Detail = "ffmpeg and ffprobe are needed to inspect movies"
+	c.Fix = d.installHint("ffmpeg")
+	c.CanFix = canFix && d.packageCommand("ffmpeg") != nil
+	return c
+}
+
+// moduleCheck covers the sg kernel module MakeMKV needs to talk to drives:
+// it must be loaded now, and (outside a container) set to load at boot.
+func moduleCheck(canFix bool) Check {
+	c := Check{ID: "sg", Name: "Drive access module (sg)"}
+	loaded := dirExists(filepath.Join(sysModuleDir, "sg"))
+	switch {
+	case !loaded:
+		c.Detail = "the sg kernel module is not loaded, so MakeMKV cannot see any drive"
+		c.Fix = "sudo modprobe sg && echo sg | sudo tee /etc/modules-load.d/mkvauto-sg.conf"
+		c.CanFix = canFix
+	case inContainer():
+		c.OK, c.Detail = true, "loaded on the host"
+	case !moduleLoadsAtBoot("sg"):
+		c.Detail = "the sg module is loaded now but will be gone after a restart"
+		c.Fix = "echo sg | sudo tee /etc/modules-load.d/mkvauto-sg.conf"
+		c.CanFix = canFix
+	default:
+		c.OK, c.Detail = true, "loaded, and set to load at boot"
+	}
+	return c
+}
+
+// moduleLoadsAtBoot reports whether a modules-load.d file names the module.
+func moduleLoadsAtBoot(module string) bool {
+	for _, dir := range modulesLoadDirs {
+		files, _ := filepath.Glob(filepath.Join(dir, "*.conf"))
+		for _, file := range files {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.TrimSpace(line) == module {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// driveChecks: each configured drive must exist and be readable by this
+// user. An empty drive opens fine, so no disc is needed to test it.
+func driveChecks(drives []string) []Check {
+	var checks []Check
+	for _, drive := range drives {
+		c := Check{ID: "drive:" + drive, Name: "Drive " + drive}
+		f, err := os.OpenFile(drive, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		switch {
+		case err == nil:
+			f.Close()
+			c.OK, c.Detail = true, "readable"
+		case errors.Is(err, os.ErrNotExist):
+			c.Detail = drive + " does not exist: check that the drive is connected"
+		case errors.Is(err, os.ErrPermission):
+			c.Detail = fmt.Sprintf("this user may not read %s", drive)
+			c.Fix, c.CanFix = driveAccessFix(drive)
+		default:
+			c.Detail = err.Error()
+		}
+		checks = append(checks, c)
+	}
+	return checks
+}
+
+// driveAccessFix says how to get read access to a drive: join the group
+// that owns it (a new login is needed), or in a container, add that group.
+func driveAccessFix(drive string) (string, bool) {
+	info, err := os.Stat(drive)
+	if err != nil {
+		return "", false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", false
+	}
+	group := fmt.Sprint(stat.Gid)
+	if g, err := user.LookupGroupId(group); err == nil {
+		group = g.Name
+	}
+	if inContainer() {
+		return fmt.Sprintf("start the container with --group-add %d (the group that owns %s)", stat.Gid, drive), false
+	}
+	return fmt.Sprintf("sudo usermod -aG %s $USER, then log out and back in", group), canElevate()
+}
+
+// FixCheck repairs a failing check with a desktop password prompt (polkit).
+// The commands are fixed; only the user and group names, checked below, vary.
+func FixCheck(id string, opts CheckOptions) error {
+	if !canElevate() {
+		return errors.New("fixing needs a desktop session with polkit (pkexec); run the command shown instead")
+	}
+	d := detectDistro()
+	switch {
+	case id == "sg":
+		return pkexec("sh", "-c",
+			"modprobe sg && printf 'sg\\n' > "+sgConfPath)
+	case id == "handbrake" || id == "ffmpeg":
+		cmd := d.packageCommand(id)
+		if cmd == nil {
+			return fmt.Errorf("no automatic install for %s on this system", id)
+		}
+		return pkexec(cmd...)
+	case strings.HasPrefix(id, "drive:"):
+		drive := strings.TrimPrefix(id, "drive:")
+		info, err := os.Stat(drive)
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("cannot tell which group owns the drive")
+		}
+		g, err := user.LookupGroupId(fmt.Sprint(stat.Gid))
+		if err != nil {
+			return err
+		}
+		u, err := user.Current()
+		if err != nil {
+			return err
+		}
+		if !safeName.MatchString(g.Name) || !safeName.MatchString(u.Username) {
+			return errors.New("unusual user or group name; run the command shown instead")
+		}
+		return pkexec("usermod", "-aG", g.Name, u.Username)
+	}
+	return fmt.Errorf("nothing to fix for %q", id)
+}
+
+var safeName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
+
+func pkexec(args ...string) error {
+	out, err := exec.Command("pkexec", args...).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// canElevate reports whether a password prompt can be shown: not in a
+// container, a desktop session, and polkit's pkexec installed.
+func canElevate() bool {
+	if inContainer() {
+		return false
+	}
+	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		return false
+	}
+	_, err := exec.LookPath("pkexec")
+	return err == nil
+}
+
+func inContainer() bool {
+	return fileExists("/.dockerenv") || fileExists("/run/.containerenv")
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// --- Distributions ---
+
+// distroInfo holds relevant fields from /etc/os-release.
+type distroInfo struct {
+	ID     string // e.g. "arch", "ubuntu", "fedora"
+	IDLike string // e.g. "arch", "debian"
+}
+
+func detectDistro() distroInfo {
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return distroInfo{}
+	}
+	info := distroInfo{}
+	for _, line := range strings.Split(string(data), "\n") {
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		val = strings.Trim(strings.TrimSpace(val), "\"")
+		switch strings.TrimSpace(key) {
+		case "ID":
+			info.ID = strings.ToLower(val)
+		case "ID_LIKE":
+			info.IDLike = strings.ToLower(val)
+		}
+	}
+	return info
+}
+
+func (d distroInfo) is(names ...string) bool {
+	for _, n := range names {
+		if d.ID == n || strings.Contains(" "+d.IDLike+" ", " "+n+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// packageCommand is the command (run as root) that installs a program from
+// the distribution's own repositories, or nil if there is none. MakeMKV is
+// not in them, so it is never installed this way.
+func (d distroInfo) packageCommand(id string) []string {
+	var arch, debian, fedora, suse string
+	switch id {
+	case "handbrake":
+		arch, debian, fedora, suse = "handbrake-cli", "handbrake-cli", "HandBrake-cli", "HandBrake-cli"
+	case "ffmpeg":
+		arch, debian, fedora, suse = "ffmpeg", "ffmpeg", "ffmpeg-free", "ffmpeg"
+	default:
+		return nil
+	}
+	switch {
+	case d.is("arch"):
+		return []string{"pacman", "-S", "--needed", "--noconfirm", arch}
+	case d.is("debian", "ubuntu"):
+		return []string{"apt-get", "install", "-y", debian}
+	case d.is("fedora", "rhel"):
+		return []string{"dnf", "install", "-y", fedora}
+	case d.is("suse", "opensuse"):
+		return []string{"zypper", "--non-interactive", "install", suse}
+	}
+	return nil
+}
+
+// installHint is the command a user runs to install a program by hand.
+func (d distroInfo) installHint(id string) string {
+	if id == "makemkv" {
+		switch {
+		case d.is("arch"):
+			return "yay -S makemkv   (it is in the AUR)"
+		case d.is("ubuntu"):
+			return "sudo add-apt-repository ppa:heyarje/makemkv-beta && sudo apt install makemkv-bin makemkv-oss"
+		}
+		return "see https://www.makemkv.com/download/"
+	}
+	if cmd := d.packageCommand(id); cmd != nil {
+		return "sudo " + strings.Join(cmd, " ")
+	}
+	return "install " + id + " with your package manager"
+}

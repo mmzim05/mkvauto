@@ -1,0 +1,131 @@
+package makemkv
+
+import (
+	"archive/zip"
+	"bytes"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+// uhdUnknownKey is makemkvcon output for a UHD disc whose AACS volume key
+// MakeMKV does not have.
+const uhdUnknownKey = `MSG:1005,0,1,"MakeMKV v2.0.0 linux(x64-release) started","%1 started","MakeMKV v2.0.0 linux(x64-release)"
+MSG:1011,0,1,"Using LibreDrive mode (v06.3 id=866A98CB9C4E)","%1","Using LibreDrive mode (v06.3 id=866A98CB9C4E)"
+MSG:3007,0,0,"Using direct disc access mode","Using direct disc access mode"
+MSG:5050,0,2,"Evaluation version, 30 day(s) out of 30 remaining","Evaluation version, %1 day(s) out of %2 remaining","30","30"
+MSG:3348,16908288,2,"The AACS dump file \"file:///config/.MakeMKV/MKB20.tgz\" was successfully sent for analysis","The %1 dump file \"%2\" was successfully sent for analysis","AACS","file:///config/.MakeMKV/MKB20.tgz"
+MSG:3303,16777216,0,"The volume key is unknown for this disc - video can't be decrypted","The volume key is unknown for this disc - video can't be decrypted"
+MSG:5010,0,0,"Failed to open disc","Failed to open disc"
+TCOUNT:0`
+
+func TestParseMessage(t *testing.T) {
+	line := `MSG:3348,16908288,2,"The AACS dump file \"file:///x.tgz\" was sent","The %1 dump file \"%2\" was sent","AACS","file:///x.tgz"`
+	msg, ok := ParseMessage(line)
+	want := `The AACS dump file "file:///x.tgz" was sent`
+	if !ok || msg.Code != 3348 || msg.Text != want {
+		t.Fatalf("ParseMessage = %+v, %v; want code 3348, %q", msg, ok, want)
+	}
+	if _, ok := ParseMessage(`CINFO:2,0,"Disc"`); ok {
+		t.Fatal("ParseMessage accepted a non-MSG line")
+	}
+}
+
+func TestNoTitlesErrorExplainsUnknownKey(t *testing.T) {
+	result, err := ParseInfo(uhdUnknownKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Titles) != 0 {
+		t.Fatalf("got %d titles, want 0", len(result.Titles))
+	}
+	var noTitles *NoTitlesError
+	if !errors.As(error(result.noTitlesError()), &noTitles) {
+		t.Fatal("noTitlesError did not return a *NoTitlesError")
+	}
+	got := noTitles.Error()
+	if !strings.Contains(got, "The volume key is unknown for this disc") ||
+		!strings.Contains(got, "Failed to open disc") {
+		t.Errorf("error %q does not give MakeMKV's reason", got)
+	}
+	if !noTitles.KeyUnknown {
+		t.Error("KeyUnknown not set for message 3303")
+	}
+	if strings.Contains(got, "Evaluation version") ||
+		strings.Contains(got, "LibreDrive") {
+		t.Errorf("error %q includes routine messages", got)
+	}
+}
+
+func TestInstallKeyDB(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if HasKeyDB() {
+		t.Fatal("HasKeyDB true before install")
+	}
+	if err := InstallKeyDB([]byte("<html>not a key file</html>")); err == nil {
+		t.Fatal("InstallKeyDB accepted a non-KEYDB file")
+	}
+	entry := "; comment\n0x0123456789ABCDEF0123456789ABCDEF01234567 = " +
+		"KPOP DEMON HUNTERS | D | 2025-06-20 | V | 0x00\n"
+	if err := InstallKeyDB([]byte(entry)); err != nil {
+		t.Fatalf("InstallKeyDB: %v", err)
+	}
+	if !HasKeyDB() {
+		t.Fatal("HasKeyDB false after install")
+	}
+}
+
+func TestSetKeyValidates(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, bad := range []string{"", "0x0123456789ABCDEF", "T-ab\"cd", "T-ab\ncd"} {
+		if err := SetKey(bad); err == nil {
+			t.Errorf("SetKey(%q) accepted an invalid key", bad)
+		}
+	}
+	if err := SetKey(" T-Abc@12_x-Y "); err != nil {
+		t.Fatalf("SetKey(beta key): %v", err)
+	}
+	if key, _ := GetCurrentKey(); key != "T-Abc@12_x-Y" {
+		t.Errorf("stored key = %q, want T-Abc@12_x-Y", key)
+	}
+}
+
+func TestInstallKeyDBFromZip(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	entry := "0x0123456789ABCDEF0123456789ABCDEF01234567 = TEST | D | 2025\n"
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("keydb.cfg")
+	w.Write([]byte(entry))
+	zw.Close()
+	if err := InstallKeyDB(buf.Bytes()); err != nil {
+		t.Fatalf("InstallKeyDB(zip): %v", err)
+	}
+	path, _ := KeyDBPath()
+	if got, _ := os.ReadFile(path); string(got) != entry {
+		t.Errorf("installed %q, want the zipped keydb.cfg", got)
+	}
+
+	buf.Reset()
+	zw = zip.NewWriter(&buf)
+	w, _ = zw.Create("readme.txt")
+	w.Write([]byte("nothing here"))
+	zw.Close()
+	if err := InstallKeyDB(buf.Bytes()); err == nil {
+		t.Error("InstallKeyDB accepted a zip without keydb.cfg")
+	}
+}
+
+func TestParseInfoOutputFileName(t *testing.T) {
+	output := `TINFO:5,2,0,"title"
+TINFO:5,9,0,"1:16:02"
+TINFO:5,27,0,"title_t05.mkv"`
+	result, err := ParseInfo(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Titles) != 1 || result.Titles[0].OutputFileName != "title_t05.mkv" {
+		t.Fatalf("titles = %+v, want output file title_t05.mkv", result.Titles)
+	}
+}

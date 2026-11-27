@@ -11,6 +11,7 @@
     <header>
       <h1>mkvauto</h1>
       <div id="header-actions">
+        <button id="btn-logs" title="Show all logs">Logs</button>
         <button id="btn-scan" title="Scan raw_dir for missing encodes">Scan Missing</button>
         <button id="btn-settings" title="Settings">Settings</button>
         <button id="btn-presets" title="Preset Manager">Presets</button>
@@ -18,54 +19,71 @@
       </div>
     </header>
 
+    <div id="setup-banner" class="hidden" role="alert">
+      <div id="setup-head">
+        <strong id="setup-title">Setup needed</strong>
+        <button id="btn-setup-recheck" title="Check again">Check again</button>
+      </div>
+      <div id="setup-list"></div>
+    </div>
+
+    <div id="keydb-banner" class="hidden" role="alert">
+      <div id="keydb-text">
+        <span id="keydb-message"></span>
+        <span class="keydb-steps">Download the latest <b>keydb_eng.zip</b>
+          from FindVUK, then drop it here.</span>
+      </div>
+      <a id="keydb-source" class="keydb-add"
+        href="http://fvonline-db.bplaced.net/">Open FindVUK</a>
+      <label id="keydb-drop" class="keydb-drop">Drop keydb_eng.zip here
+        or click to choose
+        <input id="keydb-input" type="file"
+          accept=".cfg,.zip,text/plain,application/zip" hidden>
+      </label>
+    </div>
+
+    <div id="layout">
+      <aside id="workers-panel" aria-label="Encode workers">
+        <div id="workers-header">
+          <h2 id="workers-title">WORKERS</h2>
+          <button id="btn-add-worker" title="Connect another machine that encodes for this one">Add worker</button>
+        </div>
+        <div id="workers-list"></div>
+      </aside>
+
+      <main id="content">
     <section id="drives-section">
-      <h2>DRIVES</h2>
+      <h2>RIPPING</h2>
       <div id="drives-grid"></div>
+    </section>
+
+    <section id="rips-section">
+      <div id="rips-header">
+        <h2 id="rips-title">RIPPED</h2>
+      </div>
+      <div id="rips-list" class="card-grid"></div>
     </section>
 
     <section id="queue-section">
       <div id="queue-header">
-        <h2 id="queue-title">ENCODING QUEUE</h2>
-        <div id="queue-actions">
-          <button id="btn-pause-resume">Pause</button>
-          <button id="btn-stop">Stop</button>
-          <button id="btn-delete">Delete</button>
-          <button id="btn-clear">Clear Done</button>
-          <button id="btn-retry">Retry Failed</button>
-        </div>
+        <h2 id="queue-title">ENCODING</h2>
       </div>
-      <div id="queue-list"></div>
+      <h3 class="list-title">Encoding now</h3>
+      <div id="encode-current" class="card-grid"></div>
+      <h3 class="list-title" id="queued-title">Queued</h3>
+      <div id="queue-list" class="card-grid"></div>
+      <h3 class="list-title" id="finished-title">Finished</h3>
+      <div id="finished-list" class="card-grid"></div>
     </section>
+      </main>
+    </div>
 
-    <section id="log-section">
-      <div id="log-header">
-        <h2>LOGS</h2>
-        <button id="btn-toggle-log">Hide</button>
-      </div>
-      <div id="log-output"></div>
-    </section>
+    <button id="btn-pause-all" class="fab"
+      title="Pause every rip and encode">Pause all</button>
   </div>
 
   <!-- Modals -->
   <div id="modal-overlay" class="hidden">
-    <!-- Disc type selection -->
-    <div id="modal-disc-type" class="modal hidden">
-      <h3>Disc Inserted</h3>
-      <p id="disc-type-drive"></p>
-      <div class="modal-group">
-        <p>Transcode after ripping?</p>
-        <div class="btn-row">
-          <button id="btn-transcode-yes" class="btn-primary">Yes — Transcode</button>
-          <button id="btn-transcode-no">No — Rip Only</button>
-        </div>
-      </div>
-      <div class="modal-group hidden" id="disc-type-step2">
-        <p style="margin-bottom:8px">Select preset:</p>
-        <div id="preset-picker-inline"></div>
-        <p id="preset-picker-empty" class="hidden" style="color:var(--text-dim);font-size:11px">No presets found in presets directory. Install presets via the Preset Manager.</p>
-      </div>
-    </div>
-
     <!-- Title selection -->
     <div id="modal-title-select" class="modal hidden">
       <h3>Select Titles to Rip</h3>
@@ -75,6 +93,97 @@
         <button id="btn-select-all">Select All</button>
         <button id="btn-select-none">Select None</button>
         <button id="btn-confirm-titles" class="btn-primary">Confirm</button>
+      </div>
+    </div>
+
+    <!-- Disc already ripped -->
+    <div id="modal-rip-exists" class="modal hidden">
+      <h3>Already ripped</h3>
+      <p id="rip-exists-disc"></p>
+      <ul id="rip-exists-files"></ul>
+      <p>Ripping again overwrites these files. If you don't answer within two
+        minutes, the existing files are kept.</p>
+      <div class="btn-row">
+        <button id="btn-keep-rips" class="btn-primary">Keep existing</button>
+        <button id="btn-overwrite-rips">Overwrite</button>
+        <button class="btn-cancel-rip">Cancel rip</button>
+      </div>
+    </div>
+
+    <!-- TMDB match selection -->
+    <div id="modal-tmdb-select" class="modal modal-wide hidden">
+      <h3>Which movie is this?</h3>
+      <p id="tmdb-select-disc"></p>
+      <form id="tmdb-search" class="tmdb-search">
+        <input id="tmdb-search-input" type="text"
+          placeholder="Search TMDB by movie name" aria-label="Search TMDB">
+        <button type="submit">Search</button>
+      </form>
+      <div id="tmdb-candidates"></div>
+      <div class="btn-row">
+        <button id="btn-tmdb-none"
+          title="Skip the movie and artwork; the rip is named after the disc">Skip</button>
+        <button class="btn-cancel-rip">Cancel rip</button>
+      </div>
+    </div>
+
+    <!-- Artwork selection -->
+    <div id="modal-artwork-select" class="modal modal-wide hidden">
+      <h3>Choose artwork</h3>
+      <p id="artwork-select-title"></p>
+      <h4>COVER</h4>
+      <div id="artwork-poster" class="artwork-grid"></div>
+      <button id="artwork-poster-more" class="artwork-more hidden"></button>
+      <h4>BANNER</h4>
+      <div id="artwork-backdrop" class="artwork-grid"></div>
+      <button id="artwork-backdrop-more" class="artwork-more hidden"></button>
+      <div class="btn-row">
+        <button id="btn-confirm-artwork" class="btn-primary">Confirm</button>
+        <button id="btn-skip-artwork"
+          title="Use the top-rated cover and banner">Skip</button>
+        <button class="btn-cancel-rip">Cancel rip</button>
+      </div>
+    </div>
+
+    <!-- Logs of one card, or of everything -->
+    <div id="modal-logs" class="modal modal-wide hidden">
+      <h3 id="logs-title">Logs</h3>
+      <div id="log-output"></div>
+      <div class="btn-row">
+        <button id="btn-close-logs">Close</button>
+      </div>
+    </div>
+
+    <!-- Add worker -->
+    <div id="modal-worker" class="modal modal-wide hidden">
+      <h3>Add an encode worker</h3>
+      <p>Run one of these on the machine that should encode. The code works
+        once and expires in 15 minutes.</p>
+      <div class="copy-block">
+        <div class="copy-label">Join code</div>
+        <div class="copy-row">
+          <code id="worker-code" class="copy-text"></code>
+          <button class="copy-btn" data-copy="worker-code">Copy</button>
+        </div>
+      </div>
+      <div class="copy-block">
+        <div class="copy-label">Docker</div>
+        <div class="copy-row">
+          <pre id="worker-cmd-docker" class="copy-text"></pre>
+          <button class="copy-btn" data-copy="worker-cmd-docker">Copy</button>
+        </div>
+      </div>
+      <div class="copy-block">
+        <div class="copy-label">Without Docker</div>
+        <div class="copy-row">
+          <pre id="worker-cmd-native" class="copy-text"></pre>
+          <button class="copy-btn" data-copy="worker-cmd-native">Copy</button>
+        </div>
+      </div>
+      <p id="worker-note" class="hint"></p>
+      <div class="btn-row">
+        <button id="btn-new-worker-code">New code</button>
+        <button id="btn-close-worker">Close</button>
       </div>
     </div>
 
@@ -97,14 +206,14 @@
         <div class="settings-section">
           <div class="settings-section-title">Directories</div>
           <div class="setting-row">
-            <label class="setting-label">Raw directory</label>
+            <label class="setting-label">Rip staging directory</label>
             <input type="text" id="setting-raw-dir" class="setting-path" placeholder="/path/to/raw">
-            <p class="setting-desc">Where ripped MKV files are stored.</p>
+            <p class="setting-desc">Where MakeMKV writes while ripping; finished rips move into the library.</p>
           </div>
           <div class="setting-row">
-            <label class="setting-label">Encoded directory</label>
+            <label class="setting-label">Library directory</label>
             <input type="text" id="setting-encoded-dir" class="setting-path" placeholder="/path/to/encoded">
-            <p class="setting-desc">Where transcoded files are saved.</p>
+            <p class="setting-desc">Jellyfin library: movies go to Movies/Title (Year) [tmdbid-N]/ with "- Raw" and "- Encoded" versions.</p>
           </div>
         </div>
 
@@ -214,6 +323,15 @@
       <h3>Preset Manager</h3>
 
       <div class="pm-section">
+        <label class="pm-auto-encode">
+          <input type="checkbox" id="pm-auto-encode-all">
+          Auto encode every disc
+        </label>
+        <p class="setting-desc">Queues each rip with its disc type's preset
+          below. Off: discs are only ripped; encode later from the card.</p>
+      </div>
+
+      <div class="pm-section">
         <div class="pm-section-title">Presets Directory</div>
         <div class="pm-dir-row">
           <input type="text" id="pm-presets-dir" class="setting-path" placeholder="/path/to/handbrake/presets">
@@ -253,11 +371,6 @@
             </tr>
           </tbody>
         </table>
-      </div>
-
-      <div class="pm-section">
-        <label class="pm-disable-prompt-label"><input type="checkbox" id="pm-disable-prompt"> Disable transcode prompt</label>
-        <p class="setting-desc">When enabled, discs without Auto Transcode are ripped only — no prompt shown.</p>
       </div>
 
       <button id="btn-close-presets">Close</button>

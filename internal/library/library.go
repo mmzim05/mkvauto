@@ -1,0 +1,339 @@
+// Package library lays out ripped and encoded movies the way Jellyfin
+// expects, and lists them from disk:
+//
+//	<root>/Movies/<Name>/<Name> - Raw.mkv       the MakeMKV rip
+//	<root>/Movies/<Name>/<Name> - Encoded.mkv   the HandBrake encode
+//	<root>/Movies/<Name>/extras/...             other titles from the disc
+//	<root>/Movies/<Name>/poster.jpg, backdrop.jpg, logo.png
+//	<root>/Movies/<Name>/.mkvauto.json          disc details (mkvauto's own)
+//
+// <Name> is "Title (Year) [tmdbid-N]", or the cleaned disc label when no
+// movie was matched. Jellyfin shows Raw and Encoded as two versions of one
+// movie because both file names are the folder name followed by " - ".
+package library
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mmzim/mkvauto/internal/disk"
+)
+
+const (
+	moviesDir = "Movies"
+	extrasDir = "extras"
+	infoFile  = ".mkvauto.json"
+
+	rawLabel     = "Raw"
+	encodedLabel = "Encoded"
+)
+
+// Info is what mkvauto records about a ripped disc in its movie folder.
+type Info struct {
+	DiscName   string        `json:"disc_name"`
+	DiscType   disk.DiscType `json:"disc_type"`
+	Drive      string        `json:"drive"`
+	TitleName  string        `json:"title_name"`
+	MovieTitle string        `json:"movie_title,omitempty"`
+	TMDBID     int           `json:"tmdb_id,omitempty"`
+	RippedAt   time.Time     `json:"ripped_at"`
+}
+
+// Movie is one movie folder in the library.
+type Movie struct {
+	Info
+	// ID is the folder name, which is also the Jellyfin name.
+	ID string `json:"id"`
+	// Path is the raw rip; EncodedPath is the encode, "" if there is none.
+	Path        string `json:"path"`
+	EncodedPath string `json:"encoded_path,omitempty"`
+	// Artwork is the folder name when a poster or backdrop is saved.
+	Artwork string `json:"artwork,omitempty"`
+}
+
+// Library is the movie tree under a root directory (encoded_dir).
+type Library struct {
+	root string
+}
+
+func New(root string) *Library {
+	return &Library{root: root}
+}
+
+// Dir is the folder of the movie called name.
+func (l *Library) Dir(name string) string {
+	return filepath.Join(l.root, moviesDir, name)
+}
+
+// EncodedPath is where the encode of the movie called name goes.
+func (l *Library) EncodedPath(name string) string {
+	return filepath.Join(l.Dir(name), name+" - "+encodedLabel+".mkv")
+}
+
+var (
+	unsafeChars = strings.NewReplacer(
+		":", " -", "/", "-", "\\", "-", "*", "", "?", "", "\"", "",
+		"<", "", ">", "", "|", "")
+	spaces = regexp.MustCompile(`\s+`)
+)
+
+// FolderName is the Jellyfin folder name for a movie:
+// "Title (Year) [tmdbid-N]", leaving out the parts that are unknown.
+func FolderName(title, year string, tmdbID int) string {
+	name := cleanName(title)
+	if year != "" {
+		name += " (" + year + ")"
+	}
+	if tmdbID > 0 {
+		name += fmt.Sprintf(" [tmdbid-%d]", tmdbID)
+	}
+	return name
+}
+
+// LabelFolderName names a movie folder after a disc label, for discs that
+// were not matched to a movie ("NIGHTMARE_BEFORE_XMAS" -> "NIGHTMARE BEFORE
+// XMAS").
+func LabelFolderName(label string) string {
+	name := cleanName(strings.NewReplacer("_", " ", ".", " ").Replace(label))
+	if name == "" {
+		return "Unknown disc"
+	}
+	return name
+}
+
+func cleanName(name string) string {
+	name = spaces.ReplaceAllString(unsafeChars.Replace(name), " ")
+	return strings.Trim(name, " .")
+}
+
+// validName rejects names that are not a single folder name.
+func validName(name string) error {
+	if name == "" || name == "." || name == ".." ||
+		filepath.Base(name) != name {
+		return fmt.Errorf("invalid movie folder name %q", name)
+	}
+	return nil
+}
+
+// AddRaw moves a ripped file into the folder of the movie called name as
+// "<name> - Raw.<ext>" and records info. An existing raw file is only
+// replaced when overwrite is set; otherwise the new file gets a numbered
+// label ("Raw 2"), so no rip is ever lost.
+func (l *Library) AddRaw(name, src string, info Info,
+	overwrite bool) (Movie, error) {
+	if err := validName(name); err != nil {
+		return Movie{}, err
+	}
+	dir := l.Dir(name)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return Movie{}, fmt.Errorf("create movie folder: %w", err)
+	}
+	ext := filepath.Ext(src)
+	dest := filepath.Join(dir, name+" - "+rawLabel+ext)
+	for n := 2; !overwrite && exists(dest); n++ {
+		dest = filepath.Join(dir, fmt.Sprintf("%s - %s %d%s", name, rawLabel, n, ext))
+	}
+	if err := moveFile(src, dest); err != nil {
+		return Movie{}, err
+	}
+	if err := writeInfo(dir, info); err != nil {
+		return Movie{}, err
+	}
+	return l.Get(name)
+}
+
+// AddExtra moves another title from the disc into the movie's extras.
+func (l *Library) AddExtra(name, src string) (string, error) {
+	if err := validName(name); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(l.Dir(name), extrasDir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", fmt.Errorf("create extras folder: %w", err)
+	}
+	dest := filepath.Join(dir, filepath.Base(src))
+	for n := 2; exists(dest); n++ {
+		ext := filepath.Ext(src)
+		dest = filepath.Join(dir, fmt.Sprintf("%s %d%s",
+			strings.TrimSuffix(filepath.Base(src), ext), n, ext))
+	}
+	return dest, moveFile(src, dest)
+}
+
+// Get reads the movie folder called name.
+func (l *Library) Get(name string) (Movie, error) {
+	if err := validName(name); err != nil {
+		return Movie{}, err
+	}
+	dir := l.Dir(name)
+	movie := Movie{ID: name}
+	if data, err := os.ReadFile(filepath.Join(dir, infoFile)); err == nil {
+		if err := json.Unmarshal(data, &movie.Info); err != nil {
+			return Movie{}, fmt.Errorf("read %s: %w", infoFile, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return Movie{}, err
+	}
+	rawPrefix := name + " - " + rawLabel
+	encodedPrefix := name + " - " + encodedLabel
+	for _, entry := range entries {
+		file := entry.Name()
+		switch {
+		case entry.IsDir():
+		case strings.HasPrefix(file, rawPrefix+"."):
+			// "<name> - Raw.mkv" wins over numbered extra rips ("Raw 2").
+			movie.Path = filepath.Join(dir, file)
+		case strings.HasPrefix(file, rawPrefix) && movie.Path == "":
+			movie.Path = filepath.Join(dir, file)
+		case strings.HasPrefix(file, encodedPrefix):
+			movie.EncodedPath = filepath.Join(dir, file)
+		case strings.HasPrefix(file, "poster.") ||
+			strings.HasPrefix(file, "backdrop."):
+			movie.Artwork = name
+		}
+	}
+	if movie.Path == "" {
+		return Movie{}, fmt.Errorf("%s has no raw rip", name)
+	}
+	if movie.RippedAt.IsZero() {
+		if info, err := os.Stat(movie.Path); err == nil {
+			movie.RippedAt = info.ModTime()
+		}
+	}
+	return movie, nil
+}
+
+// Movies lists every movie folder that holds a raw rip, oldest first.
+func (l *Library) Movies() ([]Movie, error) {
+	entries, err := os.ReadDir(filepath.Join(l.root, moviesDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return []Movie{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	movies := []Movie{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if movie, err := l.Get(entry.Name()); err == nil {
+			movies = append(movies, movie)
+		}
+	}
+	sort.SliceStable(movies, func(i, j int) bool {
+		return movies[i].RippedAt.Before(movies[j].RippedAt)
+	})
+	return movies, nil
+}
+
+// FindByDisc returns the movies ripped from a disc with this label.
+func (l *Library) FindByDisc(discName string) ([]Movie, error) {
+	movies, err := l.Movies()
+	if err != nil {
+		return nil, err
+	}
+	found := []Movie{}
+	for _, movie := range movies {
+		if discName != "" && movie.DiscName == discName {
+			found = append(found, movie)
+		}
+	}
+	return found, nil
+}
+
+// Rename moves the movie called oldName to newName (folder and the files
+// named after it) and records info.
+func (l *Library) Rename(oldName, newName string, info Info) (Movie, error) {
+	if err := validName(oldName); err != nil {
+		return Movie{}, err
+	}
+	if err := validName(newName); err != nil {
+		return Movie{}, err
+	}
+	if newName != oldName {
+		if exists(l.Dir(newName)) {
+			return Movie{}, fmt.Errorf("a movie folder %q already exists", newName)
+		}
+		if err := os.Rename(l.Dir(oldName), l.Dir(newName)); err != nil {
+			return Movie{}, fmt.Errorf("rename movie folder: %w", err)
+		}
+		dir := l.Dir(newName)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return Movie{}, err
+		}
+		for _, entry := range entries {
+			file := entry.Name()
+			if rest, ok := strings.CutPrefix(file, oldName+" - "); ok &&
+				!entry.IsDir() {
+				err := os.Rename(filepath.Join(dir, file),
+					filepath.Join(dir, newName+" - "+rest))
+				if err != nil {
+					return Movie{}, fmt.Errorf("rename %s: %w", file, err)
+				}
+			}
+		}
+	}
+	if err := writeInfo(l.Dir(newName), info); err != nil {
+		return Movie{}, err
+	}
+	return l.Get(newName)
+}
+
+func writeInfo(dir string, info Info) error {
+	data, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, infoFile+".tmp")
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return fmt.Errorf("write %s: %w", infoFile, err)
+	}
+	return os.Rename(tmp, filepath.Join(dir, infoFile))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// moveFile renames src to dest, copying when they are on different file
+// systems.
+func moveFile(src, dest string) error {
+	err := os.Rename(src, dest)
+	if err == nil || !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dest + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("copy %s: %w", filepath.Base(src), err)
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		return err
+	}
+	return os.Remove(src)
+}

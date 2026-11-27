@@ -4,54 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
-
-// RunWizard runs the first-time setup wizard in the terminal (before the TUI starts).
-// It checks for missing dependencies, prompts for required config values, and writes
-// the config file to configPath.
-func RunWizard(configPath string) error {
-	fmt.Println()
-	fmt.Println("╔══════════════════════════════════════════╗")
-	fmt.Println("║        mkvauto — First-time Setup        ║")
-	fmt.Println("╚══════════════════════════════════════════╝")
-	fmt.Println()
-	fmt.Printf("Config will be created at: %s\n\n", configPath)
-
-	// --- Step 1: Ensure dependencies ---
-	fmt.Println("Checking for required dependencies…")
-	if err := CheckAndInstallDeps(); err != nil {
-		return fmt.Errorf("dependency check failed: %w", err)
-	}
-	fmt.Println("All dependencies found.")
-	fmt.Println()
-
-	// --- Step 2: Gather config values ---
-	rawDir := promptRequired("Directory for raw ripped MKV files (e.g. ~/Videos/raw)", "")
-	encodedDir := promptRequired("Directory for encoded/transcoded files (e.g. ~/Videos/encoded)", "")
-
-	discordWebhook := promptOptional("Discord webhook URL (optional, press Enter to skip)", "")
-
-	drivePath := promptOptional("Optical drive device path", "/dev/sr0")
-
-	presetsDir := promptOptional("HandBrake presets directory (optional, press Enter to skip)", "")
-
-	// --- Step 3: Write config file ---
-	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
-		return fmt.Errorf("cannot create config directory: %w", err)
-	}
-
-	if err := WriteDefaultConfig(configPath, rawDir, encodedDir, discordWebhook, drivePath, presetsDir); err != nil {
-		return fmt.Errorf("cannot write config file: %w", err)
-	}
-
-	fmt.Println()
-	fmt.Printf("Config saved to %s\n", configPath)
-	fmt.Println("You can edit it at any time (press S in the TUI to open it).")
-	fmt.Println()
-
-	return nil
-}
 
 // ConfigExists returns true if a readable config file exists at path.
 func ConfigExists(path string) bool {
@@ -59,84 +14,93 @@ func ConfigExists(path string) bool {
 	return err == nil
 }
 
-// promptRequired keeps asking until the user enters a non-empty value.
-func promptRequired(label, defaultVal string) string {
-	for {
-		if defaultVal != "" {
-			fmt.Printf("%s [%s]: ", label, defaultVal)
-		} else {
-			fmt.Printf("%s: ", label)
-		}
-		answer := readLine()
-		answer = strings.TrimSpace(answer)
-		if answer == "" {
-			answer = defaultVal
-		}
-		if answer != "" {
-			return answer
-		}
-		fmt.Println("  This field is required.")
-	}
+// Defaults are the values a first-run config starts with.
+type Defaults struct {
+	RawDir     string   // rip staging
+	EncodedDir string   // library root
+	Drives     []string // optical drives
 }
 
-// promptOptional shows a prompt and returns the user's input or the default value.
-func promptOptional(label, defaultVal string) string {
-	if defaultVal != "" {
-		fmt.Printf("%s [%s]: ", label, defaultVal)
-	} else {
-		fmt.Printf("%s: ", label)
+// EnsureConfig writes a config file with sensible defaults if there is
+// none, without asking anything: every value can be changed later in
+// Settings. Unset defaults become folders under ~/Videos and the optical
+// drives found on this machine.
+func EnsureConfig(path string, d Defaults) (created bool, err error) {
+	if ConfigExists(path) {
+		return false, nil
 	}
-	answer := strings.TrimSpace(readLine())
-	if answer == "" {
-		return defaultVal
+	home, _ := os.UserHomeDir()
+	if d.RawDir == "" {
+		d.RawDir = filepath.Join(home, "Videos", "mkvauto-staging")
 	}
-	return answer
+	if d.EncodedDir == "" {
+		d.EncodedDir = filepath.Join(home, "Videos", "mkvauto")
+	}
+	if len(d.Drives) == 0 {
+		d.Drives = DetectDrives()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return false, fmt.Errorf("cannot create config directory: %w", err)
+	}
+	if err := WriteDefaultConfig(path, d.RawDir, d.EncodedDir, "", d.Drives, ""); err != nil {
+		return false, fmt.Errorf("cannot write config file: %w", err)
+	}
+	return true, nil
+}
+
+// DetectDrives lists the optical drives (/dev/sr0, /dev/sr1, ...) on this
+// machine, or /dev/sr0 when none is connected yet.
+func DetectDrives() []string {
+	drives, _ := filepath.Glob("/dev/sr[0-9]*")
+	sort.Strings(drives)
+	if len(drives) == 0 {
+		return []string{"/dev/sr0"}
+	}
+	return drives
 }
 
 // WriteDefaultConfig writes a commented config file with the given values.
-func WriteDefaultConfig(path, rawDir, encodedDir, discordWebhook, drivePath, presetsDir string) error {
-	// Build presets_dir line
+func WriteDefaultConfig(path, rawDir, encodedDir, discordWebhook string, drives []string, presetsDir string) error {
 	presetsDirLine := `  presets_dir: ""`
 	if presetsDir != "" {
-		presetsDirLine = fmt.Sprintf(`  presets_dir: "%s"`, presetsDir)
+		presetsDirLine = fmt.Sprintf(`  presets_dir: %q`, presetsDir)
+	}
+	var driveLines strings.Builder
+	driveLines.WriteString("drive:\n  paths:\n")
+	for _, d := range drives {
+		fmt.Fprintf(&driveLines, "    - %q\n", d)
 	}
 
 	template := `# mkvauto configuration
-# Edit this file to customise behaviour.
-# Press S inside the TUI to open it in your default editor.
+# Most of this can be changed in Settings inside the app.
 
-# Directory where raw ripped MKV files are stored. Each disc gets a subfolder.
+# Directory where ripped discs are staged while MakeMKV works.
 raw_dir: %q
 
-# Directory where encoded/transcoded files are stored. Each disc gets a subfolder.
+# Library: movies are stored under <encoded_dir>/Movies/<name>/.
 encoded_dir: %q
 
 # Discord webhook for notifications (leave empty to disable)
 discord_webhook: %q
 
-drive:
-  path: %q
-  # For multiple drives, replace the line above with:
-  # paths:
-  #   - "/dev/sr0"
-  #   - "/dev/sr1"
-
+%s
 thresholds:
   movie_min_minutes: 60     # Minimum duration to treat a title as a movie
   episode_min_minutes: 18   # Minimum duration for TV episode titles
 
 makemkv:
   binary_path: "makemkvcon"
-  # No license key stored here — the TUI will prompt you if MakeMKV is not activated.
+  # The MakeMKV license key is stored in ~/.MakeMKV/settings.conf, not here.
 
 handbrake:
   binary_path: "HandBrakeCLI"
 %s
   threads: 0   # CPU cores HandBrake may use (0 = all)
 
-  # Create presets in the HandBrake GUI, export them as JSON, and set preset_file below.
+  # With no preset set, mkvauto inspects each movie and picks encoder
+  # settings for it. Set preset_file / preset_name to use your own instead.
   bluray:
-    preset_file: ""   # e.g. "bluray.json"
+    preset_file: ""
     audio_languages: ["eng"]
     subtitle_languages: ["eng"]
 
@@ -161,6 +125,6 @@ tmdb:
   api_key: ""   # Free key from https://www.themoviedb.org/
 `
 
-	content := fmt.Sprintf(template, rawDir, encodedDir, discordWebhook, drivePath, presetsDirLine)
+	content := fmt.Sprintf(template, rawDir, encodedDir, discordWebhook, driveLines.String(), presetsDirLine)
 	return os.WriteFile(path, []byte(content), 0644)
 }

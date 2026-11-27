@@ -17,6 +17,8 @@ services:
     volumes:
       - ./config:/config                  # config.yaml, queue.json, log, MakeMKV license
       - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
+      # Optional: serve the page from a checkout so page edits need no rebuild.
+      # - ${MKVAUTO_SRC}/frontend:/usr/share/mkvauto/web:ro
       - type: bind
         source: ${MEDIA_DIR}
         target: /media                    # raw/ and encoded/ are created inside

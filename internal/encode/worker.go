@@ -25,12 +25,12 @@ type ProgressUpdate struct {
 }
 
 type Worker struct {
-	queue           *Queue
-	handbrake       *HandBrake
-	progressCh      chan<- ProgressUpdate
-	controlCh       <-chan WorkerControl
-	logCh           chan<- string
-	paused          bool
+	queue               *Queue
+	handbrake           *HandBrake
+	progressCh          chan<- ProgressUpdate
+	controlCh           <-chan WorkerControl
+	logCh               chan<- string
+	paused              bool
 	shouldDeleteCurrent bool
 }
 
@@ -124,10 +124,28 @@ func (w *Worker) encodeItem(ctx context.Context, item *QueueItem) {
 		}
 	}()
 
+	// Tag HandBrake's log lines with the item so its card can show them.
+	itemLog := w.logCh
+	if w.logCh != nil {
+		tagged := make(chan string, 100)
+		itemLog = tagged
+		forwarded := make(chan struct{})
+		defer func() {
+			close(tagged)
+			<-forwarded
+		}()
+		go func() {
+			defer close(forwarded)
+			for line := range tagged {
+				w.logCh <- fmt.Sprintf("[encode:%s] %s", item.ID, line)
+			}
+		}()
+	}
+
 	// Monitor control channel during encoding
 	encodeDone := make(chan error, 1)
 	go func() {
-		encodeDone <- w.handbrake.Encode(ctx, item, progressCh, w.logCh)
+		encodeDone <- w.handbrake.Encode(ctx, item, progressCh, itemLog)
 	}()
 
 	// Wait for encoding to complete or control signal
@@ -155,7 +173,7 @@ handleResult:
 				// Delete from queue
 				w.queue.Remove(item.ID)
 				if w.logCh != nil {
-					w.logCh <- fmt.Sprintf("Encoding cancelled and removed: %s", item.TitleName)
+					w.logCh <- fmt.Sprintf("[encode:%s] Encoding cancelled and removed: %s", item.ID, item.TitleName)
 				}
 				w.shouldDeleteCurrent = false
 				return
@@ -163,7 +181,7 @@ handleResult:
 				// Mark as failed (can be retried)
 				w.queue.Fail(item.ID, fmt.Errorf("cancelled by user"))
 				if w.logCh != nil {
-					w.logCh <- fmt.Sprintf("Encoding cancelled: %s", item.TitleName)
+					w.logCh <- fmt.Sprintf("[encode:%s] Encoding cancelled: %s", item.ID, item.TitleName)
 				}
 				return
 			}
@@ -171,7 +189,9 @@ handleResult:
 
 		// Real failure - mark as failed
 		w.queue.Fail(item.ID, err)
-		fmt.Printf("Encoding failed for %s: %v\n", item.TitleName, err)
+		if w.logCh != nil {
+			w.logCh <- fmt.Sprintf("[encode:%s] Encoding failed: %v", item.ID, err)
+		}
 		return
 	}
 

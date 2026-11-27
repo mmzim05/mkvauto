@@ -7,16 +7,53 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 type Client struct {
 	binaryPath string
+
+	// ripping holds the running rip per device, for pausing it.
+	mu      sync.Mutex
+	ripping map[string]*exec.Cmd
 }
 
 func NewClient(binaryPath string) *Client {
 	return &Client{
 		binaryPath: binaryPath,
+		ripping:    map[string]*exec.Cmd{},
 	}
+}
+
+// PauseRip suspends the rip running on device (SIGSTOP).
+func (c *Client) PauseRip(device string) error {
+	return c.signalRip(device, syscall.SIGSTOP)
+}
+
+// ResumeRip continues a paused rip on device (SIGCONT).
+func (c *Client) ResumeRip(device string) error {
+	return c.signalRip(device, syscall.SIGCONT)
+}
+
+func (c *Client) signalRip(device string, sig syscall.Signal) error {
+	c.mu.Lock()
+	cmd := c.ripping[device]
+	c.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return fmt.Errorf("nothing is ripping on %s", device)
+	}
+	return cmd.Process.Signal(sig)
+}
+
+// RippingDevices lists the devices with a rip running.
+func (c *Client) RippingDevices() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	devices := []string{}
+	for device := range c.ripping {
+		devices = append(devices, device)
+	}
+	return devices
 }
 
 // ScanDisc scans the disc and returns information about titles.
@@ -81,7 +118,14 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 	fullOutput := strings.Join(outputLines, "\n")
 	outputMu.Unlock()
 
-	return ParseInfo(fullOutput)
+	result, err := ParseInfo(fullOutput)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Titles) == 0 {
+		return nil, result.noTitlesError()
+	}
+	return result, nil
 }
 
 // RipTitle rips a single title to the output directory
@@ -107,6 +151,16 @@ func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, o
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start makemkvcon: %w", err)
 	}
+	c.mu.Lock()
+	c.ripping[devicePath] = cmd
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.ripping, devicePath)
+		c.mu.Unlock()
+		// A paused rip that is cancelled must not stay stopped.
+		cmd.Process.Signal(syscall.SIGCONT)
+	}()
 
 	// Read progress from stdout
 	go func() {

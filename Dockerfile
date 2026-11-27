@@ -29,10 +29,13 @@ RUN cd makemkv-bin-$MAKEMKV_VERSION \
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        handbrake-cli ca-certificates libssl3t64 libexpat1 zlib1g libavcodec61 \
+        handbrake-cli ffmpeg eject ca-certificates libssl3t64 libexpat1 zlib1g libavcodec61 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
 COPY --from=app /out/mkvauto /usr/local/bin/mkvauto
+# The page is read from disk at runtime; mount a folder here to change it
+# without rebuilding.
+COPY frontend /usr/share/mkvauto/web
 RUN ldconfig
 
 # Config, queue, logs and the MakeMKV license all live under $HOME.
@@ -41,5 +44,5 @@ ENV HOME=/config \
     MKVAUTO_RAW_DIR=/media/raw \
     MKVAUTO_ENCODED_DIR=/media/encoded
 VOLUME /config
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["mkvauto"]

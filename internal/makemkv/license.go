@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -78,6 +79,12 @@ func GetCurrentKey() (string, error) {
 // replacing any existing app_Key entry. The key is never stored in
 // the application config file.
 func SetKey(key string) error {
+	key = strings.TrimSpace(key)
+	if !licenseKeyPattern.MatchString(key) {
+		return fmt.Errorf("not a MakeMKV registration key (those start " +
+			"with T- or M-); a disc decryption key goes in a KEYDB.cfg " +
+			"(\"Add key file\")")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("cannot determine home directory: %w", err)
@@ -104,6 +111,10 @@ func SetKey(key string) error {
 
 	return os.WriteFile(settingsPath, []byte(strings.Join(lines, "\n")), 0644)
 }
+
+// licenseKeyPattern matches a MakeMKV beta (T-) or purchased (M-) key. It
+// also keeps quotes and line breaks out of settings.conf.
+var licenseKeyPattern = regexp.MustCompile(`^[TM]-[!#-~]+$`)
 
 func settingsFilePath() (string, error) {
 	home, err := os.UserHomeDir()

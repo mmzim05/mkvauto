@@ -56,6 +56,7 @@ DEPS=(
     "git"                  # For version control
     "base-devel"          # For building packages
     "webkit2gtk-4.1"      # WebView for the Wails GUI
+    "ffmpeg"              # Inspects movies to pick encoder settings
 )
 
 info "Installing system packages..."
@@ -339,6 +340,9 @@ case $INSTALL_METHOD in
     1)
         info "Installing to /usr/local/bin..."
         sudo install -Dm755 mkvauto /usr/local/bin/mkvauto
+        sudo install -d /usr/share/mkvauto
+        sudo rm -rf /usr/share/mkvauto/web
+        sudo cp -r frontend /usr/share/mkvauto/web
         success "mkvauto installed to /usr/local/bin/mkvauto"
         ;;
     2)
@@ -355,7 +359,7 @@ pkgdesc="Automated MakeMKV disc ripping and HandBrake encoding desktop GUI"
 arch=('x86_64')
 url="https://github.com/mmzim/mkvauto"
 license=('MIT')
-depends=('makemkv' 'handbrake-cli' 'webkit2gtk-4.1')
+depends=('makemkv' 'handbrake-cli' 'ffmpeg' 'webkit2gtk-4.1')
 makedepends=('go')
 
 build() {
@@ -371,6 +375,11 @@ build() {
 package() {
   cd "$startdir"
   install -Dm755 mkvauto "$pkgdir/usr/bin/mkvauto"
+  # MakeMKV needs the sg module; load it at every boot.
+  install -d "$pkgdir/usr/lib/modules-load.d"
+  echo sg > "$pkgdir/usr/lib/modules-load.d/mkvauto.conf"
+  install -d "$pkgdir/usr/share/mkvauto"
+  cp -r frontend "$pkgdir/usr/share/mkvauto/web"
   install -Dm644 config.example.yaml "$pkgdir/usr/share/doc/$pkgname/config.example.yaml"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }
@@ -417,6 +426,9 @@ EOF
         info "Installing to ~/.local/bin..."
         mkdir -p ~/.local/bin
         install -Dm755 mkvauto ~/.local/bin/mkvauto
+        mkdir -p ~/.local/share/mkvauto
+        rm -rf ~/.local/share/mkvauto/web
+        cp -r frontend ~/.local/share/mkvauto/web
 
         # Add to PATH if not already there
         if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then

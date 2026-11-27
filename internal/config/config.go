@@ -11,18 +11,21 @@ import (
 )
 
 type Config struct {
-	RawDir          string                  `mapstructure:"raw_dir"`
-	EncodedDir      string                  `mapstructure:"encoded_dir"`
-	DiscordWebhook  string                  `mapstructure:"discord_webhook"`
-	NtfyURL         string                  `mapstructure:"ntfy_url"`
-	Drive           DriveConfig             `mapstructure:"drive"`
-	Thresholds      Thresholds              `mapstructure:"thresholds"`
-	MakeMKV         MakeMKVConfig           `mapstructure:"makemkv"`
-	HandBrake       HandBrakeConfig         `mapstructure:"handbrake"`
-	TMDB            TMDBConfig              `mapstructure:"tmdb"`
-	SkipEncoding    SkipEncodingConfig      `mapstructure:"skip_encoding"`
-	Transcode       TranscodePromptConfig   `mapstructure:"transcode"`
-	Mounts          []network.MountConfig   `mapstructure:"mounts"`
+	RawDir         string                `mapstructure:"raw_dir"`
+	EncodedDir     string                `mapstructure:"encoded_dir"`
+	DiscordWebhook string                `mapstructure:"discord_webhook"`
+	NtfyURL        string                `mapstructure:"ntfy_url"`
+	Drive          DriveConfig           `mapstructure:"drive"`
+	Thresholds     Thresholds            `mapstructure:"thresholds"`
+	MakeMKV        MakeMKVConfig         `mapstructure:"makemkv"`
+	HandBrake      HandBrakeConfig       `mapstructure:"handbrake"`
+	TMDB           TMDBConfig            `mapstructure:"tmdb"`
+	SkipEncoding   SkipEncodingConfig    `mapstructure:"skip_encoding"`
+	Transcode      TranscodePromptConfig `mapstructure:"transcode"`
+	Mounts         []network.MountConfig `mapstructure:"mounts"`
+	// WorkerListen is where encode workers connect (default ":8081",
+	// "off" to turn the worker API off).
+	WorkerListen string `mapstructure:"worker_listen"`
 }
 
 // TranscodePromptConfig controls whether the Y/N transcode question is shown.
@@ -71,9 +74,21 @@ type MakeMKVConfig struct {
 }
 
 type HandBrakeConfig struct {
-	BinaryPath  string           `mapstructure:"binary_path"`
-	PresetsDir  string           `mapstructure:"presets_dir"`
-	Threads     int              `mapstructure:"threads"` // CPU cores HandBrake is pinned to (0 = all)
+	BinaryPath string `mapstructure:"binary_path"`
+	PresetsDir string `mapstructure:"presets_dir"`
+	Threads    int    `mapstructure:"threads"` // CPU cores HandBrake is pinned to (0 = all)
+	// CPUs is an explicit core list for taskset (e.g. "10-19"); it wins
+	// over threads, and lets several workers on one machine use separate cores.
+	CPUs string `mapstructure:"cpus"`
+	// NoLocalEncode makes this machine a pure main server: it queues and
+	// serves jobs but never encodes itself; only encode workers do.
+	NoLocalEncode bool `mapstructure:"no_local_encode"`
+	// EncoderPreset overrides the encoder speed the profile selector picks
+	// (SVT-AV1 preset, 0 slowest to 13 fastest); empty keeps its choice.
+	EncoderPreset string `mapstructure:"encoder_preset"`
+	// AutoProfile picks encoder settings per movie from an inspection of
+	// the rip. It is also used for any disc type with no preset set.
+	AutoProfile bool             `mapstructure:"auto_profile"`
 	BluRay      HandBrakeProfile `mapstructure:"bluray"`
 	DVD         HandBrakeProfile `mapstructure:"dvd"`
 	UHD4K       HandBrakeProfile `mapstructure:"uhd4k"`
@@ -86,7 +101,6 @@ type HandBrakeProfile struct {
 	AudioLanguages    []string `mapstructure:"audio_languages"`    // Audio languages to include (e.g., ["eng"])
 	SubtitleLanguages []string `mapstructure:"subtitle_languages"` // Subtitle languages to include (e.g., ["eng"])
 }
-
 
 // Load reads the configuration from the config file
 func Load(configPath string) (*Config, error) {
@@ -138,7 +152,7 @@ func Load(configPath string) (*Config, error) {
 }
 
 // Validate checks if the configuration is valid.
-// Binary existence is checked separately by setup.CheckAndInstallDeps at startup.
+// Binary existence is checked separately by setup.RunChecks.
 func (c *Config) Validate() error {
 	if c.RawDir == "" {
 		return fmt.Errorf("raw_dir is required")

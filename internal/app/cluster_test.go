@@ -1,0 +1,386 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/notify"
+	"github.com/mmzim/mkvauto/internal/worker"
+)
+
+// fakeHandBrake writes a HandBrakeCLI stand-in that copies -i to -o and
+// appends "+encoded". With fail set it exits 1.
+func fakeHandBrake(t *testing.T, fail bool) string {
+	t.Helper()
+	script := `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i) in="$2"; shift ;;
+    -o) out="$2"; shift ;;
+    --preset-import-file) [ -f "$2" ] || { echo "no preset $2"; exit 3; } ; shift ;;
+  esac
+  shift
+done
+echo "Encoding: task 1 of 1, 50.00 %"
+`
+	if fail {
+		script += "echo 'x264 [error]: boom'\nexit 1\n"
+	} else {
+		script += "cat \"$in\" > \"$out\" && printf '+encoded' >> \"$out\"\necho \"Encoding: task 1 of 1, 100.00 %\"\n"
+	}
+	path := filepath.Join(t.TempDir(), "HandBrakeCLI")
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// clusterApp is an App with a queue, a worker API on an httptest server
+// and one queued job.
+func clusterApp(t *testing.T) (*App, *httptest.Server, *encode.QueueItem) {
+	t.Helper()
+	a, _ := recordingApp()
+	dir := t.TempDir()
+	a.config = &config.Config{}
+	a.config.HandBrake.PresetsDir = filepath.Join(dir, "presets")
+	os.MkdirAll(a.config.HandBrake.PresetsDir, 0755)
+	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
+	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
+	a.notifier = notify.NewMulti()
+
+	movie := filepath.Join(dir, "Movies", "Heat (1995)")
+	os.MkdirAll(movie, 0755)
+	source := filepath.Join(movie, "Heat (1995) - Raw.mkv")
+	// Bigger than one upload chunk would be slow; a few MB still crosses
+	// buffer boundaries.
+	data := bytes.Repeat([]byte("frame-"), 600_000)
+	if err := os.WriteFile(source, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	item := &encode.QueueItem{
+		ID: "job1", SourcePath: source, TitleName: "Heat",
+		DestPath: filepath.Join(movie, "Heat (1995) - Encoded.mkv"),
+		DiscType: disk.DiscTypeBluRay, Status: encode.StatusQueued,
+	}
+	a.queue.Add(item)
+
+	mux := http.NewServeMux()
+	a.routeWorkers(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return a, srv, item
+}
+
+func startWorker(t *testing.T, ctx context.Context, srv *httptest.Server,
+	code, handbrake string) (*worker.Worker, error) {
+	dir := t.TempDir()
+	return worker.New(ctx, worker.Options{
+		Server: srv.URL, JoinCode: code, Name: "shire", WorkDir: dir,
+		StatePath: filepath.Join(dir, "worker.json"), HandBrake: handbrake,
+	})
+}
+
+func waitStatus(t *testing.T, a *App, id string, want encode.ItemStatus) encode.QueueItem {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if item, ok := a.queue.Get(id); ok && item.Status == want {
+			return item
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	item, _ := a.queue.Get(id)
+	t.Fatalf("job status %v, want %v (error %q)", item.Status, want, item.Error)
+	return item
+}
+
+func TestWorkerEncodesJobEndToEnd(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := startWorker(t, ctx, srv, a.CreateWorkerJoinCode(), fakeHandBrake(t, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go w.Run(ctx)
+
+	waitStatus(t, a, item.ID, encode.StatusComplete)
+	got, err := os.ReadFile(item.DestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := os.ReadFile(item.SourcePath)
+	if !bytes.Equal(got, append(src, "+encoded"...)) {
+		t.Fatalf("encode has %d bytes, want source + marker", len(got))
+	}
+	if _, err := os.Stat(partPath(*item)); err == nil {
+		t.Error("upload part file left behind")
+	}
+	if workers := a.GetWorkers(); len(workers) != 1 || workers[0].Name != "shire" {
+		t.Errorf("workers = %+v", workers)
+	}
+}
+
+func TestWorkerReportsEncodeFailure(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := startWorker(t, ctx, srv, a.CreateWorkerJoinCode(), fakeHandBrake(t, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go w.Run(ctx)
+	failed := waitStatus(t, a, item.ID, encode.StatusFailed)
+	if !strings.Contains(failed.Error, "shire") {
+		t.Errorf("error %q does not name the worker", failed.Error)
+	}
+	if _, err := os.Stat(item.DestPath); err == nil {
+		t.Error("failed encode left an output file")
+	}
+}
+
+func TestJoinCodeIsSingleUse(t *testing.T) {
+	a, srv, _ := clusterApp(t)
+	code := a.CreateWorkerJoinCode()
+	if _, err := startWorker(t, context.Background(), srv, code, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startWorker(t, context.Background(), srv, code, "true"); err == nil {
+		t.Fatal("join code worked twice")
+	}
+	if _, err := startWorker(t, context.Background(), srv, "WRONGCODE1", "true"); err == nil {
+		t.Fatal("made-up join code accepted")
+	}
+}
+
+// joinRaw joins and returns the token, for driving the API by hand.
+func joinRaw(t *testing.T, a *App, srv *httptest.Server) (string, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"code": a.CreateWorkerJoinCode(), "name": "raw"})
+	resp, err := http.Post(srv.URL+"/worker/join", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct{ ID, Token string }
+	json.NewDecoder(resp.Body).Decode(&got)
+	return got.ID, got.Token
+}
+
+func call(t *testing.T, srv *httptest.Server, token, method, path string, body []byte) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestUploadRejectsGapsAndBadChecksum(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	_, token := joinRaw(t, a, srv)
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != 200 {
+		t.Fatalf("claim: %s", resp.Status)
+	}
+	up := "/worker/jobs/" + item.ID + "/upload"
+	if resp := call(t, srv, token, "PUT", up+"?offset=5", []byte("late")); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("gap upload: %s, want 409", resp.Status)
+	}
+	if resp := call(t, srv, token, "PUT", up+"?offset=0", []byte("hello")); resp.StatusCode != 200 {
+		t.Fatalf("upload: %s", resp.Status)
+	}
+	// A resent chunk (lost answer) is refused with the real offset.
+	resp := call(t, srv, token, "PUT", up+"?offset=0", []byte("hello"))
+	var at struct{ Offset int64 }
+	json.NewDecoder(resp.Body).Decode(&at)
+	if resp.StatusCode != http.StatusConflict || at.Offset != 5 {
+		t.Fatalf("resent chunk: %s offset %d, want 409 at 5", resp.Status, at.Offset)
+	}
+	body, _ := json.Marshal(map[string]interface{}{"size": 5, "sha256": strings.Repeat("0", 64)})
+	if resp := call(t, srv, token, "POST", "/worker/jobs/"+item.ID+"/complete", body); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("bad checksum: %s, want 409", resp.Status)
+	}
+	if _, err := os.Stat(item.DestPath); err == nil {
+		t.Fatal("damaged upload moved into the library")
+	}
+	if info, _ := os.Stat(partPath(*item)); info == nil || info.Size() != 0 {
+		t.Fatal("damaged upload not reset")
+	}
+}
+
+func TestRevokedWorkerLosesJob(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	call(t, srv, token, "POST", "/worker/claim", nil)
+	if err := a.RevokeWorker(id); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued || got.Worker != "" {
+		t.Fatalf("job after revoke: %+v", got)
+	}
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked token: %s, want 401", resp.Status)
+	}
+}
+
+func TestOtherWorkerCannotTouchJob(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	_, first := joinRaw(t, a, srv)
+	_, second := joinRaw(t, a, srv)
+	call(t, srv, first, "POST", "/worker/claim", nil)
+	if resp := call(t, srv, second, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("second claim: %s, want 204", resp.Status)
+	}
+	for _, path := range []string{"/source", "/upload"} {
+		if resp := call(t, srv, second, "GET", "/worker/jobs/"+item.ID+path, nil); resp.StatusCode != http.StatusGone {
+			t.Errorf("GET %s by other worker: %s, want 410", path, resp.Status)
+		}
+	}
+	if resp := call(t, srv, second, "GET", "/worker/jobs/../../etc/passwd/source", nil); resp.StatusCode == 200 {
+		t.Error("path traversal served a file")
+	}
+}
+
+func TestSourceDownloadResumes(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	_, token := joinRaw(t, a, srv)
+	call(t, srv, token, "POST", "/worker/claim", nil)
+	req, _ := http.NewRequest("GET", srv.URL+"/worker/jobs/"+item.ID+"/source", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Range", "bytes=6-11")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	buf.ReadFrom(resp.Body)
+	if resp.StatusCode != http.StatusPartialContent || buf.String() != "frame-" {
+		t.Fatalf("range: %s %q", resp.Status, buf.String())
+	}
+}
+
+func TestMissingPresetFailsJobOnce(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	a.queue.Add(&encode.QueueItem{ID: "job2", SourcePath: item.SourcePath, DiscType: disk.DiscTypeBluRay,
+		DestPath: item.DestPath + "2", Status: encode.StatusQueued})
+	a.queue.Remove(item.ID)
+	a.config.HandBrake.BluRay.PresetFile = "gone.json"
+	_, token := joinRaw(t, a, srv)
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("claim: %s, want 204", resp.Status)
+	}
+	if got, _ := a.queue.Get("job2"); got.Status != encode.StatusFailed {
+		t.Fatalf("job with missing preset: %v, want failed", got.Status)
+	}
+}
+
+func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	workers := a.GetWorkers()
+	if len(workers) != 1 || !workers[0].Enabled || workers[0].Color == "" {
+		t.Fatalf("new worker = %+v, want enabled with a default colour", workers)
+	}
+	good := WorkerSettings{Name: "  shire-1  ", Color: "#FF8800", Threads: 6, CPUs: "0-9", Enabled: true}
+	if err := a.UpdateWorker(id, good); err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]WorkerSettings{
+		"colour":  {Name: "x", Color: "red", Enabled: true},
+		"cores":   {Name: "x", Color: "#ffffff", CPUs: "0-9; rm -rf /", Enabled: true},
+		"threads": {Name: "x", Color: "#ffffff", Threads: -1, Enabled: true},
+	} {
+		if err := a.UpdateWorker(id, bad); err == nil {
+			t.Errorf("bad %s accepted", name)
+		}
+	}
+	if err := a.UpdateWorker("missing", good); err == nil {
+		t.Error("unknown worker updated")
+	}
+	got := a.GetWorkers()[0]
+	if got.Name != "shire-1" || got.Color != "#ff8800" || got.Threads != 6 || got.CPUs != "0-9" {
+		t.Fatalf("saved settings = %+v", got)
+	}
+
+	// The core settings ride along with the job; the worker reports its cores.
+	req, _ := http.NewRequest("POST", srv.URL+"/worker/claim", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Mkvauto-Cores", "24")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var job Job
+	json.NewDecoder(resp.Body).Decode(&job)
+	if job.ID != item.ID || job.Threads != 6 || job.CPUs != "0-9" {
+		t.Fatalf("job = %+v, want the worker's core settings", job)
+	}
+	if a.GetWorkers()[0].Cores != 24 {
+		t.Errorf("cores = %d, want the reported 24", a.GetWorkers()[0].Cores)
+	}
+}
+
+func TestPausedWorkerTakesNoJob(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	if err := a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("paused worker claim: %s, want 204", resp.Status)
+	}
+	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued {
+		t.Fatalf("job taken by a paused worker: %+v", got)
+	}
+	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true})
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("resumed worker claim: %s, want 200", resp.Status)
+	}
+}
+
+func TestHeartbeatTellsWorkerToPause(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	call(t, srv, token, "POST", "/worker/claim", nil)
+	beat := func() bool {
+		resp := call(t, srv, token, "POST", "/worker/jobs/"+item.ID+"/heartbeat",
+			[]byte(`{"stage":"encoding","progress":10}`))
+		var answer struct{ Paused bool }
+		json.NewDecoder(resp.Body).Decode(&answer)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("heartbeat: %s", resp.Status)
+		}
+		return answer.Paused
+	}
+	if beat() {
+		t.Fatal("a running worker was told to pause")
+	}
+	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false})
+	if !beat() {
+		t.Fatal("a paused worker was not told to pause")
+	}
+	// A paused worker keeps its lease: the job is not taken back.
+	if got, _ := a.queue.Get(item.ID); got.Worker != id || got.Stage != "encoding" {
+		t.Fatalf("job after pause = %+v, want still held", got)
+	}
+	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true})
+	if beat() {
+		t.Fatal("a resumed worker was still told to pause")
+	}
+}

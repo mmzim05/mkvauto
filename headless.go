@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"github.com/mmzim/mkvauto/internal/setup"
@@ -20,22 +19,15 @@ import (
 // First-run values come from MKVAUTO_RAW_DIR, MKVAUTO_ENCODED_DIR and
 // MKVAUTO_DRIVE; everything else is edited later in the web UI.
 func prepare(configPath string) error {
-	if !setup.ConfigExists(configPath) {
-		if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
-			return err
-		}
-		err := setup.WriteDefaultConfig(configPath,
-			envOr("MKVAUTO_RAW_DIR", "/media/raw"),
-			envOr("MKVAUTO_ENCODED_DIR", "/media/encoded"),
-			"",
-			envOr("MKVAUTO_DRIVE", "/dev/sr0"),
-			"")
-		if err != nil {
-			return err
-		}
+	created, err := setup.EnsureConfig(configPath, setup.Defaults{
+		RawDir:     envOr("MKVAUTO_RAW_DIR", "/media/raw"),
+		EncodedDir: envOr("MKVAUTO_ENCODED_DIR", "/media/encoded"),
+		Drives:     []string{envOr("MKVAUTO_DRIVE", "/dev/sr0")},
+	})
+	if created {
 		fmt.Printf("Wrote default config to %s\n", configPath)
 	}
-	return setup.CheckDeps()
+	return err
 }
 
 // run serves the web UI on MKVAUTO_LISTEN (default :8080) until SIGINT/SIGTERM.
@@ -44,6 +36,7 @@ func run(app *ui.WailsApp, assets fs.FS) error {
 	defer stop()
 
 	srv := web.NewServer(app, assets, "Start")
+	srv.Handle("GET /artwork/", ui.ArtworkHandler(app))
 	app.Start(ctx, func(name string, data interface{}) {
 		srv.Emit(name, data)
 		logEvent(name, data)
@@ -69,11 +62,4 @@ func logEvent(name string, data interface{}) {
 	case "license:needed":
 		fmt.Println("MakeMKV license needed: enter it in the web UI")
 	}
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }

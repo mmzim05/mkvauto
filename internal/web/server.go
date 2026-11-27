@@ -18,9 +18,12 @@ import (
 // Once answered, the prompt is dropped from the replay history so a browser
 // that connects later does not show it again.
 var promptEvents = map[string]string{
-	"SubmitDiscType":       "disc:inserted",
 	"SubmitTitleSelection": "title:select",
 	"SubmitLicense":        "license:needed",
+	"SubmitKeyDB":          "keydb:needed",
+	"SubmitMovieChoice":    "tmdb:select",
+	"SubmitArtworkChoice":  "artwork:select",
+	"SubmitOverwrite":      "rip:exists",
 }
 
 // Server exposes a bound Go value and an event stream over HTTP.
@@ -29,6 +32,8 @@ type Server struct {
 	methods map[string]reflect.Method
 	assets  fs.FS
 	hub     *hub
+	// extra holds handlers added with Handle, keyed by mux pattern.
+	extra map[string]http.Handler
 }
 
 // NewServer binds the exported methods of target, except those listed in skip.
@@ -45,12 +50,26 @@ func NewServer(target interface{}, assets fs.FS, skip ...string) *Server {
 			methods[m.Name] = m
 		}
 	}
-	return &Server{target: v, methods: methods, assets: assets, hub: newHub()}
+	return &Server{target: v, methods: methods, assets: assets, hub: newHub(),
+		extra: map[string]http.Handler{}}
+}
+
+// Handle adds a handler for a mux pattern. Call it before ListenAndServe.
+func (s *Server) Handle(pattern string, h http.Handler) {
+	s.extra[pattern] = h
 }
 
 // Emit sends an event to every connected browser and records it for replay.
 func (s *Server) Emit(name string, data interface{}) {
 	s.hub.publish(name, data)
+	// A question the backend stopped waiting for is not shown again.
+	if name == "prompt:expired" {
+		if m, ok := data.(map[string]interface{}); ok {
+			if event, ok := m["event"].(string); ok {
+				s.hub.resolve(event)
+			}
+		}
+	}
 }
 
 // ListenAndServe serves until ctx is cancelled.
@@ -64,6 +83,9 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	})
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.Handle("GET /", http.FileServerFS(s.assets))
+	for pattern, h := range s.extra {
+		mux.Handle(pattern, h)
+	}
 
 	srv := &http.Server{Addr: addr, Handler: mux}
 	go func() {
@@ -88,6 +110,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Write(page)
 }
 
+// maxCallBytes caps a method call's JSON arguments.
+const maxCallBytes = 64 << 20
+
 // handleCall decodes a JSON array of arguments, calls the method and returns its
 // first result as JSON. A non-nil trailing error becomes HTTP 500, which the
 // bridge turns into a rejected promise, as Wails does.
@@ -99,6 +124,8 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Large enough for two uploaded 20 MB images after base64 encoding.
+	r.Body = http.MaxBytesReader(w, r.Body, maxCallBytes)
 	var raw []json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 		http.Error(w, "bad arguments: "+err.Error(), http.StatusBadRequest)
@@ -120,9 +147,6 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := m.Func.Call(args)
-	if event, ok := promptEvents[name]; ok {
-		s.hub.resolve(event)
-	}
 
 	if n := len(out); n > 0 && m.Type.Out(n-1) == reflect.TypeFor[error]() {
 		if err, _ := out[n-1].Interface().(error); err != nil {
@@ -130,6 +154,10 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out = out[:n-1]
+	}
+	// A failed answer (bad license key, bad key file) leaves the prompt up.
+	if event, ok := promptEvents[name]; ok {
+		s.hub.resolve(event)
 	}
 	var result interface{}
 	if len(out) > 0 {

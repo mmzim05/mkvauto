@@ -11,7 +11,9 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/makemkv"
+	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/setup"
 )
 
@@ -48,12 +50,6 @@ func (w *WailsApp) Start(ctx context.Context, emit EmitFunc) {
 	}()
 }
 
-// SubmitDiscType is called when the user picks a preset and transcode preference.
-// The disc type defaults to BluRay; only the preset file matters for encoding.
-func (w *WailsApp) SubmitDiscType(transcode bool, presetFile string) {
-	w.backend.SendDiscType(int(disk.DiscTypeBluRay), transcode, presetFile)
-}
-
 // GetPresetFiles returns the filenames of all .json presets in the configured presets dir.
 func (w *WailsApp) GetPresetFiles() []string {
 	dir := w.cfg.HandBrake.PresetsDir
@@ -78,11 +74,168 @@ func (w *WailsApp) SubmitTitleSelection(titleIDs []int) {
 	w.backend.SendTitleSelection(titleIDs)
 }
 
+// SubmitMovieChoice answers the TMDB match question; 0 means none match.
+func (w *WailsApp) SubmitMovieChoice(movieID int) {
+	w.backend.SendMovieChoice(movieID)
+}
+
+// SubmitOverwrite answers the "already ripped" question: true overwrites
+// the existing rips, false keeps them and skips those titles.
+func (w *WailsApp) SubmitOverwrite(overwrite bool) {
+	w.backend.SendOverwriteChoice(overwrite)
+}
+
+// EncodeRip queues an earlier rip for encoding.
+func (w *WailsApp) EncodeRip(ripID string) error {
+	return w.backend.EncodeRip(ripID)
+}
+
+// ArtworkOptions returns the covers and banners for a TMDB movie.
+func (w *WailsApp) ArtworkOptions(movieID int) (map[string]interface{}, error) {
+	return w.backend.ArtworkOptions(movieID)
+}
+
+// SetRipMovie names an earlier rip after a TMDB movie and saves its
+// artwork; uploads (base64 in JSON) win over TMDB paths.
+func (w *WailsApp) SetRipMovie(ripID string, movieID int, poster,
+	backdrop string, posterUpload, backdropUpload []byte) error {
+	return w.backend.SetRipMovie(ripID, movieID, model.ArtworkChoice{
+		Poster:         poster,
+		Backdrop:       backdrop,
+		PosterUpload:   posterUpload,
+		BackdropUpload: backdropUpload,
+	})
+}
+
+// EjectDrive opens a drive's tray, cancelling a rip in progress.
+func (w *WailsApp) EjectDrive(driveID string) error {
+	return w.backend.EjectDrive(driveID)
+}
+
+// SystemCheck lists what this machine needs and what is missing.
+func (w *WailsApp) SystemCheck() []setup.Check {
+	return w.backend.SystemCheck()
+}
+
+// FixSystem repairs one failing check and returns the checks again.
+func (w *WailsApp) FixSystem(id string) ([]setup.Check, error) {
+	return w.backend.FixSystem(id)
+}
+
+// QueueFile queues a loose video file for encoding into outputDir.
+func (w *WailsApp) QueueFile(path, outputDir string) error {
+	return w.backend.QueueFile(path, outputDir)
+}
+
+// CreateWorkerJoinCode returns a one-time code for adding an encode worker.
+func (w *WailsApp) CreateWorkerJoinCode() string {
+	return w.backend.CreateWorkerJoinCode()
+}
+
+// GetWorkers lists the encode workers.
+func (w *WailsApp) GetWorkers() []app.WorkerInfo {
+	return w.backend.GetWorkers()
+}
+
+// UpdateWorker saves a worker's name, colour, core settings and whether it
+// takes jobs.
+func (w *WailsApp) UpdateWorker(id string, s app.WorkerSettings) error {
+	return w.backend.UpdateWorker(id, s)
+}
+
+// RevokeWorker removes an encode worker; its job goes back to the queue.
+func (w *WailsApp) RevokeWorker(id string) error {
+	return w.backend.RevokeWorker(id)
+}
+
+// WorkerListen is the address encode workers connect to ("" when off).
+func (w *WailsApp) WorkerListen() string {
+	return w.backend.WorkerListen()
+}
+
+// PauseRip suspends the rip on a drive.
+func (w *WailsApp) PauseRip(driveID string) error {
+	return w.backend.PauseRip(driveID)
+}
+
+// ResumeRip continues a paused rip.
+func (w *WailsApp) ResumeRip(driveID string) error {
+	return w.backend.ResumeRip(driveID)
+}
+
+// PauseAll pauses encoding and every rip; ResumeAll undoes it.
+func (w *WailsApp) PauseAll() {
+	w.backend.PauseAll()
+}
+
+// ResumeAll resumes encoding and every paused rip.
+func (w *WailsApp) ResumeAll() {
+	w.backend.ResumeAll()
+}
+
+// DeleteMovie deletes a ripped movie's folder from disk.
+func (w *WailsApp) DeleteMovie(id string) error {
+	return w.backend.DeleteMovie(id)
+}
+
+// RemoveQueueItem takes an item off the encode list (files are kept).
+func (w *WailsApp) RemoveQueueItem(id string) error {
+	return w.backend.RemoveQueueItem(id)
+}
+
+// GetLogs returns log lines of a drive, an encode ("encode:<id>") or all.
+func (w *WailsApp) GetLogs(source string) []string {
+	return w.backend.GetLogs(source)
+}
+
+// GetMovieLog returns the rip log saved with a ripped movie.
+func (w *WailsApp) GetMovieLog(id string) ([]string, error) {
+	return w.backend.GetMovieLog(id)
+}
+
+// SetDriveMovie names the disc being ripped on a drive after a TMDB movie.
+func (w *WailsApp) SetDriveMovie(driveID string, movieID int, poster,
+	backdrop string, posterUpload, backdropUpload []byte) error {
+	return w.backend.SetDriveMovie(driveID, movieID, model.ArtworkChoice{
+		Poster:         poster,
+		Backdrop:       backdrop,
+		PosterUpload:   posterUpload,
+		BackdropUpload: backdropUpload,
+	})
+}
+
+// SearchTMDB searches TMDB by name for the movie dialog's search box.
+func (w *WailsApp) SearchTMDB(query string) ([]model.MovieCandidate, error) {
+	return w.backend.SearchTMDB(query)
+}
+
+// SubmitArtworkChoice answers the artwork question with TMDB image paths,
+// or with the user's own images (base64 in JSON), which take precedence.
+func (w *WailsApp) SubmitArtworkChoice(poster, backdrop string,
+	posterUpload, backdropUpload []byte) {
+	w.backend.SendArtworkChoice(model.ArtworkChoice{
+		Poster:         poster,
+		Backdrop:       backdrop,
+		PosterUpload:   posterUpload,
+		BackdropUpload: backdropUpload,
+	})
+}
+
+// HasKeyDB reports whether MakeMKV has a KEYDB.cfg, which 4K UHD discs
+// need for their decryption keys.
+func (w *WailsApp) HasKeyDB() bool {
+	return makemkv.HasKeyDB()
+}
+
+// SubmitKeyDB installs an uploaded KEYDB.cfg (base64 in JSON).
+func (w *WailsApp) SubmitKeyDB(data []byte) error {
+	return w.backend.InstallKeyDB(data)
+}
+
 // SubmitLicense submits a MakeMKV license key.
 func (w *WailsApp) SubmitLicense(key string) error {
 	if w.backend != nil {
-		w.backend.SendLicense(key)
-		return nil
+		return w.backend.SaveLicense(key)
 	}
 	return makemkv.SetKey(key)
 }
@@ -92,6 +245,11 @@ func (w *WailsApp) CancelRip(driveID string) {
 	w.backend.SendCancelRip(driveID)
 }
 
+// RetryScan scans the disc in a drive again after a failed scan.
+func (w *WailsApp) RetryScan(driveID string) error {
+	return w.backend.RetryScan(driveID)
+}
+
 // ScanForMissing triggers a scan of raw_dir for files missing encoded versions.
 func (w *WailsApp) ScanForMissing() {
 	w.backend.SendScanRequest()
@@ -99,12 +257,12 @@ func (w *WailsApp) ScanForMissing() {
 
 // PauseEncode pauses the current encode.
 func (w *WailsApp) PauseEncode() {
-	w.backend.SendWorkerControl(encode.WorkerPause)
+	w.backend.PauseEncode()
 }
 
 // ResumeEncode resumes a paused encode.
 func (w *WailsApp) ResumeEncode() {
-	w.backend.SendWorkerControl(encode.WorkerResume)
+	w.backend.ResumeEncode()
 }
 
 // StopEncode stops the current encode (marks as failed, keeps in queue).
@@ -206,6 +364,11 @@ func (w *WailsApp) UpdateSettings(skipPrompt bool, defaultTranscode bool) {
 // GetQueueItems returns all items currently in the encode queue.
 func (w *WailsApp) GetQueueItems() []*encode.QueueItem {
 	return w.backend.GetQueueItems()
+}
+
+// GetRippedMovies lists the movie folders in the library.
+func (w *WailsApp) GetRippedMovies() ([]library.Movie, error) {
+	return w.backend.GetRippedMovies()
 }
 
 // GetConfig returns all config fields for the frontend settings form.

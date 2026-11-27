@@ -8,24 +8,31 @@ import (
 
 const (
 	// ioctl constants for CD/DVD drive
-	CDROM_DRIVE_STATUS = 0x5326
-	CDS_NO_INFO        = 0
-	CDS_NO_DISC        = 1
-	CDS_TRAY_OPEN      = 2
+	CDROM_DRIVE_STATUS  = 0x5326
+	CDS_NO_INFO         = 0
+	CDS_NO_DISC         = 1
+	CDS_TRAY_OPEN       = 2
 	CDS_DRIVE_NOT_READY = 3
-	CDS_DISC_OK        = 4
+	CDS_DISC_OK         = 4
 )
 
 type Detector struct {
-	devicePath string
+	devicePath   string
 	pollInterval time.Duration
+	// settle is how long a newly seen disc must stay before it counts.
+	settle time.Duration
+	// status reads the drive state; tests replace it.
+	status func() (int, error)
 }
 
 func NewDetector(devicePath string) *Detector {
-	return &Detector{
+	d := &Detector{
 		devicePath:   devicePath,
 		pollInterval: 2 * time.Second,
+		settle:       2 * time.Second,
 	}
+	d.status = d.checkDriveStatus
+	return d
 }
 
 // Start begins monitoring for disc insertion
@@ -36,7 +43,11 @@ func (d *Detector) Start(ctx context.Context) <-chan DetectedDisc {
 	go func() {
 		defer close(ch)
 
-		lastStatus := CDS_NO_DISC
+		// armed is true until a disc is reported, and becomes true again
+		// only when the disc is really gone (no disc or tray open). Brief
+		// "not ready" states while MakeMKV uses the drive must not count as a
+		// new insertion, or a failed disc would be rescanned over and over.
+		armed := true
 
 		ticker := time.NewTicker(d.pollInterval)
 		defer ticker.Stop()
@@ -46,20 +57,27 @@ func (d *Detector) Start(ctx context.Context) <-chan DetectedDisc {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				status, err := d.checkDriveStatus()
+				status, err := d.status()
 				if err != nil {
 					// Drive not accessible, continue polling
 					continue
 				}
 
-				// Detect transition from no disc to disc present
-				if lastStatus != CDS_DISC_OK && status == CDS_DISC_OK {
+				if status == CDS_NO_DISC || status == CDS_TRAY_OPEN {
+					if !armed {
+						// The disc we reported is gone.
+						ch <- DetectedDisc{Device: d.devicePath, Removed: true}
+					}
+					armed = true
+				}
+				if armed && status == CDS_DISC_OK {
 					// Disc inserted! Wait a moment for it to settle
-					time.Sleep(2 * time.Second)
+					time.Sleep(d.settle)
 
 					// Verify disc is still there
-					status, err = d.checkDriveStatus()
+					status, err = d.status()
 					if err == nil && status == CDS_DISC_OK {
+						armed = false
 						ch <- DetectedDisc{
 							Device: d.devicePath,
 							// Name and DiscType will be populated by MakeMKV scan
@@ -67,7 +85,6 @@ func (d *Detector) Start(ctx context.Context) <-chan DetectedDisc {
 					}
 				}
 
-				lastStatus = status
 			}
 		}
 	}()

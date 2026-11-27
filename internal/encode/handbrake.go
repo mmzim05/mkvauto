@@ -2,6 +2,7 @@ package encode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -59,7 +60,8 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 		for {
 			n, err := ptmx.Read(buf)
 			if err != nil {
-				if err != io.EOF {
+				// Linux reports the end of a PTY as EIO.
+				if err != io.EOF && !errors.Is(err, syscall.EIO) {
 					if logCh != nil {
 						select {
 						case logCh <- fmt.Sprintf("[PTY-ERROR] %v", err):
@@ -150,6 +152,9 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 // HandBrakeCLI in place, so pause/resume signals still reach it.
 func (hb *HandBrake) command(item *QueueItem) (string, []string) {
 	args := hb.buildArgs(item)
+	if cpus := hb.config.HandBrake.CPUs; cpus != "" {
+		return "taskset", append([]string{"-c", cpus, hb.config.HandBrake.BinaryPath}, args...)
+	}
 	cores := hb.config.HandBrake.Threads
 	if cores <= 0 {
 		return hb.config.HandBrake.BinaryPath, args
@@ -173,22 +178,18 @@ func (hb *HandBrake) buildArgs(item *QueueItem) []string {
 		"-o", item.DestPath,
 	}
 
-	if item.PresetFile != "" {
+	if item.Settings != nil {
+		profile := hb.profileFor(item.DiscType)
+		args = append(args, item.Settings.Args(profile.AudioLanguages,
+			profile.SubtitleLanguages)...)
+	} else if item.PresetFile != "" {
 		presetPath := item.PresetFile
 		if hb.config.HandBrake.PresetsDir != "" {
 			presetPath = hb.config.HandBrake.PresetsDir + "/" + item.PresetFile
 		}
 		args = append(args, "--preset-import-file", presetPath)
 	} else {
-		var profile config.HandBrakeProfile
-		switch item.DiscType {
-		case disk.DiscTypeBluRay:
-			profile = hb.config.HandBrake.BluRay
-		case disk.DiscTypeUHD4K:
-			profile = hb.config.HandBrake.UHD4K
-		default:
-			profile = hb.config.HandBrake.DVD
-		}
+		profile := hb.profileFor(item.DiscType)
 
 		if profile.PresetFile != "" {
 			presetPath := profile.PresetFile
@@ -216,6 +217,18 @@ func (hb *HandBrake) buildArgs(item *QueueItem) []string {
 	}
 
 	return args
+}
+
+// profileFor returns the configured profile for a disc type.
+func (hb *HandBrake) profileFor(discType disk.DiscType) config.HandBrakeProfile {
+	switch discType {
+	case disk.DiscTypeBluRay:
+		return hb.config.HandBrake.BluRay
+	case disk.DiscTypeUHD4K:
+		return hb.config.HandBrake.UHD4K
+	default:
+		return hb.config.HandBrake.DVD
+	}
 }
 
 // Pause pauses the HandBrake process

@@ -1,0 +1,128 @@
+package setup
+
+import (
+	"github.com/mmzim/mkvauto/internal/config"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestModuleLoadsAtBoot(t *testing.T) {
+	dir := t.TempDir()
+	old := modulesLoadDirs
+	modulesLoadDirs = []string{dir}
+	defer func() { modulesLoadDirs = old }()
+
+	if moduleLoadsAtBoot("sg") {
+		t.Fatal("empty folder reported sg as loaded at boot")
+	}
+	os.WriteFile(filepath.Join(dir, "other.conf"), []byte("# comment\nloop\n"), 0644)
+	if moduleLoadsAtBoot("sg") {
+		t.Fatal("a file naming another module counted")
+	}
+	os.WriteFile(filepath.Join(dir, "sg.conf"), []byte("# sg\n  sg  \n"), 0644)
+	if !moduleLoadsAtBoot("sg") {
+		t.Fatal("sg.conf not found")
+	}
+}
+
+func TestModuleCheckStates(t *testing.T) {
+	mods, conf := t.TempDir(), t.TempDir()
+	oldMods, oldConf := sysModuleDir, modulesLoadDirs
+	sysModuleDir, modulesLoadDirs = mods, []string{conf}
+	defer func() { sysModuleDir, modulesLoadDirs = oldMods, oldConf }()
+
+	c := moduleCheck(true)
+	if c.OK || !strings.Contains(c.Fix, "modprobe sg") {
+		t.Fatalf("module not loaded: %+v", c)
+	}
+	os.MkdirAll(filepath.Join(mods, "sg"), 0755)
+	if inContainer() {
+		t.Skip("running in a container: boot persistence is not checked there")
+	}
+	c = moduleCheck(true)
+	if c.OK || !strings.Contains(c.Detail, "gone after a restart") {
+		t.Fatalf("loaded but not persistent: %+v", c)
+	}
+	os.WriteFile(filepath.Join(conf, "sg.conf"), []byte("sg\n"), 0644)
+	if c = moduleCheck(true); !c.OK {
+		t.Fatalf("loaded and persistent: %+v", c)
+	}
+}
+
+func TestDriveChecks(t *testing.T) {
+	dir := t.TempDir()
+	readable := filepath.Join(dir, "sr0")
+	os.WriteFile(readable, nil, 0644)
+	locked := filepath.Join(dir, "sr1")
+	os.WriteFile(locked, nil, 0000)
+	checks := driveChecks([]string{readable, locked, filepath.Join(dir, "sr9")})
+	if !checks[0].OK {
+		t.Errorf("readable drive failed: %+v", checks[0])
+	}
+	if os.Geteuid() != 0 && checks[1].OK {
+		t.Errorf("unreadable drive passed: %+v", checks[1])
+	}
+	if checks[2].OK || !strings.Contains(checks[2].Detail, "does not exist") {
+		t.Errorf("missing drive: %+v", checks[2])
+	}
+}
+
+func TestPackageCommands(t *testing.T) {
+	arch := distroInfo{ID: "endeavouros", IDLike: "arch"}
+	if got := strings.Join(arch.packageCommand("handbrake"), " "); got != "pacman -S --needed --noconfirm handbrake-cli" {
+		t.Errorf("arch handbrake: %q", got)
+	}
+	if arch.packageCommand("makemkv") != nil {
+		t.Error("makemkv is not in the distribution repositories")
+	}
+	ubuntu := distroInfo{ID: "ubuntu", IDLike: "debian"}
+	if got := ubuntu.installHint("ffmpeg"); got != "sudo apt-get install -y ffmpeg" {
+		t.Errorf("ubuntu ffmpeg hint: %q", got)
+	}
+	if !strings.Contains(arch.installHint("makemkv"), "yay") {
+		t.Error("arch makemkv hint should name the AUR")
+	}
+	if (distroInfo{}).packageCommand("handbrake") != nil {
+		t.Error("unknown distribution got an install command")
+	}
+}
+
+func TestEnsureConfigWritesDefaultsOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "config.yaml")
+	created, err := EnsureConfig(path, Defaults{RawDir: "/r", EncodedDir: "/e", Drives: []string{"/dev/sr0", "/dev/sr1"}})
+	if err != nil || !created {
+		t.Fatalf("first run: created %v, %v", created, err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{`raw_dir: "/r"`, `encoded_dir: "/e"`, `- "/dev/sr1"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("config lacks %q:\n%s", want, data)
+		}
+	}
+	os.WriteFile(path, []byte("raw_dir: kept\n"), 0644)
+	if created, _ := EnsureConfig(path, Defaults{}); created {
+		t.Error("existing config was replaced")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "raw_dir: kept\n" {
+		t.Errorf("existing config changed: %s", data)
+	}
+}
+
+func TestDefaultConfigLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if _, err := EnsureConfig(path, Defaults{RawDir: "/r", EncodedDir: "/e", Drives: []string{"/dev/sr0", "/dev/sr1"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("the generated config does not load: %v", err)
+	}
+	if got := cfg.Drive.GetPaths(); len(got) != 2 || got[1] != "/dev/sr1" {
+		t.Errorf("drives = %v, want both", got)
+	}
+	if cfg.RawDir != "/r" || cfg.EncodedDir != "/e" {
+		t.Errorf("dirs = %q, %q", cfg.RawDir, cfg.EncodedDir)
+	}
+}

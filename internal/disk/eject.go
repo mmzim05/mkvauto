@@ -4,22 +4,34 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 const (
-	CDROMEJECT = 0x5309 // ioctl command to eject CD/DVD
+	CDROMEJECT    = 0x5309 // ioctl command to eject CD/DVD
+	CDROMLOCKDOOR = 0x5329 // ioctl command to lock (1) or unlock (0) the tray
 )
 
-// Eject ejects the disc from the specified device
+// Eject ejects the disc from the specified device and checks that the
+// tray really opened: the eject calls can report success while a disc the
+// desktop mounted stays in.
 func Eject(devicePath string) error {
 	// Try using the eject command first (more reliable)
-	cmd := exec.Command("eject", devicePath)
-	if err := cmd.Run(); err == nil {
-		return nil
+	if err := exec.Command("eject", devicePath).Run(); err != nil {
+		// Fallback to ioctl if eject command fails
+		if err := ejectViaIoctl(devicePath); err != nil {
+			return err
+		}
 	}
-
-	// Fallback to ioctl if eject command fails
-	return ejectViaIoctl(devicePath)
+	d := NewDetector(devicePath)
+	for i := 0; i < 10; i++ {
+		if status, err := d.status(); err == nil && status != CDS_DISC_OK {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return fmt.Errorf("the disc did not eject; it may be mounted by the " +
+		"desktop (turn off auto-mounting for optical drives)")
 }
 
 // ejectViaIoctl uses ioctl system call to eject the disc
@@ -29,6 +41,10 @@ func ejectViaIoctl(devicePath string) error {
 		return fmt.Errorf("failed to open device: %w", err)
 	}
 	defer syscall.Close(fd)
+
+	// MakeMKV may leave the tray locked; unlock it first (errors ignored:
+	// some drives do not support locking).
+	syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(CDROMLOCKDOOR), 0)
 
 	_, _, errno := syscall.Syscall(
 		syscall.SYS_IOCTL,

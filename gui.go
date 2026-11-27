@@ -15,11 +15,12 @@ import (
 )
 
 // prepare runs the interactive first-run wizard, or offers to install missing deps.
+// prepare never asks anything on the terminal (the app may have been
+// started from a menu): a missing config gets defaults, and missing
+// programs or drive access are reported inside the window.
 func prepare(configPath string) error {
-	if !setup.ConfigExists(configPath) {
-		return setup.RunWizard(configPath)
-	}
-	return setup.CheckAndInstallDeps()
+	_, err := setup.EnsureConfig(configPath, setup.Defaults{})
+	return err
 }
 
 // run opens the desktop window.
@@ -29,7 +30,8 @@ func run(app *ui.WailsApp, assets fs.FS) error {
 		Width:  1280,
 		Height: 900,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:  assets,
+			Handler: ui.ArtworkHandler(app),
 		},
 		BackgroundColour: &options.RGBA{R: 18, G: 18, B: 18, A: 255},
 		OnStartup: func(ctx context.Context) {

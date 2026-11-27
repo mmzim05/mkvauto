@@ -1,7 +1,6 @@
 package main
 
 import (
-	"embed"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -17,12 +16,25 @@ import (
 	"github.com/mmzim/mkvauto/internal/ui"
 )
 
-//go:embed all:frontend
-var frontendFS embed.FS
-
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "worker" {
+		if err := runWorker(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Worker: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if len(os.Args) > 2 && os.Args[1] == "analyze" {
+		if err := runAnalyze(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Analyze: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	addFile := flag.String("add", "", "Add a file to the encoding queue (path to MKV file)")
-	addDiscType := flag.String("type", "auto", "Disc type for added file: bluray, dvd, or auto (default: auto)")
+	addDiscType := flag.String("type", "auto", "Disc type for added file: bluray, dvd, uhd, or auto (default: auto)")
 	addOutput := flag.String("output", "", "Output path for encoded file (default: same directory with _encoded suffix)")
 	flag.Parse()
 
@@ -56,7 +68,7 @@ func main() {
 		return
 	}
 
-	assets, err := fs.Sub(frontendFS, "frontend")
+	assets, err := frontendAssets()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load frontend assets: %v\n", err)
 		os.Exit(1)
@@ -84,6 +96,8 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		discType = disk.DiscTypeBluRay
 	case "dvd":
 		discType = disk.DiscTypeDVD
+	case "uhd", "uhd4k", "4k":
+		discType = disk.DiscTypeUHD4K
 	case "auto":
 		info, err := os.Stat(absSourcePath)
 		if err != nil {
@@ -95,7 +109,7 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 			discType = disk.DiscTypeDVD
 		}
 	default:
-		return fmt.Errorf("invalid disc type: %s (use bluray, dvd, or auto)", discTypeStr)
+		return fmt.Errorf("invalid disc type: %s (use bluray, dvd, uhd or auto)", discTypeStr)
 	}
 
 	var absOutputPath string
@@ -109,7 +123,12 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		base := filepath.Base(absSourcePath)
 		ext := filepath.Ext(base)
 		nameWithoutExt := strings.TrimSuffix(base, ext)
-		absOutputPath = filepath.Join(dir, nameWithoutExt+"_encoded"+ext)
+		if movie, ok := strings.CutSuffix(nameWithoutExt, " - Raw"); ok {
+			// A library rip: its encode goes next to it as a second version.
+			absOutputPath = filepath.Join(dir, movie+" - Encoded"+ext)
+		} else {
+			absOutputPath = filepath.Join(dir, nameWithoutExt+"_encoded"+ext)
+		}
 	}
 
 	item := &encode.QueueItem{
@@ -143,4 +162,34 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 	fmt.Printf("  Type: %s\n", discType.String())
 
 	return nil
+}
+
+// webDirs are the folders the page (index.html, app.js, style.css) is read
+// from, in order: "frontend" next to the program (a build in the repo), a
+// per-user install, then the system install.
+func webDirs() []string {
+	dirs := []string{}
+	if exe, err := os.Executable(); err == nil {
+		if exe, err = filepath.EvalSymlinks(exe); err == nil {
+			dirs = append(dirs, filepath.Join(filepath.Dir(exe), "frontend"))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".local", "share", "mkvauto", "web"))
+	}
+	return append(dirs, "/usr/share/mkvauto/web")
+}
+
+// frontendAssets returns the page for the desktop window and the web
+// server. It is read from disk on every request, so page changes go live
+// on a reload; only Go changes need a rebuild.
+func frontendAssets() (fs.FS, error) {
+	dirs := webDirs()
+	for _, dir := range dirs {
+		if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
+			fmt.Printf("Serving the page from %s\n", dir)
+			return os.DirFS(dir), nil
+		}
+	}
+	return nil, fmt.Errorf("no index.html in %s", strings.Join(dirs, " or "))
 }

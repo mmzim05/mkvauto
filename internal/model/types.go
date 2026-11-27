@@ -25,3 +25,28 @@ type TranscodeSettingsMsg struct {
 	SkipPrompt bool
 	Default    bool
 }
+
+// MovieCandidate is one TMDB search result offered for a disc.
+type MovieCandidate struct {
+	ID        int    `json:"id"`
+	Title     string `json:"title"`
+	Year      string `json:"year"`
+	Overview  string `json:"overview"`
+	PosterURL string `json:"posterURL"`
+}
+
+// ArtworkOption is one TMDB image offered for a movie: Path identifies it,
+// URL is a thumbnail to show.
+type ArtworkOption struct {
+	Path string `json:"path"`
+	URL  string `json:"url"`
+}
+
+// ArtworkChoice is the cover and backdrop the user picked: a TMDB path, or
+// the user's own image (an upload wins over a path).
+type ArtworkChoice struct {
+	Poster         string `json:"poster"`
+	Backdrop       string `json:"backdrop"`
+	PosterUpload   []byte `json:"posterUpload"`
+	BackdropUpload []byte `json:"backdropUpload"`
+}

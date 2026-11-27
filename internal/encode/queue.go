@@ -1,6 +1,9 @@
 package encode
 
 import (
+	"errors"
+	"fmt"
+	"github.com/mmzim/mkvauto/internal/profile"
 	"sync"
 	"time"
 
@@ -35,21 +38,46 @@ func (s ItemStatus) String() string {
 }
 
 type QueueItem struct {
-	ID          string           `json:"id"`
-	SourcePath  string           `json:"source_path"`
-	DestPath    string           `json:"dest_path"`
-	DiscType    disk.DiscType    `json:"disc_type"`
-	DiscName    string           `json:"disc_name"`
-	TitleName   string           `json:"title_name"`
-	PresetFile  string           `json:"preset_file,omitempty"`  // user-chosen preset filename
-	PresetLabel string           `json:"preset_label,omitempty"` // display name (filename without .json)
-	Status      ItemStatus       `json:"status"`
-	Progress    float64          `json:"progress"`
-	CreatedAt   time.Time        `json:"created_at"`
-	StartedAt   *time.Time       `json:"started_at,omitempty"`
-	CompletedAt *time.Time       `json:"completed_at,omitempty"`
-	Error       string           `json:"error,omitempty"`
+	ID          string        `json:"id"`
+	SourcePath  string        `json:"source_path"`
+	DestPath    string        `json:"dest_path"`
+	DiscType    disk.DiscType `json:"disc_type"`
+	DiscName    string        `json:"disc_name"`
+	TitleName   string        `json:"title_name"`
+	PresetFile  string        `json:"preset_file,omitempty"`  // user-chosen preset filename
+	PresetLabel string        `json:"preset_label,omitempty"` // display name (filename without .json)
+	Status      ItemStatus    `json:"status"`
+	Progress    float64       `json:"progress"`
+	CreatedAt   time.Time     `json:"created_at"`
+	StartedAt   *time.Time    `json:"started_at,omitempty"`
+	CompletedAt *time.Time    `json:"completed_at,omitempty"`
+	Error       string        `json:"error,omitempty"`
+	// Artwork is the movie's artwork folder under encoded_dir, if any.
+	Artwork string `json:"artwork,omitempty"`
+	// MovieTitle is the TMDB movie ("Title (Year)"), if one was matched.
+	MovieTitle string `json:"movie_title,omitempty"`
+	// Worker is the remote encode worker holding the item (its ID and
+	// name), empty when this machine encodes it. LeaseUntil is when the
+	// item goes back to the queue unless the worker checks in again.
+	Worker     string     `json:"worker,omitempty"`
+	WorkerName string     `json:"worker_name,omitempty"`
+	LeaseUntil *time.Time `json:"lease_until,omitempty"`
+	// Settings are the encoder settings the profile selector chose for
+	// this movie; nil means the configured HandBrake preset is used.
+	// Analyzing is true while the movie is being inspected: the item
+	// cannot be claimed until its settings are in.
+	Settings  *profile.Settings `json:"profile,omitempty"`
+	Analyzing bool              `json:"analyzing,omitempty"`
+	// Clip marks a loose file queued with QueueFile (not a ripped movie).
+	Clip bool `json:"clip,omitempty"`
+	// Stage is what a remote worker is doing: "downloading", "encoding"
+	// or "uploading". Progress is the percentage within that stage.
+	Stage string `json:"stage,omitempty"`
 }
+
+// ErrNotYours is returned when a worker reports on an item it no longer
+// holds (it was stopped, removed, or handed to someone else).
+var ErrNotYours = errors.New("this job is no longer assigned to you")
 
 type Queue struct {
 	items       []*QueueItem
@@ -83,6 +111,7 @@ func (q *Queue) LoadState() error {
 			item.Status = StatusQueued
 			item.Progress = 0
 			item.StartedAt = nil
+			item.clearWorker()
 		}
 	}
 
@@ -111,6 +140,57 @@ func (q *Queue) Add(item *QueueItem) error {
 	return q.persistence.Save(q.items)
 }
 
+// Relocate points the queue items made from oldSource at a renamed movie
+// (new raw and encode paths, movie title and artwork folder). It refuses
+// while such an item is encoding, since HandBrake has the files open.
+func (q *Queue) Relocate(oldSource, newSource, newDest, movieTitle,
+	artwork string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.SourcePath == oldSource && item.Status == StatusEncoding {
+			return fmt.Errorf("%s is encoding right now; try again when it is done",
+				item.TitleName)
+		}
+	}
+	for _, item := range q.items {
+		if item.SourcePath == oldSource {
+			item.SourcePath = newSource
+			item.DestPath = newDest
+			item.MovieTitle = movieTitle
+			item.Artwork = artwork
+		}
+	}
+	return q.persistence.Save(q.items)
+}
+
+// IsEncoding reports whether an item made from sourcePath is encoding.
+func (q *Queue) IsEncoding(sourcePath string) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, item := range q.items {
+		if item.SourcePath == sourcePath && item.Status == StatusEncoding {
+			return true
+		}
+	}
+	return false
+}
+
+// HasActiveSource reports whether a queued, encoding or paused item has
+// this source. Finished and failed items do not count, so a movie whose
+// encode was deleted or failed can be queued again.
+func (q *Queue) HasActiveSource(sourcePath string) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, item := range q.items {
+		if item.SourcePath == sourcePath &&
+			item.Status != StatusComplete && item.Status != StatusFailed {
+			return true
+		}
+	}
+	return false
+}
+
 // HasSourcePath checks if an item with the given source path already exists in the queue
 func (q *Queue) HasSourcePath(sourcePath string) bool {
 	q.mu.RLock()
@@ -124,18 +204,176 @@ func (q *Queue) HasSourcePath(sourcePath string) bool {
 	return false
 }
 
+// SetProfile stores the settings chosen for an item and lets it be claimed.
+func (q *Queue) SetProfile(id string, s *profile.Settings) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.ID == id {
+			item.Settings = s
+			item.Analyzing = false
+			if s != nil {
+				item.PresetLabel = s.Class
+			}
+			return q.persistence.Save(q.items)
+		}
+	}
+	return fmt.Errorf("item %s not found", id)
+}
+
 // GetNext returns the next queued item, or nil if none available
 func (q *Queue) GetNext() *QueueItem {
+	return q.Claim("", "", 0)
+}
+
+// Claim hands the first queued item to an encoder and marks it encoding in
+// one step, so two encoders never get the same item. worker is "" for this
+// machine; a remote worker gets a lease it must renew with Heartbeat.
+func (q *Queue) Claim(worker, workerName string, lease time.Duration) *QueueItem {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for _, item := range q.items {
-		if item.Status == StatusQueued {
+		if item.Status != StatusQueued || item.Analyzing {
+			continue
+		}
+		now := time.Now()
+		item.Status = StatusEncoding
+		item.StartedAt = &now
+		item.Progress = 0
+		item.Error = ""
+		item.Worker = worker
+		item.WorkerName = workerName
+		if worker != "" {
+			until := now.Add(lease)
+			item.LeaseUntil = &until
+			item.Stage = "downloading"
+		}
+		q.persistence.Save(q.items)
+		copied := *item
+		return &copied
+	}
+	return nil
+}
+
+// Heartbeat renews a remote worker's lease on an item and records its
+// progress. It returns ErrNotYours if the worker no longer holds the item.
+func (q *Queue) Heartbeat(id, worker, stage string, progress float64,
+	lease time.Duration) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item := q.heldBy(id, worker)
+	if item == nil {
+		return ErrNotYours
+	}
+	until := time.Now().Add(lease)
+	item.LeaseUntil = &until
+	if stage != "" {
+		item.Stage = stage
+	}
+	if progress >= 0 {
+		item.Progress = progress
+	}
+	return nil
+}
+
+// Holds reports whether a remote worker still holds an item.
+func (q *Queue) Holds(id, worker string) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.heldBy(id, worker) != nil
+}
+
+// FinishRemote ends a remote worker's item: complete when err is nil,
+// failed otherwise.
+func (q *Queue) FinishRemote(id, worker string, err error) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item := q.heldBy(id, worker)
+	if item == nil {
+		return ErrNotYours
+	}
+	now := time.Now()
+	item.CompletedAt = &now
+	item.LeaseUntil = nil
+	if err != nil {
+		item.Status = StatusFailed
+		item.Error = err.Error()
+	} else {
+		item.Status = StatusComplete
+		item.Progress = 100
+	}
+	return q.persistence.Save(q.items)
+}
+
+// Release puts a remote worker's item back in the queue (the worker is
+// shutting down or gave up before finishing).
+func (q *Queue) Release(id, worker string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item := q.heldBy(id, worker)
+	if item == nil {
+		return ErrNotYours
+	}
+	item.requeue()
+	return q.persistence.Save(q.items)
+}
+
+// ReapExpired puts items whose remote worker stopped checking in back in
+// the queue and returns them.
+func (q *Queue) ReapExpired(now time.Time) []QueueItem {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var reaped []QueueItem
+	for _, item := range q.items {
+		if item.Status == StatusEncoding && item.Worker != "" &&
+			item.LeaseUntil != nil && now.After(*item.LeaseUntil) {
+			reaped = append(reaped, *item)
+			item.requeue()
+		}
+	}
+	if len(reaped) > 0 {
+		q.persistence.Save(q.items)
+	}
+	return reaped
+}
+
+// Get returns a copy of an item.
+func (q *Queue) Get(id string) (QueueItem, bool) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, item := range q.items {
+		if item.ID == id {
+			return *item, true
+		}
+	}
+	return QueueItem{}, false
+}
+
+// heldBy returns the item if it is encoding on that remote worker. The
+// caller holds q.mu.
+func (q *Queue) heldBy(id, worker string) *QueueItem {
+	for _, item := range q.items {
+		if item.ID == id && item.Status == StatusEncoding &&
+			worker != "" && item.Worker == worker {
 			return item
 		}
 	}
-
 	return nil
+}
+
+func (item *QueueItem) requeue() {
+	item.Status = StatusQueued
+	item.Progress = 0
+	item.StartedAt = nil
+	item.clearWorker()
+}
+
+func (item *QueueItem) clearWorker() {
+	item.Worker = ""
+	item.WorkerName = ""
+	item.LeaseUntil = nil
+	item.Stage = ""
 }
 
 // UpdateProgress updates the progress of an item
@@ -227,7 +465,8 @@ func (q *Queue) GetCurrent() *QueueItem {
 	defer q.mu.RUnlock()
 
 	for _, item := range q.items {
-		if item.Status == StatusEncoding {
+		// Remote workers' items are reported through their heartbeats.
+		if item.Status == StatusEncoding && item.Worker == "" {
 			return item
 		}
 	}

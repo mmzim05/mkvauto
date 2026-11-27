@@ -29,6 +29,9 @@ type DetectedDisc struct {
 	Device   string
 	Name     string
 	DiscType DiscType
+	// Removed reports that the disc left the drive (tray opened or empty)
+	// rather than an insertion.
+	Removed bool
 }
 
 // DiscSelection is the user's per-disc answer: transcode?, and which preset to use.

@@ -37,10 +37,18 @@ makemkv:
   # No license key here. If MakeMKV is not activated, the TUI will prompt you
   # on startup and write the key directly to ~/.MakeMKV/settings.conf.
 
+# Address encode workers connect to ("off" disables the worker API).
+# worker_listen: ":8081"
+
 handbrake:
   binary_path: "HandBrakeCLI"
   presets_dir: "/path/to/presets"  # Directory containing HandBrake preset JSON files
   threads: 0                       # CPU cores HandBrake may use (0 = all, e.g. 8 pins it to cores 0-7)
+  # cpus: "0-9"                    # Explicit core list (taskset); wins over threads
+  # auto_profile: true             # Pick encoder settings per movie by inspecting it
+                                   # (also used for any disc type with no preset set)
+  # encoder_preset: "4"            # Override the SVT-AV1 speed the profile picks (0 slowest, 13 fastest)
+  # no_local_encode: true          # This machine only queues and hands out jobs; workers encode
 
   # Blu-ray encoding preset
   # Create presets in HandBrake GUI and export them as JSON to presets_dir
