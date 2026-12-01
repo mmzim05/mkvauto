@@ -129,3 +129,25 @@ TINFO:5,27,0,"title_t05.mkv"`
 		t.Fatalf("titles = %+v, want output file title_t05.mkv", result.Titles)
 	}
 }
+
+func TestParseInfoDiscType(t *testing.T) {
+	cases := []struct {
+		name, size, want string
+	}{
+		{"uhd", "3840x2160", "UHD Blu-ray"},
+		{"bluray", "1920x1080", "Blu-ray"},
+	}
+	for _, tc := range cases {
+		output := `CINFO:1,6209,"Blu-ray disc"
+TINFO:0,9,0,"1:36:02"
+SINFO:0,0,1,6201,"Video"
+SINFO:0,0,19,0,"` + tc.size + `"`
+		result, err := ParseInfo(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.DiscType != tc.want {
+			t.Errorf("%s: DiscType = %q, want %q", tc.name, result.DiscType, tc.want)
+		}
+	}
+}

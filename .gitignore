@@ -1,3 +1,12 @@
 /mkvauto
 cmd/mkvauto/frontend/wailsjs/
 build/bin/
+/internal/tools/bin/*
+!/internal/tools/bin/.gitkeep
+/dist/
+/PKGBUILD
+/pkg/
+/src/
+*.pkg.tar.zst
+.env
+.playwright-mcp/

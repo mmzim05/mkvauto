@@ -29,8 +29,6 @@ func runWorker(args []string) error {
 		"work directory (needs room for one raw rip and its encode)")
 	threads := fs.Int("threads", envInt("MKVAUTO_WORKER_THREADS", max(runtime.NumCPU()-2, 1)),
 		"CPU cores HandBrake may use (0 = all)")
-	cpus := fs.String("cpus", os.Getenv("MKVAUTO_WORKER_CPUS"),
-		"explicit core list for taskset, e.g. 10-19 (wins over --threads)")
 	handbrake := fs.String("handbrake", envOr("MKVAUTO_HANDBRAKE", "HandBrakeCLI"), "HandBrakeCLI binary")
 	fs.Parse(args)
 
@@ -39,7 +37,7 @@ func runWorker(args []string) error {
 	w, err := worker.New(ctx, worker.Options{
 		Server: *server, JoinCode: *join, Name: *name, WorkDir: *dir,
 		StatePath: filepath.Join(*dir, "worker.json"),
-		Threads:   *threads, CPUs: *cpus, HandBrake: *handbrake,
+		Threads:   *threads, HandBrake: *handbrake,
 	})
 	if err != nil {
 		return err

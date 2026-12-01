@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +23,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/notify"
+	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/tmdb"
 )
@@ -32,7 +33,6 @@ type App struct {
 	configPath      string
 	queue           *encode.Queue
 	makemkvClient   *makemkv.Client
-	diskDetectors   []*disk.Detector
 	notifier        notify.Notifier
 	tmdbClient      *tmdb.Client
 	workerControl   chan encode.WorkerControl
@@ -40,6 +40,7 @@ type App struct {
 	movieSelectCh   chan int
 	artworkSelectCh chan model.ArtworkChoice
 	overwriteCh     chan bool
+	promptHoldCh    chan struct{}
 	cancelRipCh     chan string
 	scanRequestCh   chan struct{}
 	licenseRespCh   chan string
@@ -49,11 +50,18 @@ type App struct {
 	logs            *logStore
 	cluster         *cluster
 	driveRipsMu     sync.Mutex
-	driveRips       map[string]*driveRip
+	// renameMu serializes movie renames: two edits of one movie at once
+	// would race on its folder.
+	renameMu  sync.Mutex
+	driveRips map[string]*driveRip
 	// rescanCh carries manual retries; they go through the same path as an
 	// inserted disc, so they never block or duplicate a detector scan.
 	rescanCh       chan disk.DetectedDisc
 	activeDrivesMu sync.Mutex
+	power          powerPlan
+	update         updater
+	drivesMu       sync.Mutex
+	drives         map[string]bool // connected optical drives (watchDrives)
 	interactionMu  sync.Mutex
 	scanMu         sync.Mutex
 	logFile        *os.File
@@ -65,17 +73,11 @@ func New(cfg *config.Config, configPath string) *App {
 	stateDir := filepath.Join(homeDir, ".mkvauto")
 	statePath := filepath.Join(stateDir, "queue.json")
 
-	var detectors []*disk.Detector
-	for _, path := range cfg.Drive.GetPaths() {
-		detectors = append(detectors, disk.NewDetector(path))
-	}
-
 	return &App{
 		config:        cfg,
 		configPath:    configPath,
 		queue:         encode.NewQueue(statePath),
 		makemkvClient: makemkv.NewClient(cfg.MakeMKV.BinaryPath),
-		diskDetectors: detectors,
 		notifier: notify.NewMulti(
 			notify.NewDiscordWebhook(cfg.DiscordWebhook),
 			notify.NewNtfy(cfg.NtfyURL),
@@ -86,12 +88,14 @@ func New(cfg *config.Config, configPath string) *App {
 		movieSelectCh:   make(chan int, 1),
 		artworkSelectCh: make(chan model.ArtworkChoice, 1),
 		overwriteCh:     make(chan bool, 1),
+		promptHoldCh:    make(chan struct{}, 1),
 		cancelRipCh:     make(chan string, 1),
 		scanRequestCh:   make(chan struct{}, 1),
 		licenseRespCh:   make(chan string, 1),
 		presetAssignCh:  make(chan model.PresetAssignment, 1),
 		settingsCh:      make(chan model.TranscodeSettingsMsg, 1),
 		activeDrives:    make(map[string]bool),
+		drives:          make(map[string]bool),
 		logs:            newLogStore(),
 		cluster:         newCluster(filepath.Join(stateDir, "workers.json")),
 		driveRips:       map[string]*driveRip{},
@@ -139,12 +143,6 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 		return fmt.Errorf("failed to load queue state: %w", err)
 	}
 	a.logSystemProblems()
-	// Items that were being inspected when the app stopped start over.
-	for _, item := range a.queue.GetAll() {
-		if item.Analyzing {
-			go a.chooseProfile(item.ID, item.SourcePath, item.DiscType, 0, item.Clip)
-		}
-	}
 
 	logPath := filepath.Join(homeDir, ".mkvauto", "mkvauto.log")
 	os.MkdirAll(filepath.Dir(logPath), 0755)
@@ -179,9 +177,12 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 		fmt.Fprintf(logFile, "encoded_dir %s → %s\n", a.config.EncodedDir, resolved)
 		a.config.EncodedDir = resolved
 	}
+	a.removeLeftovers()
 
-	if err := os.MkdirAll(a.config.RawDir, 0755); err != nil {
-		return fmt.Errorf("failed to create raw_dir %s: %w", a.config.RawDir, err)
+	if a.config.RawDir != "" {
+		if err := os.MkdirAll(a.config.RawDir, 0755); err != nil {
+			return fmt.Errorf("failed to create raw_dir %s: %w", a.config.RawDir, err)
+		}
 	}
 	if err := os.MkdirAll(a.config.EncodedDir, 0755); err != nil {
 		return fmt.Errorf("failed to create encoded_dir %s: %w", a.config.EncodedDir, err)
@@ -191,16 +192,10 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	logCh := make(chan string, 100)
 	go a.startEncodingWorker(ctx, progressCh, logCh)
 
-	diskCh := a.startDetectors(ctx)
-
-	// Emit startup cards for all configured drives immediately.
-	go func() {
-		for _, path := range a.config.Drive.GetPaths() {
-			a.emit("disc:detected", map[string]interface{}{"driveID": path})
-		}
-	}()
+	diskCh := a.watchDrives(ctx)
 
 	go a.checkAndPromptLicense(ctx, logCh)
+	go a.watchUpdates(ctx)
 	if err := a.cluster.load(); err != nil {
 		a.recordLog(fmt.Sprintf("Could not read the worker list: %v", err))
 	}
@@ -213,6 +208,7 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	go a.handleScanRequests(ctx, logCh)
 	go a.handlePresetAssignments(ctx, logCh)
 	go a.handleSettingsChanges(ctx, logCh)
+	go a.watchPower(ctx)
 
 	<-ctx.Done()
 	return nil
@@ -321,6 +317,42 @@ func (a *App) lib() *library.Library {
 	return library.New(a.config.EncodedDir)
 }
 
+// removeLeftovers deletes what a killed session left in the movie
+// folders: partial encodes and inspection work folders. It runs at start,
+// before any encode or inspection.
+func (a *App) removeLeftovers() {
+	patterns := append([]string{encode.PartialPattern}, profile.WorkPatterns...)
+	movies := a.lib().Dir("")
+	folders, err := os.ReadDir(movies)
+	if err != nil {
+		return // no library yet
+	}
+	for _, folder := range folders {
+		if !folder.IsDir() {
+			continue
+		}
+		dir := filepath.Join(movies, folder.Name())
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			for _, pattern := range patterns {
+				if ok, _ := filepath.Match(pattern, entry.Name()); !ok {
+					continue
+				}
+				path := filepath.Join(dir, entry.Name())
+				if err := os.RemoveAll(path); err != nil {
+					a.recordLog(fmt.Sprintf("Could not remove leftover %s: %v", path, err))
+				} else {
+					a.recordLog("Removed leftover " + path)
+				}
+				break
+			}
+		}
+	}
+}
+
 // GetRippedMovies lists the movie folders in the library (the Ripped list).
 func (a *App) GetRippedMovies() ([]library.Movie, error) {
 	return a.lib().Movies()
@@ -334,24 +366,14 @@ func (a *App) GetConfig() *config.Config {
 func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.RawDir = s.RawDir
 	a.config.EncodedDir = s.EncodedDir
-	if len(s.Drives) == 1 {
-		a.config.Drive.Path = s.Drives[0]
-		a.config.Drive.Paths = nil
-	} else if len(s.Drives) > 1 {
-		a.config.Drive.Paths = s.Drives
-		a.config.Drive.Path = ""
-	}
 	a.config.HandBrake.BinaryPath = s.HBBinary
 	a.config.HandBrake.Threads = s.HBThreads
 	a.config.HandBrake.BluRay.AudioLanguages = s.BlurayAudio
 	a.config.HandBrake.BluRay.SubtitleLanguages = s.BluraySubtitle
-	a.config.HandBrake.BluRay.AutoTranscode = s.AutoBluray
 	a.config.HandBrake.DVD.AudioLanguages = s.DVDAudio
 	a.config.HandBrake.DVD.SubtitleLanguages = s.DVDSubtitle
-	a.config.HandBrake.DVD.AutoTranscode = s.AutoDVD
 	a.config.HandBrake.UHD4K.AudioLanguages = s.UHD4KAudio
 	a.config.HandBrake.UHD4K.SubtitleLanguages = s.UHD4KSubtitle
-	a.config.HandBrake.UHD4K.AutoTranscode = s.AutoUHD4K
 	a.config.MakeMKV.BinaryPath = s.MKVBinary
 	a.config.Thresholds.MovieMinMinutes = s.MovieMinMins
 	a.config.Thresholds.EpisodeMinMinutes = s.EpisodeMinMins
@@ -385,42 +407,103 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 	}
 	handbrake := encode.NewHandBrake(a.config)
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
+	worker.TakeJobs = a.takesJobs
+	worker.Detect = a.detectNext
+	worker.EncodeFirst = a.localEncodeFirst
 	worker.Run(ctx)
 }
 
-func (a *App) startDetectors(ctx context.Context) <-chan disk.DetectedDisc {
-	merged := make(chan disk.DetectedDisc, len(a.diskDetectors))
-	var wg sync.WaitGroup
+// drivePollInterval is how often the drive list is read, so drives that
+// are plugged in or out show up and go without a restart.
+const drivePollInterval = 3 * time.Second
 
-	for _, d := range a.diskDetectors {
-		wg.Add(1)
-		ch := d.Start(ctx)
-		go func(ch <-chan disk.DetectedDisc) {
-			defer wg.Done()
-			for {
-				select {
-				case disc, ok := <-ch:
-					if !ok {
-						return
-					}
-					select {
-					case merged <- disc:
-					case <-ctx.Done():
-						return
-					}
-				case <-ctx.Done():
-					return
+// watchDrives finds the optical drives (disk.Drives) and keeps finding
+// them: each drive that appears gets a card and a disc detector, and one
+// that is unplugged loses both. Discs from every drive arrive on the
+// returned channel.
+func (a *App) watchDrives(ctx context.Context) <-chan disk.DetectedDisc {
+	merged := make(chan disk.DetectedDisc, 4)
+	go func() {
+		stops := map[string]context.CancelFunc{}
+		update := func() {
+			present := map[string]bool{}
+			for _, device := range disk.Drives() {
+				present[device] = true
+				if stops[device] != nil {
+					continue
+				}
+				driveCtx, stop := context.WithCancel(ctx)
+				stops[device] = stop
+				a.setDrive(device, true)
+				a.recordLog(fmt.Sprintf("[%s] Drive found", device))
+				a.emit("disc:detected", map[string]interface{}{"driveID": device})
+				go forwardDiscs(driveCtx, disk.NewDetector(device).Start(driveCtx), merged)
+			}
+			for device, stop := range stops {
+				if !present[device] {
+					stop()
+					delete(stops, device)
+					a.setDrive(device, false)
+					a.recordLog(fmt.Sprintf("[%s] Drive unplugged", device))
+					a.emit("drive:removed", map[string]interface{}{"driveID": device})
 				}
 			}
-		}(ch)
-	}
-
-	go func() {
-		wg.Wait()
-		close(merged)
+		}
+		update()
+		ticker := time.NewTicker(drivePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				update()
+			}
+		}
 	}()
-
 	return merged
+}
+
+// forwardDiscs passes one drive's discs on until its detector stops.
+func forwardDiscs(ctx context.Context, from <-chan disk.DetectedDisc, to chan<- disk.DetectedDisc) {
+	for disc := range from {
+		select {
+		case to <- disc:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// setDrive records whether a drive is connected.
+func (a *App) setDrive(device string, present bool) {
+	a.drivesMu.Lock()
+	defer a.drivesMu.Unlock()
+	if present {
+		a.drives[device] = true
+	} else {
+		delete(a.drives, device)
+	}
+}
+
+// Drives lists the connected optical drives.
+func (a *App) Drives() []string {
+	a.drivesMu.Lock()
+	defer a.drivesMu.Unlock()
+	drives := make([]string, 0, len(a.drives))
+	for device := range a.drives {
+		drives = append(drives, device)
+	}
+	sort.Strings(drives)
+	return drives
+}
+
+// hasDrive reports whether device is a connected optical drive; only those
+// may be ejected or scanned on request.
+func (a *App) hasDrive(device string) bool {
+	a.drivesMu.Lock()
+	defer a.drivesMu.Unlock()
+	return a.drives[device]
 }
 
 func (a *App) checkAndPromptLicense(ctx context.Context, logCh chan<- string) {
@@ -461,14 +544,8 @@ func (a *App) handleDisks(ctx context.Context, diskCh <-chan disk.DetectedDisc, 
 
 // RetryScan scans the disc in device again, e.g. after a failed scan.
 func (a *App) RetryScan(device string) error {
-	configured := false
-	for _, path := range a.config.Drive.GetPaths() {
-		if path == device {
-			configured = true
-		}
-	}
-	if !configured {
-		return fmt.Errorf("%s is not a configured drive", device)
+	if !a.hasDrive(device) {
+		return fmt.Errorf("%s is not a connected drive", device)
 	}
 	if !disk.NewDetector(device).IsDiscPresent() {
 		return fmt.Errorf("no disc in %s", device)
@@ -771,18 +848,16 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		profile = &a.config.HandBrake.BluRay
 	}
 
-	// Auto encode (per disc type) decides without asking: rips are queued
-	// with the disc type's preset, or kept rip-only and can be queued later
-	// from the Ripped list.
-	switch {
-	case profile.AutoTranscode && profile.PresetFile != "":
-		discSel.Transcode = true
-		discSel.PresetFile = profile.PresetFile
-		logCh <- fmt.Sprintf("[%s] Auto encode: %s using preset %s", disc.Device, disc.DiscType.String(), profile.PresetFile)
-	case profile.AutoTranscode:
-		logCh <- fmt.Sprintf("[%s] Auto encode is on but no %s preset is set; ripping only", disc.Device, disc.DiscType.String())
-	default:
-		logCh <- fmt.Sprintf("[%s] Auto encode is off; ripping only", disc.Device)
+	// Every rip is queued for encoding. Whether it is encoded right away
+	// is up to the workers: each one with auto encode on takes queued jobs
+	// by itself. With no preset set for the disc type, the profile
+	// selector picks the settings.
+	discSel.Transcode = true
+	discSel.PresetFile = profile.PresetFile
+	if profile.PresetFile != "" {
+		logCh <- fmt.Sprintf("[%s] Will queue the %s rip with preset %s", disc.Device, disc.DiscType.String(), profile.PresetFile)
+	} else {
+		logCh <- fmt.Sprintf("[%s] Will queue the rip; the profile selector picks the encoder settings", disc.Device)
 	}
 
 	movieThreshold := time.Duration(a.config.Thresholds.MovieMinMinutes) * time.Minute
@@ -810,11 +885,17 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		var selectedIDs []int
 		select {
 		case <-ripCtx.Done():
-			a.interactionMu.Unlock()
-			return
 		case selectedIDs = <-a.titleSelectCh:
 		}
+		// Close the question in every window and browser.
+		a.emit("prompt:expired", map[string]interface{}{
+			"driveID": disc.Device,
+			"event":   "title:select",
+		})
 		a.interactionMu.Unlock()
+		if ripCtx.Err() != nil {
+			return
+		}
 
 		if len(selectedIDs) == 0 {
 			a.emit("error", map[string]interface{}{"driveID": disc.Device, "error": "no titles selected"})
@@ -833,8 +914,47 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		}
 	}
 
+	// Without a raw_dir the rip stages in a hidden folder inside the
+	// library, so finished titles move into their movie folder with a
+	// rename instead of a copy.
 	rawFolder := a.config.RawDir
-	overwrite, skip := a.askIfRippedBefore(ripCtx, disc.Device, scanResult.DiscName, logCh)
+	if rawFolder == "" {
+		rawFolder = a.config.EncodedDir
+	}
+	// The TMDB lookup runs first: a single match is taken at once, other
+	// questions time out after a few seconds, and editing the drive card
+	// settles the movie too (see driveRip). The duplicate check needs the
+	// movie; the artwork question then runs while the disc rips.
+	lookupCtx, cancelLookup := context.WithCancel(ripCtx)
+	defer cancelLookup()
+	movieState := a.startDriveRip(disc.Device, cancelLookup)
+	defer a.endDriveRip(disc.Device, movieState)
+	// Keep this disc's log in its movie folder for the Ripped card.
+	defer func() { a.writeRipLog(disc.Device, movieState.placedFolder()) }()
+	if tmdbClient := a.tmdbClient; tmdbClient != nil {
+		go func() {
+			found := a.fetchArtwork(lookupCtx, tmdbClient, disc.Device,
+				scanResult.DiscName, logCh, movieState.identified)
+			if discarded := movieState.lookupDone(found); discarded != "" {
+				a.removeArtworkOnly(disc.Device, discarded)
+			}
+		}()
+	} else {
+		movieState.lookupDone(movieMatch{})
+	}
+	// awaitMovie is called when a ripped title is recorded; by then the
+	// questions have usually been answered or timed out.
+	awaitMovie := func() movieMatch { return movieState.await(ripCtx) }
+
+	a.emit("status", map[string]interface{}{
+		"driveID": disc.Device,
+		"status":  "Identifying the movie...",
+	})
+	identity := movieState.awaitIdentity(ripCtx)
+	if ripCtx.Err() != nil {
+		return
+	}
+	overwrite, skip := a.askIfRippedBefore(ripCtx, disc.Device, scanResult.DiscName, identity, logCh)
 	if ripCtx.Err() != nil {
 		return
 	}
@@ -855,26 +975,6 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		return
 	}
 	defer os.Remove(staging) // only removes it once it is empty
-
-	// The TMDB lookup and its questions run while the disc rips, so a rip
-	// never waits for the user. Editing the drive card replaces the
-	// lookup's choice (see driveRip).
-	lookupCtx, cancelLookup := context.WithCancel(ripCtx)
-	defer cancelLookup()
-	movieState := a.startDriveRip(disc.Device, cancelLookup)
-	defer a.endDriveRip(disc.Device, movieState)
-	// Keep this disc's log in its movie folder for the Ripped card.
-	defer func() { a.writeRipLog(disc.Device, movieState.placedFolder()) }()
-	if tmdbClient := a.tmdbClient; tmdbClient != nil {
-		go func() {
-			movieState.lookupDone(a.fetchArtwork(lookupCtx, tmdbClient, disc.Device, scanResult.DiscName, logCh))
-		}()
-	} else {
-		movieState.lookupDone(movieMatch{})
-	}
-	// awaitMovie is called when a ripped title is recorded; by then the
-	// questions have usually been answered or timed out.
-	awaitMovie := func() movieMatch { return movieState.await(ripCtx) }
 
 	rippedCount := 0
 	for i, title := range selectedTitles {
@@ -1012,7 +1112,7 @@ func fileExists(path string) bool {
 }
 
 func getRunningPID(lockPath string) int {
-	data, err := ioutil.ReadFile(lockPath)
+	data, err := os.ReadFile(lockPath)
 	if err != nil {
 		return 0
 	}
@@ -1041,7 +1141,7 @@ func killProcess(pid int) error {
 }
 
 func findNewestMKVFile(dir string, newerThan time.Time) (string, error) {
-	files, err := ioutil.ReadDir(dir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
@@ -1049,15 +1149,14 @@ func findNewestMKVFile(dir string, newerThan time.Time) (string, error) {
 	var newestFile string
 	var newestTime time.Time
 
-	for _, file := range files {
-		if file.IsDir() {
+	for _, entry := range entries {
+		if entry.IsDir() ||
+			!strings.HasSuffix(strings.ToLower(entry.Name()), ".mkv") {
 			continue
 		}
-		if !strings.HasSuffix(strings.ToLower(file.Name()), ".mkv") {
-			continue
-		}
-		if !file.ModTime().After(newerThan) {
-			continue
+		file, err := entry.Info()
+		if err != nil || !file.ModTime().After(newerThan) {
+			continue // gone since the listing, or older than the rip
 		}
 		fullPath := filepath.Join(dir, file.Name())
 		if file.ModTime().After(newestTime) {

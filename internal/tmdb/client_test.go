@@ -249,3 +249,26 @@ func TestSimilarity(t *testing.T) {
 		t.Errorf("unrelated titles scored %v", got)
 	}
 }
+
+func TestSaveArtworkReplacesOtherFormats(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"poster.jpg", "poster.webp", "logo.svg", "backdrop.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("old"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+	c := &Client{}
+	if err := c.saveArtwork(Artwork{Upload: png}, dir, "poster"); err != nil {
+		t.Fatal(err)
+	}
+	removeImages(dir, "logo", "")
+	for file, want := range map[string]bool{
+		"poster.png": true, "poster.jpg": false, "poster.webp": false,
+		"logo.svg": false, "backdrop.jpg": true,
+	} {
+		if _, err := os.Stat(filepath.Join(dir, file)); (err == nil) != want {
+			t.Errorf("%s present = %v, want %v", file, err == nil, want)
+		}
+	}
+}

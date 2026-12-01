@@ -20,9 +20,8 @@ import (
 // MKVAUTO_DRIVE; everything else is edited later in the web UI.
 func prepare(configPath string) error {
 	created, err := setup.EnsureConfig(configPath, setup.Defaults{
-		RawDir:     envOr("MKVAUTO_RAW_DIR", "/media/raw"),
-		EncodedDir: envOr("MKVAUTO_ENCODED_DIR", "/media/encoded"),
-		Drives:     []string{envOr("MKVAUTO_DRIVE", "/dev/sr0")},
+		RawDir:     os.Getenv("MKVAUTO_RAW_DIR"),
+		EncodedDir: envOr("MKVAUTO_ENCODED_DIR", "/media"),
 	})
 	if created {
 		fmt.Printf("Wrote default config to %s\n", configPath)
@@ -30,10 +29,15 @@ func prepare(configPath string) error {
 	return err
 }
 
-// run serves the web UI on MKVAUTO_LISTEN (default :8080) until SIGINT/SIGTERM.
-func run(app *ui.WailsApp, assets fs.FS) error {
+// run serves the web UI on addr until SIGINT/SIGTERM. Headless has no
+// window, so "off" still serves on :8080.
+func run(app *ui.WailsApp, assets fs.FS, addr string) error {
+	if addr == "" {
+		addr = ":8080"
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ui.SetQuit(app, stop)
 
 	srv := web.NewServer(app, assets, "Start")
 	srv.Handle("GET /artwork/", ui.ArtworkHandler(app))
@@ -42,7 +46,6 @@ func run(app *ui.WailsApp, assets fs.FS) error {
 		logEvent(name, data)
 	})
 
-	addr := envOr("MKVAUTO_LISTEN", ":8080")
 	fmt.Printf("mkvauto web UI listening on %s\n", addr)
 	return srv.ListenAndServe(ctx, addr)
 }

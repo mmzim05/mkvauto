@@ -13,8 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,10 +57,20 @@ type Analysis struct {
 	// share of samples whose mean brightness is below darkLuma.
 	Luma float64 `json:"luma"`
 	Dark float64 `json:"dark_share"`
-	// Noise is the median high-frequency residual in flat areas (0..1000
-	// scale, so 1 means 0.1% of full range); GrainLevel buckets it.
-	Noise      float64 `json:"noise"`
-	GrainLevel string  `json:"grain"`
+	// Grain is the film's grain in dark, plain areas (see grain.go): the
+	// median over the samples, in 10-bit code values. GrainLevel buckets
+	// its fine value. GrainClips are the sample offsets (seconds) with the
+	// most plain dark area, where grain synthesis is matched.
+	Grain      Grain     `json:"grain_measure"`
+	GrainLevel string    `json:"grain"`
+	GrainClips []float64 `json:"grain_clips,omitempty"`
+
+	// AudioLanguage is the language of the film's default audio track;
+	// Subtitles are its subtitle tracks (see subtitles.go). SubtitleError
+	// says why they could not be read.
+	AudioLanguage string          `json:"audio_language,omitempty"`
+	Subtitles     []SubtitleTrack `json:"subtitles,omitempty"`
+	SubtitleError string          `json:"subtitle_error,omitempty"`
 
 	Samples int `json:"samples"`
 }
@@ -80,18 +88,34 @@ const (
 	sampleCount   = 12
 	sampleSeconds = 6
 	darkLuma      = 0.18
+	// grainClipCount samples with the most plain dark area are used to
+	// match grain synthesis.
+	grainClipCount = 2
 )
 
 // Analyze measures the movie at path. A failed sample is skipped; it only
 // fails when nothing could be measured.
 func Analyze(ctx context.Context, path string, hints Hints) (*Analysis, error) {
+	return analyze(ctx, path, hints, func(float64) {})
+}
+
+// analyze is Analyze that reports the share of the samples measured.
+func analyze(ctx context.Context, path string, hints Hints,
+	measured func(done float64)) (*Analysis, error) {
 	a, err := probe(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	var lumas, noises []float64
+	var lumas, fines, coarses []float64
 	var combed, combTotal float64
-	for _, at := range samplePoints(a.Duration) {
+	type clip struct {
+		at     float64
+		blocks int
+	}
+	var clips []clip
+	points := samplePoints(a.Duration)
+	for index, at := range points {
+		measured(float64(index) / float64(len(points)))
 		s, err := measure(ctx, path, at, a)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -100,9 +124,13 @@ func Analyze(ctx context.Context, path string, hints Hints) (*Analysis, error) {
 			continue
 		}
 		lumas = append(lumas, s.luma)
-		noises = append(noises, s.noise)
+		if s.grain.Blocks > 0 {
+			fines = append(fines, s.grain.Fine)
+			coarses = append(coarses, s.grain.Coarse)
+			clips = append(clips, clip{at, s.grain.Blocks})
+		}
 		combed += s.combed
-		combTotal += s.frames
+		combTotal += s.frame
 	}
 	if len(lumas) == 0 {
 		return nil, errors.New("could not measure any part of the movie")
@@ -116,15 +144,25 @@ func Analyze(ctx context.Context, path string, hints Hints) (*Analysis, error) {
 		}
 	}
 	a.Dark = float64(dark) / float64(len(lumas))
-	a.Noise = median(noises)
+	a.Grain = Grain{Fine: median(fines), Coarse: median(coarses), Blocks: len(fines)}
+	sort.SliceStable(clips, func(i, j int) bool { return clips[i].blocks > clips[j].blocks })
+	for i := 0; i < len(clips) && i < grainClipCount; i++ {
+		a.GrainClips = append(a.GrainClips, clips[i].at)
+	}
 	a.Interlaced = combTotal > 0 && combed/combTotal > 0.3
+	if !hints.Clip {
+		var err error
+		if a.AudioLanguage, a.Subtitles, err = analyzeTracks(ctx, path); err != nil {
+			a.SubtitleError = err.Error()
+		}
+	}
 	classify(a, hints)
 	return a, nil
 }
 
 // classify fills the fields derived from the measurements and hints.
 func classify(a *Analysis, hints Hints) {
-	a.GrainLevel = grainLevel(a.Noise)
+	a.GrainLevel = grainLevel(a.Grain.Fine)
 	a.Clip = hints.Clip
 	for _, g := range hints.Genres {
 		if strings.EqualFold(g, "Animation") {
@@ -133,13 +171,17 @@ func classify(a *Analysis, hints Hints) {
 	}
 }
 
-func grainLevel(noise float64) string {
+// grainLevel buckets the fine grain measure. Measured film-wide medians:
+// KPop Demon Hunters 0.7 (light grain added to digital animation),
+// Interstellar 2.9 and The Nightmare Before Christmas 3.2 (35 mm film),
+// Flyboys 5.2 and The Passion of the Christ 5.7 (grainy film stock).
+func grainLevel(fine float64) string {
 	switch {
-	case noise < 0.8:
+	case fine < grainMatchMin:
 		return GrainNone
-	case noise < 2.0:
+	case fine < 2.5:
 		return GrainLight
-	case noise < 4.0:
+	case fine < 4.5:
 		return GrainMedium
 	default:
 		return GrainHeavy
@@ -244,78 +286,31 @@ func frameRate(rate string) float64 {
 }
 
 type sample struct {
-	luma, noise, combed, frames float64
+	luma          float64
+	grain         Grain
+	combed, frame float64
 }
 
 // measure decodes sampleSeconds of video at the given offset at 2 frames a
-// second and reads its statistics. The noise value is the median of the
-// difference between each frame and a blurred copy of itself: edges are a
-// small share of pixels, so the median is what the flat areas look like,
-// which is where grain shows.
+// second and reads its brightness and grain (one decode, see grain.go),
+// then counts combed frames.
 func measure(ctx context.Context, path string, at float64, a *Analysis) (sample, error) {
-	scale := float64(int(1)<<a.BitDepth - 1)
-	// Edges and real detail give big differences; flat-area noise gives
-	// small ones. Zeroing everything above 4% of full range leaves the noise.
-	edge := int(scale * 0.04)
-	graph := "[0:v]fps=2,split=2[l][n];" +
-		"[l]signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-[o1];" +
-		"[n]split[n1][n2];[n2]gblur=sigma=1.2[nb];[n1][nb]blend=all_mode=difference,lutyuv=y='if(gt(val,%d),0,val)',signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=%s[o2]"
-	// Both brightness and noise are YAVG, so noise goes to its own file.
-	noiseFile, err := os.CreateTemp("", "mkvauto-noise-*.txt")
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	g, luma, err := measureGrain(ctx, path, at, sampleSeconds, 2)
 	if err != nil {
 		return sample{}, err
-	}
-	noiseFile.Close()
-	defer os.Remove(noiseFile.Name())
-	graph = fmt.Sprintf(graph, edge, noiseFile.Name())
-	args := []string{"-v", "error", "-ss", strconv.FormatFloat(at, 'f', 2, 64),
-		"-t", strconv.Itoa(sampleSeconds), "-i", path, "-an", "-sn", "-dn",
-		"-filter_complex", graph}
-	for _, label := range []string{"o1", "o2"} {
-		args = append(args, "-map", "["+label+"]", "-f", "null", "-")
-	}
-	out, err := run(ctx, 2*time.Minute, "ffmpeg", args...)
-	if err != nil {
-		return sample{}, err
-	}
-	var luma, noise []float64
-	for _, line := range strings.Split(string(out), "\n") {
-		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		f, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			continue
-		}
-		switch {
-		case strings.HasSuffix(key, "signalstats.YAVG"):
-			luma = append(luma, f/scale)
-		}
-	}
-	if data, err := os.ReadFile(noiseFile.Name()); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if _, val, ok := strings.Cut(strings.TrimSpace(line), "YAVG="); ok {
-				if f, err := strconv.ParseFloat(val, 64); err == nil {
-					noise = append(noise, f/scale*1000)
-				}
-			}
-		}
-	}
-	if len(luma) == 0 || len(noise) == 0 {
-		return sample{}, errors.New("no frames measured")
 	}
 	// Combing: idet counts frames by type; its totals are in the log, so
 	// read them separately (cheap, short).
 	combed, frames := combStats(ctx, path, at)
-	return sample{luma: mean(luma), noise: mean(noise),
-		combed: combed, frames: frames}, nil
+	return sample{luma: luma, grain: g, combed: combed, frame: frames}, nil
 }
 
 // combStats runs idet over the sample and returns interlaced and total
 // frame counts.
 func combStats(ctx context.Context, path string, at float64) (combed, frames float64) {
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-ss",
+	cmd := command(ctx, "ffmpeg", "-hide_banner", "-ss",
 		strconv.FormatFloat(at, 'f', 2, 64), "-t", strconv.Itoa(sampleSeconds),
 		"-i", path, "-an", "-sn", "-dn", "-vf", "idet", "-f", "null", "-")
 	var stderr bytes.Buffer
@@ -345,7 +340,7 @@ func combStats(ctx context.Context, path string, at float64) (combed, frames flo
 func run(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

@@ -238,19 +238,60 @@ func (l *Library) Movies() ([]Movie, error) {
 	return movies, nil
 }
 
-// FindByDisc returns the movies ripped from a disc with this label.
-func (l *Library) FindByDisc(discName string) ([]Movie, error) {
+// FindDuplicates returns earlier rips of a disc. With a TMDB ID they are
+// the movies named after that film. Without one, they are rips with this
+// disc label that were never named after a film: discs of different films
+// can share a label, and a named rip is told apart by its film.
+func (l *Library) FindDuplicates(discName string, tmdbID int) ([]Movie, error) {
 	movies, err := l.Movies()
 	if err != nil {
 		return nil, err
 	}
 	found := []Movie{}
 	for _, movie := range movies {
-		if discName != "" && movie.DiscName == discName {
+		switch {
+		case tmdbID > 0 && movie.TMDBID == tmdbID,
+			tmdbID <= 0 && discName != "" && movie.TMDBID == 0 && movie.DiscName == discName:
 			found = append(found, movie)
 		}
 	}
 	return found, nil
+}
+
+// artworkFile reports whether a file name is one of the artwork files saved
+// for a movie (poster, backdrop, logo in any image format, movie.txt).
+func artworkFile(name string) bool {
+	if name == "movie.txt" {
+		return true
+	}
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	return base == "poster" || base == "backdrop" || base == "logo"
+}
+
+// RemoveArtworkOnly deletes the movie folder called name when it holds
+// nothing but artwork: what is left when a disc's movie was changed before
+// its rip arrived. A folder with anything else in it is kept.
+func (l *Library) RemoveArtworkOnly(name string) error {
+	if err := validName(name); err != nil {
+		return err
+	}
+	dir := l.Dir(name)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !artworkFile(entry.Name()) {
+			return nil
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove %s: %w", name, err)
+	}
+	return nil
 }
 
 // Rename moves the movie called oldName to newName (folder and the files

@@ -1,9 +1,12 @@
-// Package worker runs mkvauto as an encode worker: it takes encode jobs
-// from a main mkvauto server, one at a time, and sends the results back.
+// Package worker runs mkvauto as an encode worker: it takes jobs from a
+// main mkvauto server, one at a time, and sends the results back. A job
+// encodes a movie, or detects a movie's encoder settings.
 //
-// Each job is copied here first (resumable download), encoded locally and
-// uploaded in resumable chunks. The local copy is deleted only after the
-// server has checked the upload's size and SHA-256.
+// Each job is copied here first (resumable download). An encode is
+// uploaded in resumable chunks, and the local copy is deleted only after
+// the server has checked the upload's size and SHA-256. A detection sends
+// the settings back and keeps the source, so encoding that movie next
+// needs no second download.
 package worker
 
 import (
@@ -49,13 +52,16 @@ type Options struct {
 	WorkDir   string // where jobs are copied and encoded
 	StatePath string // saved token and current job
 	Threads   int    // CPU cores HandBrake may use (0 = all)
-	CPUs      string // explicit core list for taskset, e.g. "10-19"; wins over Threads
 	HandBrake string // HandBrakeCLI binary
 }
+
+// jobDetect is the Kind of a job that detects a movie's settings.
+const jobDetect = "detect"
 
 // Job mirrors app.Job.
 type Job struct {
 	ID         string        `json:"id"`
+	Kind       string        `json:"kind,omitempty"`
 	Title      string        `json:"title"`
 	SourceName string        `json:"source_name"`
 	SourceSize int64         `json:"source_size"`
@@ -67,10 +73,11 @@ type Job struct {
 	OutputExt  string        `json:"output_ext"`
 	// Settings are encoder settings chosen by the server's profile selector.
 	Settings *profile.Settings `json:"profile,omitempty"`
-	// Threads and CPUs come from the server's per-worker settings and win
-	// over this worker's own --threads/--cpus when set.
-	Threads int    `json:"threads,omitempty"`
-	CPUs    string `json:"cpus,omitempty"`
+	// Threads comes from the server's per-worker settings and wins over
+	// this worker's own --threads when set.
+	Threads int `json:"threads,omitempty"`
+	// Hints are the server's facts about the movie, for a detection.
+	Hints *profile.Hints `json:"hints,omitempty"`
 }
 
 type state struct {
@@ -78,6 +85,8 @@ type state struct {
 	ID     string `json:"id"`
 	Token  string `json:"token"`
 	Job    string `json:"job,omitempty"`
+	// Have is the job whose source is kept after detecting its settings.
+	Have string `json:"have,omitempty"`
 }
 
 // errGone means the server took the job back (revoked, reaped, removed).
@@ -315,13 +324,19 @@ func (w *Worker) releaseLeftover() {
 		resp.Body.Close()
 	}
 	os.RemoveAll(filepath.Join(w.opts.WorkDir, w.state.Job))
+	if w.state.Have == w.state.Job {
+		w.state.Have = ""
+	}
 	w.state.Job = ""
 	w.saveState()
 }
 
 func (w *Worker) claim(ctx context.Context) (*Job, error) {
-	resp, err := w.do(ctx, http.MethodPost, "/worker/claim", nil,
-		http.Header{"X-Mkvauto-Cores": {strconv.Itoa(runtime.NumCPU())}})
+	resp, err := w.do(ctx, http.MethodPost, "/worker/claim", nil, http.Header{
+		"X-Mkvauto-Cores":  {strconv.Itoa(runtime.NumCPU())},
+		"X-Mkvauto-Detect": {"1"},
+		"X-Mkvauto-Have":   {w.state.Have},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -342,11 +357,25 @@ func (w *Worker) claim(ctx context.Context) (*Job, error) {
 	return &job, nil
 }
 
-// progress is what heartbeats report.
+// progress is what heartbeats report; step says what a settings
+// detection is doing.
 type progress struct {
 	mu       sync.Mutex
 	stage    string
 	progress float64
+	step     string
+}
+
+func (p *progress) setStep(step string) {
+	p.mu.Lock()
+	p.step = step
+	p.mu.Unlock()
+}
+
+func (p *progress) getStep() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.step
 }
 
 func (p *progress) set(stage string, value float64) {
@@ -361,15 +390,22 @@ func (p *progress) get() (string, float64) {
 	return p.stage, p.progress
 }
 
-// runJob downloads, encodes and uploads one job.
+// runJob downloads one job, then encodes and uploads it, or detects its
+// settings.
 func (w *Worker) runJob(parent context.Context, job *Job) error {
 	log.Printf("took %s (%d MB)", job.Title, job.SourceSize>>20)
+	// Only one kept source at a time: drop it unless this job uses it.
+	if w.state.Have != "" && w.state.Have != job.ID {
+		os.RemoveAll(filepath.Join(w.opts.WorkDir, w.state.Have))
+	}
+	w.state.Have = ""
 	w.state.Job = job.ID
 	w.saveState()
 	dir := filepath.Join(w.opts.WorkDir, job.ID)
 	// done is set once the server has the job back or accepted the result,
-	// so there is nothing left to give back.
-	done := false
+	// so there is nothing left to give back. keep holds on to the source of
+	// a detected movie for its encode.
+	done, keep := false, false
 	defer func() {
 		if !done {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -379,7 +415,11 @@ func (w *Worker) runJob(parent context.Context, job *Job) error {
 			}
 			cancel()
 		}
-		os.RemoveAll(dir)
+		if keep {
+			w.state.Have = job.ID
+		} else {
+			os.RemoveAll(dir)
+		}
 		w.state.Job = ""
 		w.saveState()
 	}()
@@ -395,6 +435,9 @@ func (w *Worker) runJob(parent context.Context, job *Job) error {
 	source := filepath.Join(dir, "source"+filepath.Ext(job.SourceName))
 	if err := w.download(ctx, "/worker/jobs/"+job.ID+"/source", source, job.SourceSize, status); err != nil {
 		return w.stopped(ctx, job, err, &done)
+	}
+	if job.Kind == jobDetect {
+		return w.detect(ctx, job, source, status, &done, &keep)
 	}
 	presetPath := ""
 	if job.PresetFile != "" {
@@ -430,6 +473,49 @@ func (w *Worker) runJob(parent context.Context, job *Job) error {
 		}
 		log.Printf("upload of %s: %v; sending it again", job.Title, err)
 	}
+}
+
+// detect picks the encoder settings of a downloaded movie and sends them
+// to the server, keeping the source when the server took them.
+func (w *Worker) detect(ctx context.Context, job *Job, source string,
+	status *progress, done, keep *bool) error {
+	status.set("detecting", 0)
+	cores := w.opts.Threads
+	if job.Threads > 0 {
+		cores = job.Threads
+	}
+	detectCtx, cancel := context.WithTimeout(profile.WithCores(ctx, cores),
+		profile.DetectTimeout)
+	defer cancel()
+	hints := profile.Hints{}
+	if job.Hints != nil {
+		hints = *job.Hints
+	}
+	step := func(text string, done float64) {
+		if status.getStep() != text {
+			log.Printf("%s: %s", job.Title, text)
+		}
+		status.setStep(text)
+		status.set("detecting", done*100)
+	}
+	settings := profile.Detect(detectCtx, w.opts.HandBrake, source, hints,
+		job.DiscType, step)
+	if ctx.Err() != nil {
+		// Stopped or taken back: a cancelled detection is not a result.
+		return w.stopped(ctx, job, ctx.Err(), done)
+	}
+	resp, err := w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/profile",
+		jsonBody(settings), nil)
+	if err != nil {
+		return w.stopped(ctx, job, err, done)
+	}
+	defer resp.Body.Close()
+	if err := expect(resp, http.StatusNoContent); err != nil {
+		return err
+	}
+	*done, *keep = true, true
+	log.Printf("detected the settings of %s: %s", job.Title, settings.Class)
+	return nil
 }
 
 // stopped explains why a job ended early. A job the server took back
@@ -474,7 +560,8 @@ func (w *Worker) heartbeat(ctx context.Context, cancel context.CancelCauseFunc,
 			stage = "paused"
 		}
 		resp, err := w.do(ctx, http.MethodPost, "/worker/jobs/"+id+"/heartbeat",
-			jsonBody(map[string]interface{}{"stage": stage, "progress": value}), nil)
+			jsonBody(map[string]interface{}{"stage": stage, "progress": value,
+				"step": status.getStep()}), nil)
 		if errors.Is(err, errGone) || errors.Is(err, errAuth) {
 			log.Printf("server stopped this job: %v", err)
 			cancel(errGone)
@@ -573,12 +660,9 @@ func (w *Worker) encode(ctx context.Context, job *Job, source, preset, output st
 	status *progress) error {
 	cfg := &config.Config{}
 	cfg.HandBrake.BinaryPath = w.opts.HandBrake
-	cfg.HandBrake.Threads, cfg.HandBrake.CPUs = w.opts.Threads, w.opts.CPUs
+	cfg.HandBrake.Threads = w.opts.Threads
 	if job.Threads > 0 {
 		cfg.HandBrake.Threads = job.Threads
-	}
-	if job.CPUs != "" {
-		cfg.HandBrake.CPUs = job.CPUs
 	}
 	profile := config.HandBrakeProfile{
 		PresetName:        job.PresetName,

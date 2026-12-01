@@ -79,8 +79,11 @@ func ListBuiltinPresets(hbBinary string) ([]PresetEntry, error) {
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("timed out listing HandBrake presets")
 	}
-	_ = err // non-zero exit is normal for --preset-list on some HB versions
-
+	// Some HandBrake versions exit non-zero after listing the presets;
+	// only no output at all is a failure.
+	if err != nil && len(out) == 0 {
+		return nil, fmt.Errorf("list HandBrake presets: %w", err)
+	}
 	return parseBuiltinPresets(string(out)), nil
 }
 
@@ -110,8 +113,8 @@ func parseBuiltinPresets(output string) []PresetEntry {
 			if !strings.HasSuffix(trimmed, "/") {
 				presets = append(presets, PresetEntry{Name: trimmed, IsBuiltin: true})
 			}
-		// 0-indent: category header (e.g. "General/") — skip
-		// 8-indent: description text — skip
+			// 0-indent: category header (e.g. "General/") — skip
+			// 8-indent: description text — skip
 		}
 	}
 	return presets

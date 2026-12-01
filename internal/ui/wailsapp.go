@@ -39,6 +39,41 @@ func NewWailsApp(cfg *config.Config, configPath string) *WailsApp {
 	}
 }
 
+// SetWebDir tells w's backend which folder the page is served from, for
+// updates. A function, not a method: Wails binds every exported method
+// of WailsApp to the page.
+func SetWebDir(w *WailsApp, dir string) {
+	w.backend.SetUpdateWebDir(dir)
+}
+
+// SetQuit gives w's backend the way to quit, for restarting into an
+// update.
+func SetQuit(w *WailsApp, quit func()) {
+	w.backend.SetQuit(quit)
+}
+
+// GetUpdate returns what is known about a newer release.
+func (w *WailsApp) GetUpdate() app.UpdateState {
+	return w.backend.GetUpdate()
+}
+
+// InstallUpdate downloads and installs the newer release; running rips
+// and encodes go on, and it applies on restart.
+func (w *WailsApp) InstallUpdate() error {
+	return w.backend.InstallUpdate()
+}
+
+// RestartForUpdate restarts into the installed update once the running
+// work is done; no new work starts meanwhile.
+func (w *WailsApp) RestartForUpdate() error {
+	return w.backend.RestartForUpdate(w.ctx)
+}
+
+// OpenUpdatePage opens the newer release's page in this computer's browser.
+func (w *WailsApp) OpenUpdatePage() error {
+	return w.backend.OpenUpdatePage()
+}
+
 // Start launches the backend in the background, sending events through emit.
 func (w *WailsApp) Start(ctx context.Context, emit EmitFunc) {
 	w.ctx = ctx
@@ -77,6 +112,17 @@ func (w *WailsApp) SubmitTitleSelection(titleIDs []int) {
 // SubmitMovieChoice answers the TMDB match question; 0 means none match.
 func (w *WailsApp) SubmitMovieChoice(movieID int) {
 	w.backend.SendMovieChoice(movieID)
+}
+
+// GetDrives lists the connected optical drives.
+func (w *WailsApp) GetDrives() []string {
+	return w.backend.Drives()
+}
+
+// HoldPrompt keeps the open question from timing out while the user is
+// using its dialog.
+func (w *WailsApp) HoldPrompt() {
+	w.backend.HoldPrompt()
 }
 
 // SubmitOverwrite answers the "already ripped" question: true overwrites
@@ -137,6 +183,11 @@ func (w *WailsApp) GetWorkers() []app.WorkerInfo {
 	return w.backend.GetWorkers()
 }
 
+// GetStorage reports the size and free space of the library's disk.
+func (w *WailsApp) GetStorage() []app.StorageInfo {
+	return w.backend.GetStorage()
+}
+
 // UpdateWorker saves a worker's name, colour, core settings and whether it
 // takes jobs.
 func (w *WailsApp) UpdateWorker(id string, s app.WorkerSettings) error {
@@ -178,9 +229,32 @@ func (w *WailsApp) DeleteMovie(id string) error {
 	return w.backend.DeleteMovie(id)
 }
 
+// OpenMovieFolder shows a movie's folder in the file manager of the
+// machine running mkvauto.
+func (w *WailsApp) OpenMovieFolder(id string) error {
+	return w.backend.OpenMovieFolder(id)
+}
+
 // RemoveQueueItem takes an item off the encode list (files are kept).
 func (w *WailsApp) RemoveQueueItem(id string) error {
 	return w.backend.RemoveQueueItem(id)
+}
+
+// SetQueueItemHeld holds a waiting movie back from processing, or
+// releases it.
+func (w *WailsApp) SetQueueItemHeld(id string, held bool) error {
+	return w.backend.SetQueueItemHeld(id, held)
+}
+
+// SetWhenDone sets what this machine does once every movie is processed:
+// "", "suspend" or "poweroff".
+func (w *WailsApp) SetWhenDone(action string) error {
+	return w.backend.SetWhenDone(action)
+}
+
+// GetWhenDone returns the action set with SetWhenDone.
+func (w *WailsApp) GetWhenDone() string {
+	return w.backend.GetWhenDone()
 }
 
 // GetLogs returns log lines of a drive, an encode ("encode:<id>") or all.
@@ -250,7 +324,7 @@ func (w *WailsApp) RetryScan(driveID string) error {
 	return w.backend.RetryScan(driveID)
 }
 
-// ScanForMissing triggers a scan of raw_dir for files missing encoded versions.
+// ScanForMissing queues every rip in the library that has no encode yet.
 func (w *WailsApp) ScanForMissing() {
 	w.backend.SendScanRequest()
 }
@@ -336,16 +410,9 @@ func (w *WailsApp) UpdateAllSettings(s config.AllSettings) error {
 	return nil
 }
 
-// UpdateAutoTranscode persists the auto-transcode flags for each disc type and applies them live.
-func (w *WailsApp) UpdateAutoTranscode(bluray, dvd, uhd4k bool) error {
-	w.cfg.HandBrake.BluRay.AutoTranscode = bluray
-	w.cfg.HandBrake.DVD.AutoTranscode = dvd
-	w.cfg.HandBrake.UHD4K.AutoTranscode = uhd4k
-	live := w.backend.GetConfig()
-	live.HandBrake.BluRay.AutoTranscode = bluray
-	live.HandBrake.DVD.AutoTranscode = dvd
-	live.HandBrake.UHD4K.AutoTranscode = uhd4k
-	return config.WriteAutoTranscode(w.configPath, bluray, dvd, uhd4k)
+// SetAutoEncodeAll turns auto encode on or off for every encode worker.
+func (w *WailsApp) SetAutoEncodeAll(on bool) error {
+	return w.backend.SetAutoEncodeAll(on)
 }
 
 // UpdatePresetsDir persists the HandBrake presets directory and applies it live.
@@ -377,8 +444,6 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 	return ConfigInfo{
 		RawDir:         cfg.RawDir,
 		EncodedDir:     cfg.EncodedDir,
-		Drives:         cfg.Drive.GetPaths(),
-		DriveCount:     len(cfg.Drive.GetPaths()),
 		HBBinary:       cfg.HandBrake.BinaryPath,
 		HBPresetsDir:   cfg.HandBrake.PresetsDir,
 		HBThreads:      cfg.HandBrake.Threads,
@@ -392,9 +457,6 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		BlurayPreset:   cfg.HandBrake.BluRay.PresetFile,
 		DVDPreset:      cfg.HandBrake.DVD.PresetFile,
 		UHD4KPreset:    cfg.HandBrake.UHD4K.PresetFile,
-		AutoBluray:     cfg.HandBrake.BluRay.AutoTranscode,
-		AutoDVD:        cfg.HandBrake.DVD.AutoTranscode,
-		AutoUHD4K:      cfg.HandBrake.UHD4K.AutoTranscode,
 		MKVBinary:      cfg.MakeMKV.BinaryPath,
 		MovieMinMins:   cfg.Thresholds.MovieMinMinutes,
 		EpisodeMinMins: cfg.Thresholds.EpisodeMinMinutes,

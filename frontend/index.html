@@ -1,382 +1,644 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>mkvauto</title>
-  <link rel="stylesheet" href="/style.css">
-</head>
-<body>
-  <div id="app">
-    <header>
-      <h1>mkvauto</h1>
-      <div id="header-actions">
-        <button id="btn-logs" title="Show all logs">Logs</button>
-        <button id="btn-scan" title="Scan raw_dir for missing encodes">Scan Missing</button>
-        <button id="btn-settings" title="Settings">Settings</button>
-        <button id="btn-presets" title="Preset Manager">Presets</button>
-        <button id="btn-license" title="Set MakeMKV License">License</button>
-      </div>
-    </header>
-
-    <div id="setup-banner" class="hidden" role="alert">
-      <div id="setup-head">
-        <strong id="setup-title">Setup needed</strong>
-        <button id="btn-setup-recheck" title="Check again">Check again</button>
-      </div>
-      <div id="setup-list"></div>
-    </div>
-
-    <div id="keydb-banner" class="hidden" role="alert">
-      <div id="keydb-text">
-        <span id="keydb-message"></span>
-        <span class="keydb-steps">Download the latest <b>keydb_eng.zip</b>
-          from FindVUK, then drop it here.</span>
-      </div>
-      <a id="keydb-source" class="keydb-add"
-        href="http://fvonline-db.bplaced.net/">Open FindVUK</a>
-      <label id="keydb-drop" class="keydb-drop">Drop keydb_eng.zip here
-        or click to choose
-        <input id="keydb-input" type="file"
-          accept=".cfg,.zip,text/plain,application/zip" hidden>
-      </label>
-    </div>
-
-    <div id="layout">
-      <aside id="workers-panel" aria-label="Encode workers">
-        <div id="workers-header">
-          <h2 id="workers-title">WORKERS</h2>
-          <button id="btn-add-worker" title="Connect another machine that encodes for this one">Add worker</button>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>mkvauto</title>
+    <link rel="icon" type="image/png" href="icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <h1>mkvauto</h1>
+        <div id="header-actions">
+          <button id="btn-update" hidden></button>
+          <button id="btn-settings" title="Settings">Settings</button>
         </div>
-        <div id="workers-list"></div>
-      </aside>
+      </header>
 
-      <main id="content">
-    <section id="drives-section">
-      <h2>RIPPING</h2>
-      <div id="drives-grid"></div>
-    </section>
-
-    <section id="rips-section">
-      <div id="rips-header">
-        <h2 id="rips-title">RIPPED</h2>
-      </div>
-      <div id="rips-list" class="card-grid"></div>
-    </section>
-
-    <section id="queue-section">
-      <div id="queue-header">
-        <h2 id="queue-title">ENCODING</h2>
-      </div>
-      <h3 class="list-title">Encoding now</h3>
-      <div id="encode-current" class="card-grid"></div>
-      <h3 class="list-title" id="queued-title">Queued</h3>
-      <div id="queue-list" class="card-grid"></div>
-      <h3 class="list-title" id="finished-title">Finished</h3>
-      <div id="finished-list" class="card-grid"></div>
-    </section>
-      </main>
-    </div>
-
-    <button id="btn-pause-all" class="fab"
-      title="Pause every rip and encode">Pause all</button>
-  </div>
-
-  <!-- Modals -->
-  <div id="modal-overlay" class="hidden">
-    <!-- Title selection -->
-    <div id="modal-title-select" class="modal hidden">
-      <h3>Select Titles to Rip</h3>
-      <p id="title-select-disc"></p>
-      <div id="title-list"></div>
-      <div class="btn-row">
-        <button id="btn-select-all">Select All</button>
-        <button id="btn-select-none">Select None</button>
-        <button id="btn-confirm-titles" class="btn-primary">Confirm</button>
-      </div>
-    </div>
-
-    <!-- Disc already ripped -->
-    <div id="modal-rip-exists" class="modal hidden">
-      <h3>Already ripped</h3>
-      <p id="rip-exists-disc"></p>
-      <ul id="rip-exists-files"></ul>
-      <p>Ripping again overwrites these files. If you don't answer within two
-        minutes, the existing files are kept.</p>
-      <div class="btn-row">
-        <button id="btn-keep-rips" class="btn-primary">Keep existing</button>
-        <button id="btn-overwrite-rips">Overwrite</button>
-        <button class="btn-cancel-rip">Cancel rip</button>
-      </div>
-    </div>
-
-    <!-- TMDB match selection -->
-    <div id="modal-tmdb-select" class="modal modal-wide hidden">
-      <h3>Which movie is this?</h3>
-      <p id="tmdb-select-disc"></p>
-      <form id="tmdb-search" class="tmdb-search">
-        <input id="tmdb-search-input" type="text"
-          placeholder="Search TMDB by movie name" aria-label="Search TMDB">
-        <button type="submit">Search</button>
-      </form>
-      <div id="tmdb-candidates"></div>
-      <div class="btn-row">
-        <button id="btn-tmdb-none"
-          title="Skip the movie and artwork; the rip is named after the disc">Skip</button>
-        <button class="btn-cancel-rip">Cancel rip</button>
-      </div>
-    </div>
-
-    <!-- Artwork selection -->
-    <div id="modal-artwork-select" class="modal modal-wide hidden">
-      <h3>Choose artwork</h3>
-      <p id="artwork-select-title"></p>
-      <h4>COVER</h4>
-      <div id="artwork-poster" class="artwork-grid"></div>
-      <button id="artwork-poster-more" class="artwork-more hidden"></button>
-      <h4>BANNER</h4>
-      <div id="artwork-backdrop" class="artwork-grid"></div>
-      <button id="artwork-backdrop-more" class="artwork-more hidden"></button>
-      <div class="btn-row">
-        <button id="btn-confirm-artwork" class="btn-primary">Confirm</button>
-        <button id="btn-skip-artwork"
-          title="Use the top-rated cover and banner">Skip</button>
-        <button class="btn-cancel-rip">Cancel rip</button>
-      </div>
-    </div>
-
-    <!-- Logs of one card, or of everything -->
-    <div id="modal-logs" class="modal modal-wide hidden">
-      <h3 id="logs-title">Logs</h3>
-      <div id="log-output"></div>
-      <div class="btn-row">
-        <button id="btn-close-logs">Close</button>
-      </div>
-    </div>
-
-    <!-- Add worker -->
-    <div id="modal-worker" class="modal modal-wide hidden">
-      <h3>Add an encode worker</h3>
-      <p>Run one of these on the machine that should encode. The code works
-        once and expires in 15 minutes.</p>
-      <div class="copy-block">
-        <div class="copy-label">Join code</div>
-        <div class="copy-row">
-          <code id="worker-code" class="copy-text"></code>
-          <button class="copy-btn" data-copy="worker-code">Copy</button>
+      <div id="setup-banner" class="hidden" role="alert">
+        <div id="setup-head">
+          <strong id="setup-title">Setup needed</strong>
+          <button id="btn-setup-recheck" title="Check again">
+            Check again
+          </button>
         </div>
+        <div id="setup-list"></div>
       </div>
-      <div class="copy-block">
-        <div class="copy-label">Docker</div>
-        <div class="copy-row">
-          <pre id="worker-cmd-docker" class="copy-text"></pre>
-          <button class="copy-btn" data-copy="worker-cmd-docker">Copy</button>
+
+      <div id="keydb-banner" class="hidden" role="alert">
+        <div id="keydb-text">
+          <span id="keydb-message"></span>
+          <span class="keydb-steps"
+            >Download the latest <b>keydb_eng.zip</b> from FindVUK, then drop it
+            here.</span
+          >
         </div>
+        <a
+          id="keydb-source"
+          class="keydb-add"
+          href="http://fvonline-db.bplaced.net/"
+          >Open FindVUK</a
+        >
+        <label id="keydb-drop" class="keydb-drop"
+          >Drop keydb_eng.zip here or click to choose
+          <input
+            id="keydb-input"
+            type="file"
+            accept=".cfg,.zip,text/plain,application/zip"
+            hidden
+          />
+        </label>
       </div>
-      <div class="copy-block">
-        <div class="copy-label">Without Docker</div>
-        <div class="copy-row">
-          <pre id="worker-cmd-native" class="copy-text"></pre>
-          <button class="copy-btn" data-copy="worker-cmd-native">Copy</button>
-        </div>
-      </div>
-      <p id="worker-note" class="hint"></p>
-      <div class="btn-row">
-        <button id="btn-new-worker-code">New code</button>
-        <button id="btn-close-worker">Close</button>
-      </div>
-    </div>
 
-    <!-- License -->
-    <div id="modal-license" class="modal hidden">
-      <h3>MakeMKV License</h3>
-      <p>Enter your MakeMKV beta key. Get it at the <a href="#" id="license-forum-link">MakeMKV forum</a>.</p>
-      <input type="text" id="license-input" placeholder="T-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX">
-      <div class="btn-row">
-        <button id="btn-submit-license" class="btn-primary">Save Key</button>
-        <button id="btn-cancel-license">Cancel</button>
-      </div>
-    </div>
-
-    <!-- Settings -->
-    <div id="modal-settings" class="modal modal-wide hidden">
-      <h3>Settings</h3>
-      <div class="settings-body">
-
-        <div class="settings-section">
-          <div class="settings-section-title">Directories</div>
-          <div class="setting-row">
-            <label class="setting-label">Rip staging directory</label>
-            <input type="text" id="setting-raw-dir" class="setting-path" placeholder="/path/to/raw">
-            <p class="setting-desc">Where MakeMKV writes while ripping; finished rips move into the library.</p>
+      <div id="layout">
+        <aside id="workers-panel" aria-label="Encode workers">
+          <div id="workers-header">
+            <h2 id="workers-title">WORKERS</h2>
+            <button id="btn-auto-encode-all" hidden>Auto encode: on</button>
+            <button
+              id="btn-add-worker"
+              title="Connect another machine that encodes for this one"
+            >
+              Add worker
+            </button>
           </div>
-          <div class="setting-row">
-            <label class="setting-label">Library directory</label>
-            <input type="text" id="setting-encoded-dir" class="setting-path" placeholder="/path/to/encoded">
-            <p class="setting-desc">Jellyfin library: movies go to Movies/Title (Year) [tmdbid-N]/ with "- Raw" and "- Encoded" versions.</p>
+          <div id="workers-list"></div>
+          <div id="storage" aria-label="Storage"></div>
+        </aside>
+
+        <main id="content">
+          <section id="board-section">
+            <h2 id="drives-title" class="board-heading">DRIVES</h2>
+            <div id="drives" class="card-grid"></div>
+            <div id="board-toolbar">
+              <h2 id="board-title" class="board-heading">MOVIES</h2>
+              <div id="board-legend" aria-label="Stage colours"></div>
+              <div id="board-controls">
+                <label class="board-sort"
+                  >Sort
+                  <select id="board-sort">
+                    <option value="stage">Stage</option>
+                    <option value="title">Title</option>
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                    <option value="type">Disc type</option>
+                  </select>
+                </label>
+                <div
+                  id="board-modes"
+                  class="seg"
+                  role="group"
+                  aria-label="View"
+                >
+                  <button type="button" data-mode="cards">Cards</button>
+                  <button type="button" data-mode="list">List</button>
+                  <button type="button" data-mode="details">Details</button>
+                </div>
+                <div
+                  id="board-sizes"
+                  class="seg"
+                  role="group"
+                  aria-label="Card size"
+                >
+                  <button type="button" data-size="s" title="Small cards">
+                    S
+                  </button>
+                  <button type="button" data-size="m" title="Medium cards">
+                    M
+                  </button>
+                  <button type="button" data-size="l" title="Large cards">
+                    L
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div id="board" class="card-grid"></div>
+          </section>
+        </main>
+      </div>
+
+      <div class="fab-row">
+        <span id="power-pending" role="status" hidden></span>
+        <button id="btn-power-cancel" hidden>Cancel</button>
+        <div
+          class="fab when-done"
+          title="What this computer does once all rips and encodes are done"
+        >
+          When all done
+          <button
+            id="when-done"
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="when-done-menu"
+          >
+            Do Nothing
+          </button>
+          <div
+            id="when-done-menu"
+            role="listbox"
+            aria-label="When all done"
+            hidden
+          >
+            <button type="button" role="option" data-value="">
+              Do Nothing
+            </button>
+            <button type="button" role="option" data-value="suspend">
+              Suspend
+            </button>
+            <button type="button" role="option" data-value="poweroff">
+              Shut Down
+            </button>
           </div>
         </div>
+        <button
+          id="btn-pause-all"
+          class="fab"
+          title="Pause every rip and encode"
+        >
+          Pause all
+        </button>
+      </div>
+    </div>
 
-        <div class="settings-section">
-          <div class="settings-section-title">Drives</div>
-          <div class="setting-row">
-            <label class="setting-label">Drive paths (one per line)</label>
-            <textarea id="setting-drives" class="setting-path setting-textarea" rows="2" placeholder="/dev/sr0"></textarea>
-            <p class="setting-desc">Optical drives to monitor for inserted discs.</p>
+    <!-- Modals -->
+    <div id="modal-overlay" class="hidden">
+      <!-- Title selection -->
+      <div id="modal-title-select" class="modal hidden">
+        <h3>Select Titles to Rip</h3>
+        <p id="title-select-disc"></p>
+        <div id="title-list"></div>
+        <div class="btn-row">
+          <button id="btn-select-all">Select All</button>
+          <button id="btn-select-none">Select None</button>
+          <button id="btn-confirm-titles" class="btn-primary">Confirm</button>
+        </div>
+      </div>
+
+      <!-- Disc already ripped -->
+      <div id="modal-rip-exists" class="modal hidden">
+        <h3>Already ripped</h3>
+        <p id="rip-exists-disc"></p>
+        <ul id="rip-exists-files"></ul>
+        <p>
+          Ripping again overwrites these files. If you don't answer within two
+          minutes, the existing files are kept.
+        </p>
+        <div class="btn-row">
+          <button id="btn-keep-rips" class="btn-primary">Keep existing</button>
+          <button id="btn-overwrite-rips">Overwrite</button>
+          <button class="btn-cancel-rip">Cancel rip</button>
+        </div>
+      </div>
+
+      <!-- TMDB match selection -->
+      <div id="modal-tmdb-select" class="modal modal-wide hidden">
+        <h3>Which movie is this?</h3>
+        <p id="tmdb-select-disc"></p>
+        <form id="tmdb-search" class="tmdb-search">
+          <input
+            id="tmdb-search-input"
+            type="text"
+            placeholder="Search TMDB by movie name"
+            aria-label="Search TMDB"
+          />
+          <button type="submit">Search</button>
+        </form>
+        <div id="tmdb-candidates"></div>
+        <div class="btn-row">
+          <button
+            id="btn-tmdb-none"
+            title="Skip the movie and artwork; the rip is named after the disc"
+          >
+            Skip
+          </button>
+          <button class="btn-cancel-rip">Cancel rip</button>
+        </div>
+      </div>
+
+      <!-- Artwork selection -->
+      <div id="modal-artwork-select" class="modal modal-wide hidden">
+        <h3>Choose artwork</h3>
+        <p id="artwork-select-title"></p>
+        <h4>COVER</h4>
+        <div id="artwork-poster" class="artwork-grid"></div>
+        <button id="artwork-poster-more" class="artwork-more hidden"></button>
+        <h4>BANNER</h4>
+        <div id="artwork-backdrop" class="artwork-grid"></div>
+        <button id="artwork-backdrop-more" class="artwork-more hidden"></button>
+        <div class="btn-row">
+          <button id="btn-confirm-artwork" class="btn-primary">Confirm</button>
+          <button
+            id="btn-skip-artwork"
+            title="Use the top-rated cover and banner"
+          >
+            Skip
+          </button>
+          <button class="btn-cancel-rip">Cancel rip</button>
+        </div>
+      </div>
+
+      <!-- Logs of one card, or of everything -->
+      <div id="modal-logs" class="modal modal-wide hidden">
+        <h3 id="logs-title">Logs</h3>
+        <div id="log-output"></div>
+        <div class="btn-row">
+          <button id="btn-close-logs">Close</button>
+        </div>
+      </div>
+
+      <!-- Where a movie's files are -->
+      <div id="modal-location" class="modal modal-wide hidden">
+        <h3 id="location-title">File location</h3>
+        <p id="location-note" class="hint"></p>
+        <div class="copy-block">
+          <div class="copy-label">Folder</div>
+          <div class="copy-row">
+            <code id="location-folder" class="copy-text"></code>
+            <button class="copy-btn" data-copy="location-folder">Copy</button>
           </div>
         </div>
+        <div class="copy-block">
+          <div class="copy-label">Raw rip</div>
+          <div class="copy-row">
+            <code id="location-raw" class="copy-text"></code>
+            <button class="copy-btn" data-copy="location-raw">Copy</button>
+          </div>
+        </div>
+        <div class="copy-block" id="location-encoded-block">
+          <div class="copy-label">Encode</div>
+          <div class="copy-row">
+            <code id="location-encoded" class="copy-text"></code>
+            <button class="copy-btn" data-copy="location-encoded">Copy</button>
+          </div>
+        </div>
+        <p class="setting-desc">Paths are on the computer running mkvauto.</p>
+        <div class="btn-row">
+          <button id="btn-open-folder" class="btn-primary">
+            Open in file manager
+          </button>
+          <button id="btn-close-location">Close</button>
+        </div>
+      </div>
 
-        <div class="settings-section">
-          <div class="settings-section-title">HandBrake</div>
-          <div class="settings-row-2col">
+      <!-- Add worker -->
+      <div id="modal-worker" class="modal modal-wide hidden">
+        <h3>Add an encode worker</h3>
+        <p>
+          Run one of these on the machine that should encode. The code works
+          once and expires in 15 minutes.
+        </p>
+        <div class="copy-block">
+          <div class="copy-label">Join code</div>
+          <div class="copy-row">
+            <code id="worker-code" class="copy-text"></code>
+            <button class="copy-btn" data-copy="worker-code">Copy</button>
+          </div>
+        </div>
+        <div class="copy-block">
+          <div class="copy-label">Docker</div>
+          <div class="copy-row">
+            <pre id="worker-cmd-docker" class="copy-text"></pre>
+            <button class="copy-btn" data-copy="worker-cmd-docker">Copy</button>
+          </div>
+        </div>
+        <div class="copy-block">
+          <div class="copy-label">Without Docker</div>
+          <div class="copy-row">
+            <pre id="worker-cmd-native" class="copy-text"></pre>
+            <button class="copy-btn" data-copy="worker-cmd-native">Copy</button>
+          </div>
+        </div>
+        <p id="worker-note" class="hint"></p>
+        <div class="btn-row">
+          <button id="btn-new-worker-code">New code</button>
+          <button id="btn-close-worker">Close</button>
+        </div>
+      </div>
+
+      <!-- License -->
+      <div id="modal-license" class="modal hidden">
+        <h3>MakeMKV License</h3>
+        <p>
+          Enter your MakeMKV beta key. Get it at the
+          <a href="#" id="license-forum-link">MakeMKV forum</a>.
+        </p>
+        <input
+          type="text"
+          id="license-input"
+          placeholder="T-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+        />
+        <div class="btn-row">
+          <button id="btn-submit-license" class="btn-primary">Save Key</button>
+          <button id="btn-cancel-license">Cancel</button>
+        </div>
+      </div>
+
+      <!-- Settings -->
+      <div id="modal-settings" class="modal modal-wide hidden">
+        <h3>Settings</h3>
+        <div class="settings-body">
+          <div class="settings-section">
+            <div class="settings-section-title">Directories</div>
+            <div class="setting-row">
+              <label class="setting-label">Rip staging directory</label>
+              <input
+                type="text"
+                id="setting-raw-dir"
+                class="setting-path"
+                placeholder="Inside the library"
+              />
+              <p class="setting-desc">
+                Optional. Where MakeMKV writes while ripping; finished rips move
+                into the library. Empty: a hidden folder inside the library.
+              </p>
+            </div>
+            <div class="setting-row">
+              <label class="setting-label">Library directory</label>
+              <input
+                type="text"
+                id="setting-encoded-dir"
+                class="setting-path"
+                placeholder="/path/to/mkvauto"
+              />
+              <p class="setting-desc">
+                Jellyfin library: movies go to Movies/Title (Year) [tmdbid-N]/
+                with "- Raw" and "- Encoded" versions.
+              </p>
+            </div>
+            <div class="setting-row">
+              <button type="button" id="btn-scan">
+                Scan for missing encodes
+              </button>
+              <p class="setting-desc">
+                Queues every rip in the library that has no encoded version yet.
+              </p>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">HandBrake</div>
+            <div class="settings-row-2col">
+              <div class="setting-row">
+                <label class="setting-label">Binary path</label>
+                <input
+                  type="text"
+                  id="setting-hb-binary"
+                  class="setting-path"
+                  placeholder="HandBrakeCLI"
+                />
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" id="setting-hb-threads-label"
+                  >CPU cores for encoding (0 = all)</label
+                >
+                <input
+                  type="number"
+                  id="setting-hb-threads"
+                  class="setting-path"
+                  min="0"
+                  placeholder="0"
+                />
+              </div>
+            </div>
+            <div class="setting-row">
+              <button type="button" id="btn-presets">Manage presets</button>
+              <p class="setting-desc">
+                Install HandBrake presets and assign one per disc type. The
+                measured mkvauto presets are always listed.
+              </p>
+            </div>
+            <div class="settings-section-subtitle">
+              Per-disc audio / subtitle languages (ISO 639-2, comma-separated)
+            </div>
+            <div class="settings-lang-grid">
+              <div class="lang-group">
+                <span class="lang-group-label">Blu-ray</span>
+                <input
+                  type="text"
+                  id="setting-bluray-audio"
+                  class="setting-path"
+                  placeholder="eng"
+                />
+                <input
+                  type="text"
+                  id="setting-bluray-sub"
+                  class="setting-path"
+                  placeholder="eng"
+                />
+              </div>
+              <div class="lang-group">
+                <span class="lang-group-label">DVD</span>
+                <input
+                  type="text"
+                  id="setting-dvd-audio"
+                  class="setting-path"
+                  placeholder="eng"
+                />
+                <input
+                  type="text"
+                  id="setting-dvd-sub"
+                  class="setting-path"
+                  placeholder="eng"
+                />
+              </div>
+              <div class="lang-group">
+                <span class="lang-group-label">4K UHD</span>
+                <input
+                  type="text"
+                  id="setting-uhd4k-audio"
+                  class="setting-path"
+                  placeholder="eng"
+                />
+                <input
+                  type="text"
+                  id="setting-uhd4k-sub"
+                  class="setting-path"
+                  placeholder="eng"
+                />
+              </div>
+            </div>
+            <div class="lang-row-labels">
+              <span></span><span class="lang-col-label">Audio</span
+              ><span class="lang-col-label">Subtitles</span>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">MakeMKV</div>
             <div class="setting-row">
               <label class="setting-label">Binary path</label>
-              <input type="text" id="setting-hb-binary" class="setting-path" placeholder="HandBrakeCLI">
+              <input
+                type="text"
+                id="setting-mkv-binary"
+                class="setting-path"
+                placeholder="makemkvcon"
+              />
             </div>
             <div class="setting-row">
-              <label class="setting-label" id="setting-hb-threads-label">CPU cores for encoding (0 = all)</label>
-              <input type="number" id="setting-hb-threads" class="setting-path" min="0" placeholder="0">
+              <button type="button" id="btn-license">Set license key</button>
+              <p class="setting-desc">
+                The MakeMKV key is stored in ~/.MakeMKV/settings.conf, not in
+                this config.
+              </p>
             </div>
           </div>
-          <div class="settings-section-subtitle">Per-disc audio / subtitle languages (ISO 639-2, comma-separated)</div>
-          <div class="settings-lang-grid">
-            <div class="lang-group">
-              <span class="lang-group-label">Blu-ray</span>
-              <input type="text" id="setting-bluray-audio" class="setting-path" placeholder="eng">
-              <input type="text" id="setting-bluray-sub" class="setting-path" placeholder="eng">
-            </div>
-            <div class="lang-group">
-              <span class="lang-group-label">DVD</span>
-              <input type="text" id="setting-dvd-audio" class="setting-path" placeholder="eng">
-              <input type="text" id="setting-dvd-sub" class="setting-path" placeholder="eng">
-            </div>
-            <div class="lang-group">
-              <span class="lang-group-label">4K UHD</span>
-              <input type="text" id="setting-uhd4k-audio" class="setting-path" placeholder="eng">
-              <input type="text" id="setting-uhd4k-sub" class="setting-path" placeholder="eng">
-            </div>
-          </div>
-          <div class="lang-row-labels">
-            <span></span><span class="lang-col-label">Audio</span><span class="lang-col-label">Subtitles</span>
-          </div>
-        </div>
 
-        <div class="settings-section">
-          <div class="settings-section-title">MakeMKV</div>
-          <div class="setting-row">
-            <label class="setting-label">Binary path</label>
-            <input type="text" id="setting-mkv-binary" class="setting-path" placeholder="makemkvcon">
+          <div class="settings-section">
+            <div class="settings-section-title">Thresholds</div>
+            <div class="settings-row-3col">
+              <div class="setting-row">
+                <label class="setting-label">Movie min (minutes)</label>
+                <input
+                  type="number"
+                  id="setting-movie-min"
+                  class="setting-path"
+                  min="0"
+                  placeholder="60"
+                />
+              </div>
+              <div class="setting-row">
+                <label class="setting-label">Episode min (minutes)</label>
+                <input
+                  type="number"
+                  id="setting-episode-min"
+                  class="setting-path"
+                  min="0"
+                  placeholder="18"
+                />
+              </div>
+              <div class="setting-row">
+                <label class="setting-label">Size tolerance (GB)</label>
+                <input
+                  type="number"
+                  id="setting-size-tolerance"
+                  class="setting-path"
+                  min="0"
+                  step="0.1"
+                  placeholder="0.1"
+                />
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="settings-section">
-          <div class="settings-section-title">Thresholds</div>
-          <div class="settings-row-3col">
+          <div class="settings-section">
+            <div class="settings-section-title">Notifications</div>
             <div class="setting-row">
-              <label class="setting-label">Movie min (minutes)</label>
-              <input type="number" id="setting-movie-min" class="setting-path" min="0" placeholder="60">
+              <label class="setting-label">Discord webhook URL</label>
+              <input
+                type="text"
+                id="setting-discord"
+                class="setting-path"
+                placeholder="https://discord.com/api/webhooks/..."
+              />
             </div>
             <div class="setting-row">
-              <label class="setting-label">Episode min (minutes)</label>
-              <input type="number" id="setting-episode-min" class="setting-path" min="0" placeholder="18">
+              <label class="setting-label">ntfy topic URL</label>
+              <input
+                type="text"
+                id="setting-ntfy-url"
+                class="setting-path"
+                placeholder="https://ntfy.sh/mytopic"
+              />
+              <p class="setting-desc">
+                Leave blank to disable ntfy push notifications.
+              </p>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title">TMDB</div>
+            <div class="setting-checks" style="margin-bottom: 8px">
+              <label
+                ><input type="checkbox" id="setting-tmdb-enabled" /> Enable TMDB
+                metadata lookup</label
+              >
             </div>
             <div class="setting-row">
-              <label class="setting-label">Size tolerance (GB)</label>
-              <input type="number" id="setting-size-tolerance" class="setting-path" min="0" step="0.1" placeholder="0.1">
+              <label class="setting-label">API key</label>
+              <input
+                type="text"
+                id="setting-tmdb-key"
+                class="setting-path"
+                placeholder="your-tmdb-api-key"
+              />
             </div>
           </div>
         </div>
+        <!-- .settings-body -->
+        <div class="btn-row settings-footer">
+          <button id="btn-save-settings" class="btn-primary">Save</button>
+          <button id="btn-cancel-settings">Cancel</button>
+        </div>
+      </div>
 
-        <div class="settings-section">
-          <div class="settings-section-title">Notifications</div>
-          <div class="setting-row">
-            <label class="setting-label">Discord webhook URL</label>
-            <input type="text" id="setting-discord" class="setting-path" placeholder="https://discord.com/api/webhooks/...">
+      <!-- Preset Manager -->
+      <div id="modal-presets" class="modal hidden">
+        <h3>Preset Manager</h3>
+
+        <div class="pm-section">
+          <div class="pm-section-title">Presets Directory</div>
+          <div class="pm-dir-row">
+            <input
+              type="text"
+              id="pm-presets-dir"
+              class="setting-path"
+              placeholder="/path/to/handbrake/presets"
+            />
+            <button id="btn-save-presets-dir" class="btn-primary">Save</button>
           </div>
-          <div class="setting-row">
-            <label class="setting-label">ntfy topic URL</label>
-            <input type="text" id="setting-ntfy-url" class="setting-path" placeholder="https://ntfy.sh/mytopic">
-            <p class="setting-desc">Leave blank to disable ntfy push notifications.</p>
-          </div>
+          <p class="setting-desc">
+            Directory where HandBrake .json preset files are stored.
+          </p>
         </div>
 
-        <div class="settings-section">
-          <div class="settings-section-title">TMDB</div>
-          <div class="setting-checks" style="margin-bottom:8px">
-            <label><input type="checkbox" id="setting-tmdb-enabled"> Enable TMDB metadata lookup</label>
-          </div>
-          <div class="setting-row">
-            <label class="setting-label">API key</label>
-            <input type="text" id="setting-tmdb-key" class="setting-path" placeholder="your-tmdb-api-key">
-          </div>
+        <div class="pm-section">
+          <div class="pm-section-title">Disc Types</div>
+          <table id="preset-table">
+            <thead>
+              <tr>
+                <th>Disc Type</th>
+                <th>Preset</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-dtype="1">
+                <td>Blu-ray</td>
+                <td class="preset-btn-cell">
+                  <button class="btn-select-preset" data-dtype="1">
+                    Select Preset
+                  </button>
+                  <div class="preset-inline-picker hidden" data-dtype="1"></div>
+                </td>
+              </tr>
+              <tr data-dtype="0">
+                <td>DVD</td>
+                <td class="preset-btn-cell">
+                  <button class="btn-select-preset" data-dtype="0">
+                    Select Preset
+                  </button>
+                  <div class="preset-inline-picker hidden" data-dtype="0"></div>
+                </td>
+              </tr>
+              <tr data-dtype="2">
+                <td>4K UHD</td>
+                <td class="preset-btn-cell">
+                  <button class="btn-select-preset" data-dtype="2">
+                    Select Preset
+                  </button>
+                  <div class="preset-inline-picker hidden" data-dtype="2"></div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
 
-      </div><!-- .settings-body -->
-      <div class="btn-row settings-footer">
-        <button id="btn-save-settings" class="btn-primary">Save</button>
-        <button id="btn-cancel-settings">Cancel</button>
+        <button id="btn-close-presets">Close</button>
       </div>
     </div>
 
-    <!-- Preset Manager -->
-    <div id="modal-presets" class="modal hidden">
-      <h3>Preset Manager</h3>
-
-      <div class="pm-section">
-        <label class="pm-auto-encode">
-          <input type="checkbox" id="pm-auto-encode-all">
-          Auto encode every disc
-        </label>
-        <p class="setting-desc">Queues each rip with its disc type's preset
-          below. Off: discs are only ripped; encode later from the card.</p>
-      </div>
-
-      <div class="pm-section">
-        <div class="pm-section-title">Presets Directory</div>
-        <div class="pm-dir-row">
-          <input type="text" id="pm-presets-dir" class="setting-path" placeholder="/path/to/handbrake/presets">
-          <button id="btn-save-presets-dir" class="btn-primary">Save</button>
-        </div>
-        <p class="setting-desc">Directory where HandBrake .json preset files are stored.</p>
-      </div>
-
-      <div class="pm-section">
-        <div class="pm-section-title">Disc Types</div>
-        <table id="preset-table">
-          <thead><tr><th>Disc Type</th><th>Preset</th><th>Auto Transcode</th></tr></thead>
-          <tbody>
-            <tr data-dtype="1">
-              <td>Blu-ray</td>
-              <td class="preset-btn-cell">
-                <button class="btn-select-preset" data-dtype="1">Select Preset</button>
-                <div class="preset-inline-picker hidden" data-dtype="1"></div>
-              </td>
-              <td class="auto-cell"><label><input type="checkbox" class="auto-transcode" data-dtype="1" disabled> Enable</label></td>
-            </tr>
-            <tr data-dtype="0">
-              <td>DVD</td>
-              <td class="preset-btn-cell">
-                <button class="btn-select-preset" data-dtype="0">Select Preset</button>
-                <div class="preset-inline-picker hidden" data-dtype="0"></div>
-              </td>
-              <td class="auto-cell"><label><input type="checkbox" class="auto-transcode" data-dtype="0" disabled> Enable</label></td>
-            </tr>
-            <tr data-dtype="2">
-              <td>4K UHD</td>
-              <td class="preset-btn-cell">
-                <button class="btn-select-preset" data-dtype="2">Select Preset</button>
-                <div class="preset-inline-picker hidden" data-dtype="2"></div>
-              </td>
-              <td class="auto-cell"><label><input type="checkbox" class="auto-transcode" data-dtype="2" disabled> Enable</label></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <button id="btn-close-presets">Close</button>
-    </div>
-  </div>
-
-  <script src="/app.js" type="module"></script>
-</body>
+    <script src="/app.js" type="module"></script>
+  </body>
 </html>

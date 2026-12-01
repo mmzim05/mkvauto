@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"reflect"
 	"sync"
@@ -82,7 +83,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		w.Write([]byte(bridgeJS))
 	})
 	mux.HandleFunc("GET /{$}", s.handleIndex)
-	mux.Handle("GET /", http.FileServerFS(s.assets))
+	mux.Handle("GET /", noCache(http.FileServerFS(s.assets)))
 	for pattern, h := range s.extra {
 		mux.Handle(pattern, h)
 	}
@@ -105,9 +106,39 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	page = bytes.Replace(page, []byte("<head>"), []byte(`<head><script src="/bridge.js"></script>`), 1)
+	// The page opens folders directly when the browser runs on this
+	// machine; elsewhere it shows the path instead (see isLocal).
+	local := fmt.Sprintf(`<script>window.mkvautoLocal = %t</script>`, isLocal(r))
+	page = bytes.Replace(page, []byte("<head>"), []byte(`<head>`+local+`<script src="/bridge.js"></script>`), 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(page)
+}
+
+// isLocal reports whether the request comes from this machine: loopback,
+// or one of its own addresses (a browser here using the LAN address).
+func isLocal(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if n, ok := addr.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxCallBytes caps a method call's JSON arguments.
@@ -358,3 +389,13 @@ const bridgeJS = `(() => {
   }
 })()
 `
+
+// noCache makes browsers revalidate the page's files on every load: they
+// are read from disk, and an edit must show on the next reload. Unchanged
+// files still answer 304 Not Modified.
+func noCache(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
+}

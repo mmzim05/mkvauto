@@ -3,64 +3,76 @@ package app
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/profile"
 )
 
-// analyzeTimeout bounds the inspection of one movie.
-const analyzeTimeout = 15 * time.Minute
+// detectNext detects the settings of the next movie that waits for them,
+// on this machine; it reports whether there was one. The local encode
+// worker calls it before taking an encode, so this machine, like every
+// worker, does one job at a time and detects before it encodes.
+func (a *App) detectNext(ctx context.Context) bool {
+	item := a.queue.ClaimAnalysis(localWorkerID, a.localWorkerName(), 0)
+	if item == nil {
+		return false
+	}
+	a.emit("queue:update", map[string]interface{}{})
+	a.detectLocally(ctx, *item)
+	return true
+}
 
-// analyzeSlots limits how many movies are inspected at once; each
-// inspection runs several ffmpeg decodes, so queuing a whole folder must
-// not start them all together.
-var analyzeSlots = make(chan struct{}, 2)
-
-// chooseProfile inspects a movie and stores the encoder settings picked
-// for it on its queue item, which then becomes available to encoders. If
-// the inspection fails, settings follow from the disc type alone and the
-// reasons say so: a failed inspection never blocks an encode.
-func (a *App) chooseProfile(id, path string, discType disk.DiscType, tmdbID int, clip bool) {
-	tag := fmt.Sprintf("[encode:%s] ", id)
-	analyzeSlots <- struct{}{}
-	defer func() { <-analyzeSlots }()
-	ctx, cancel := context.WithTimeout(context.Background(), analyzeTimeout)
+// detectLocally inspects a claimed movie on this machine and stores the
+// encoder settings picked for it, which lets encoders take it.
+func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
+	tag := fmt.Sprintf("[encode:%s] ", item.ID)
+	ctx, cancel := context.WithTimeout(parent, profile.DetectTimeout)
 	defer cancel()
+	ctx = profile.WithCores(ctx, a.config.HandBrake.Threads)
+	step := func(text string, done float64) {
+		if a.queue.SetAnalysisStep(item.ID, text, done*100) {
+			a.recordLog(tag + text)
+		}
+		a.emit("queue:update", map[string]interface{}{})
+	}
+	settings := profile.Detect(ctx, a.config.HandBrake.BinaryPath, item.SourcePath,
+		a.detectHints(item), item.DiscType, step)
+	if parent.Err() != nil {
+		// Shutting down: the movie is detected again on the next start.
+		a.queue.Release(item.ID, localWorkerID)
+		return
+	}
+	a.finishDetect(item.ID, localWorkerID, settings)
+}
 
-	if tmdbID == 0 {
-		tmdbID = a.tmdbIDForSource(path)
-	}
-	a.recordLog(tag + "Inspecting the movie to choose encoder settings")
-	hints := a.profileHints(tmdbID)
-	hints.Clip = clip
-	analysis, err := profile.Analyze(ctx, path, hints)
-	var settings profile.Settings
-	if err != nil {
-		a.recordLog(fmt.Sprintf("%sInspection failed (%v); using settings for a typical %s",
-			tag, err, discType.String()))
-		fallback := fallbackAnalysis(discType)
-		fallback.Clip = clip
-		settings = profile.Select(fallback)
-		settings.Reasons = append([]string{"inspection failed: " + err.Error()}, settings.Reasons...)
-	} else {
-		settings = profile.Select(analysis)
-	}
+// finishDetect stores the settings a worker detected for a movie, after
+// the config's encoder preset override, and logs why each was chosen.
+func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
+	tag := fmt.Sprintf("[encode:%s] ", id)
 	if p := a.config.HandBrake.EncoderPreset; p != "" {
 		settings.EncoderPreset = p
 		settings.Reasons = append(settings.Reasons,
 			"encoder preset "+p+" set in the config (handbrake.encoder_preset)")
 	}
+	if err := a.queue.SetProfile(id, worker, &settings); err != nil {
+		// The item was removed or handed elsewhere during the inspection.
+		a.recordLog(tag + "Dropped the detected settings: " + err.Error())
+		return err
+	}
 	a.recordLog(tag + "Profile: " + settings.Class)
 	for _, reason := range settings.Reasons {
 		a.recordLog(tag + "  - " + reason)
 	}
-	if err := a.queue.SetProfile(id, &settings); err != nil {
-		// The item was removed while it was being inspected.
-		a.recordLog(tag + "Dropped the profile: " + err.Error())
-		return
-	}
 	a.emit("queue:update", map[string]interface{}{})
+	return nil
+}
+
+// detectHints are the facts about a queued movie that come from outside
+// the file: its TMDB genres, and whether it is a loose clip.
+func (a *App) detectHints(item encode.QueueItem) profile.Hints {
+	hints := a.profileHints(a.tmdbIDForSource(item.SourcePath))
+	hints.Clip = item.Clip
+	return hints
 }
 
 // profileHints are the facts about a movie that come from TMDB.
@@ -92,18 +104,4 @@ func (a *App) tmdbIDForSource(path string) int {
 		}
 	}
 	return 0
-}
-
-// fallbackAnalysis describes a typical disc of a type, for when the file
-// cannot be inspected.
-func fallbackAnalysis(discType disk.DiscType) *profile.Analysis {
-	a := &profile.Analysis{Width: 1920, Height: 1080, BitDepth: 8, FPS: 23.976,
-		Range: profile.SDR, GrainLevel: profile.GrainLight, Luma: 0.3}
-	switch discType {
-	case disk.DiscTypeUHD4K:
-		a.Width, a.Height, a.BitDepth, a.Range = 3840, 2160, 10, profile.HDR10
-	case disk.DiscTypeDVD:
-		a.Width, a.Height = 720, 480
-	}
-	return a
 }

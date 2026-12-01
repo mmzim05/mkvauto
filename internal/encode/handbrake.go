@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -32,11 +34,24 @@ func NewHandBrake(cfg *config.Config) *HandBrake {
 }
 
 // Encode encodes a video file using HandBrake
-func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh chan<- float64, logCh chan<- string) error {
-	name, args := hb.command(item)
+func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh chan<- float64, logCh chan<- string) (err error) {
+	// HandBrake writes a hidden partial file that becomes item.DestPath
+	// only once the whole encode (and its grain table) is done, so a
+	// stopped, failed or killed encode never looks finished.
+	partial := PartialPath(item.DestPath)
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, removeIfExists(partial))
+		}
+	}()
+	encoding := *item
+	encoding.DestPath = partial
+	name, args := hb.command(&encoding)
 
 	hb.pauseMu.Lock()
 	hb.cmd = exec.CommandContext(ctx, name, args...)
+	// Stop HandBrake when mkvauto dies instead of leaving it encoding.
+	hb.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	hb.pauseMu.Unlock()
 
 	// Start with a PTY to get unbuffered output
@@ -137,6 +152,25 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 		return fmt.Errorf("HandBrakeCLI failed: %w", err)
 	}
 
+	// A grain table measured from the film replaces the encoder's own
+	// grain (profile.MatchGrain). Without it the encode still carries the
+	// encoder's grain, so a failure is reported but does not fail hours of
+	// encoding.
+	if item.Settings != nil && item.Settings.GrainTable != "" {
+		note := func(line string) {
+			if logCh != nil {
+				logCh <- line
+			}
+		}
+		note("Writing the film's grain table into the encode (grav1synth)")
+		if err := item.Settings.ApplyGrainTable(ctx, partial); err != nil {
+			note(fmt.Sprintf("Grain table not written, the encoder's own grain stays: %v", err))
+		}
+	}
+	if err := os.Rename(partial, item.DestPath); err != nil {
+		return fmt.Errorf("keep the encode: %w", err)
+	}
+
 	// Send 100% when complete
 	select {
 	case progressCh <- 100.0:
@@ -147,14 +181,31 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 	return nil
 }
 
+// PartialPattern matches partial encodes (and their grain table temp
+// files) that a killed process left behind (filepath.Match).
+const PartialPattern = ".*.encoding.*"
+
+// PartialPath is where an encode to dest is written until it is done: a
+// hidden file beside it ("<dir>/.<name>.encoding.mkv"), which Jellyfin and
+// the library listing skip.
+func PartialPath(dest string) string {
+	ext := filepath.Ext(dest)
+	return filepath.Join(filepath.Dir(dest),
+		"."+strings.TrimSuffix(filepath.Base(dest), ext)+".encoding"+ext)
+}
+
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // command returns the program and arguments to run. When handbrake.threads is
 // set, HandBrakeCLI is pinned to that many CPU cores with taskset; taskset execs
 // HandBrakeCLI in place, so pause/resume signals still reach it.
 func (hb *HandBrake) command(item *QueueItem) (string, []string) {
 	args := hb.buildArgs(item)
-	if cpus := hb.config.HandBrake.CPUs; cpus != "" {
-		return "taskset", append([]string{"-c", cpus, hb.config.HandBrake.BinaryPath}, args...)
-	}
 	cores := hb.config.HandBrake.Threads
 	if cores <= 0 {
 		return hb.config.HandBrake.BinaryPath, args

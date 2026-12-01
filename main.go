@@ -13,10 +13,16 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/ui"
+	"github.com/mmzim/mkvauto/internal/update"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("mkvauto " + update.Version)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "worker" {
 		if err := runWorker(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Worker: %v\n", err)
@@ -58,6 +64,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 		os.Exit(1)
 	}
+	if err := setup.InstallRecommendedPresets(); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not install the recommended presets: %v\n", err)
+	}
 
 	if *addFile != "" {
 		if err := addFileToQueue(cfg, *addFile, *addDiscType, *addOutput); err != nil {
@@ -68,13 +77,20 @@ func main() {
 		return
 	}
 
-	assets, err := frontendAssets()
+	// An update leaves its page beside the old one; it takes over now,
+	// before anything is served.
+	if err := update.ApplyStaged(webDirs()); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not apply the updated page: %v\n", err)
+	}
+	assets, webDir, err := frontendAssets()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load frontend assets: %v\n", err)
 		os.Exit(1)
 	}
 
-	if err := run(ui.NewWailsApp(cfg, configPath), assets); err != nil {
+	app := ui.NewWailsApp(cfg, configPath)
+	ui.SetWebDir(app, webDir)
+	if err := run(app, assets, webListen(cfg)); err != nil {
 		fmt.Fprintf(os.Stderr, "Application error: %v\n", err)
 		os.Exit(1)
 	}
@@ -183,13 +199,29 @@ func webDirs() []string {
 // frontendAssets returns the page for the desktop window and the web
 // server. It is read from disk on every request, so page changes go live
 // on a reload; only Go changes need a rebuild.
-func frontendAssets() (fs.FS, error) {
+func frontendAssets() (fs.FS, string, error) {
 	dirs := webDirs()
 	for _, dir := range dirs {
 		if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
 			fmt.Printf("Serving the page from %s\n", dir)
-			return os.DirFS(dir), nil
+			return os.DirFS(dir), dir, nil
 		}
 	}
-	return nil, fmt.Errorf("no index.html in %s", strings.Join(dirs, " or "))
+	return nil, "", fmt.Errorf("no index.html in %s", strings.Join(dirs, " or "))
+}
+
+// webListen is the address the web UI is served on: MKVAUTO_LISTEN, else
+// web_listen from the config, else ":8080"; "" when set to "off".
+func webListen(cfg *config.Config) string {
+	addr := os.Getenv("MKVAUTO_LISTEN")
+	if addr == "" {
+		addr = cfg.WebListen
+	}
+	switch addr {
+	case "":
+		return ":8080"
+	case "off":
+		return ""
+	}
+	return addr
 }

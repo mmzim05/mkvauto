@@ -1,14 +1,16 @@
 package app
 
 import (
+	"errors"
 	"fmt"
-	"github.com/mmzim/mkvauto/internal/config"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
@@ -41,9 +43,6 @@ func (a *App) queueEncode(movie library.Movie, presetFile string) {
 	}
 	a.queue.Add(item)
 	a.emit("queue:update", map[string]interface{}{})
-	if auto {
-		go a.chooseProfile(item.ID, movie.Path, movie.DiscType, movie.TMDBID, false)
-	}
 }
 
 // QueueFile queues any video file for encoding with profile-selected
@@ -93,7 +92,6 @@ func (a *App) QueueFile(path, outputDir string) error {
 		return err
 	}
 	a.emit("queue:update", map[string]interface{}{})
-	go a.chooseProfile(item.ID, path, item.DiscType, 0, true)
 	return nil
 }
 
@@ -215,7 +213,13 @@ func (a *App) setRipMovie(id string, movieID int,
 	if client == nil {
 		return library.Movie{}, fmt.Errorf("TMDB is not enabled")
 	}
+	a.renameMu.Lock()
+	defer a.renameMu.Unlock()
 	current, err := a.lib().Get(id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return library.Movie{}, fmt.Errorf(
+			"%s was renamed or removed meanwhile; edit it again from the list", id)
+	}
 	if err != nil {
 		return library.Movie{}, err
 	}

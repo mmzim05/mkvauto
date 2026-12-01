@@ -2,9 +2,12 @@ package app
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"os/exec"
 	"sync/atomic"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 )
@@ -99,8 +102,8 @@ func (a *App) RemoveQueueItem(id string) error {
 		if item.ID != id {
 			continue
 		}
-		if item.Status == encode.StatusEncoding {
-			return fmt.Errorf("%s is encoding; stop it first", item.TitleName)
+		if item.Status == encode.StatusEncoding || item.Worker != "" {
+			return fmt.Errorf("%s is being processed; stop it first", item.TitleName)
 		}
 		if err := a.queue.Remove(id); err != nil {
 			return err
@@ -111,17 +114,21 @@ func (a *App) RemoveQueueItem(id string) error {
 	return fmt.Errorf("no queue item %s", id)
 }
 
+// SetQueueItemHeld holds a waiting movie back from detection and encoding,
+// or releases it.
+func (a *App) SetQueueItemHeld(id string, held bool) error {
+	if err := a.queue.SetHeld(id, held); err != nil {
+		return err
+	}
+	a.emit("queue:update", map[string]interface{}{})
+	return nil
+}
+
 // EjectDrive opens a drive's tray. A disc that is being scanned or ripped
 // is cancelled first (the cancel ejects it).
 func (a *App) EjectDrive(device string) error {
-	configured := false
-	for _, path := range a.config.Drive.GetPaths() {
-		if path == device {
-			configured = true
-		}
-	}
-	if !configured {
-		return fmt.Errorf("%s is not a configured drive", device)
+	if !a.hasDrive(device) {
+		return fmt.Errorf("%s is not a connected drive", device)
 	}
 	a.activeDrivesMu.Lock()
 	busy := a.activeDrives[device]
@@ -135,5 +142,37 @@ func (a *App) EjectDrive(device string) error {
 	}
 	a.recordLog(fmt.Sprintf("[%s] Ejected", device))
 	a.emit("drive:reset", map[string]interface{}{"driveID": device, "status": "Ejected"})
+	return nil
+}
+
+// OpenMovieFolder shows a library movie in the file manager of the machine
+// running mkvauto, with its raw file selected. It takes a movie id, never
+// a path, so a browser cannot open other folders.
+func (a *App) OpenMovieFolder(id string) error {
+	movie, err := a.lib().Get(id)
+	if err != nil {
+		return err
+	}
+	dir := a.lib().Dir(movie.ID)
+	target := dir
+	if movie.Path != "" {
+		target = movie.Path
+	}
+	// FileManager1 (Nautilus, Dolphin, Thunar...) opens the folder with
+	// the file selected; without it xdg-open shows the folder.
+	if conn, err := dbus.SessionBus(); err == nil {
+		uri := (&url.URL{Scheme: "file", Path: target}).String()
+		call := conn.Object("org.freedesktop.FileManager1",
+			"/org/freedesktop/FileManager1").Call(
+			"org.freedesktop.FileManager1.ShowItems", 0, []string{uri}, "")
+		if call.Err == nil {
+			return nil
+		}
+	}
+	cmd := exec.Command("xdg-open", dir)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("cannot open a file manager: %w", err)
+	}
+	go cmd.Wait()
 	return nil
 }

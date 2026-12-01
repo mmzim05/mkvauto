@@ -32,6 +32,16 @@ type Worker struct {
 	logCh               chan<- string
 	paused              bool
 	shouldDeleteCurrent bool
+	// TakeJobs, when set, says whether to start the next queued item by
+	// itself (auto encode); false leaves the queue alone.
+	TakeJobs func() bool
+	// Detect, when set, detects the settings of one movie that waits for
+	// them and reports whether there was one. It runs before an encode is
+	// taken, so the worker does one job at a time, detections first.
+	Detect func(context.Context) bool
+	// EncodeFirst, when set and true, takes a queued encode before a
+	// detection instead.
+	EncodeFirst func() bool
 }
 
 func NewWorker(queue *Queue, handbrake *HandBrake, progressCh chan<- ProgressUpdate, controlCh <-chan WorkerControl, logCh chan<- string) *Worker {
@@ -59,13 +69,21 @@ func (w *Worker) Run(ctx context.Context) {
 			w.handleControl(ctrl)
 
 		case <-ticker.C:
-			if w.paused {
+			if w.paused || (w.TakeJobs != nil && !w.TakeJobs()) {
+				continue
+			}
+
+			encodeFirst := w.EncodeFirst != nil && w.EncodeFirst()
+			if !encodeFirst && w.Detect != nil && w.Detect(ctx) {
 				continue
 			}
 
 			// Get next queued item
 			item := w.queue.GetNext()
 			if item == nil {
+				if encodeFirst && w.Detect != nil {
+					w.Detect(ctx)
+				}
 				continue
 			}
 

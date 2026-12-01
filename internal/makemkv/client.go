@@ -61,6 +61,9 @@ func (c *Client) RippingDevices() []string {
 // progressCh receives 0-100 percentage values (may be nil).
 func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<- string, progressCh chan<- float64) (*ScanResult, error) {
 	cmd := exec.CommandContext(ctx, c.binaryPath, "--noscan", "-r", "--progress=-stdout", "info", "dev:"+devicePath)
+	// Stop makemkvcon when mkvauto dies, so a crash or kill never leaves
+	// it holding the drive.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 
 	// Get stdout pipe to read status messages
 	stdout, err := cmd.StdoutPipe()
@@ -133,6 +136,9 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, outputDir string, progressCh chan<- float64, logCh chan<- string) error {
 	// makemkvcon -r --progress=-stdout mkv disc:0 titleID outputDir
 	cmd := exec.CommandContext(ctx, c.binaryPath, "--noscan", "-r", "--progress=-stdout", "mkv", "dev:"+devicePath, fmt.Sprintf("%d", titleID), outputDir)
+	// Stop makemkvcon when mkvauto dies, so a crash or kill never leaves
+	// it holding the drive.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 
 	// Close stdin to prevent any prompts from blocking
 	cmd.Stdin = nil

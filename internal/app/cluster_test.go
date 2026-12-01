@@ -296,13 +296,12 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 	if len(workers) != 1 || !workers[0].Enabled || workers[0].Color == "" {
 		t.Fatalf("new worker = %+v, want enabled with a default colour", workers)
 	}
-	good := WorkerSettings{Name: "  shire-1  ", Color: "#FF8800", Threads: 6, CPUs: "0-9", Enabled: true}
+	good := WorkerSettings{Name: "  shire-1  ", Color: "#FF8800", Threads: 6, Enabled: true, AutoEncode: true}
 	if err := a.UpdateWorker(id, good); err != nil {
 		t.Fatal(err)
 	}
 	for name, bad := range map[string]WorkerSettings{
 		"colour":  {Name: "x", Color: "red", Enabled: true},
-		"cores":   {Name: "x", Color: "#ffffff", CPUs: "0-9; rm -rf /", Enabled: true},
 		"threads": {Name: "x", Color: "#ffffff", Threads: -1, Enabled: true},
 	} {
 		if err := a.UpdateWorker(id, bad); err == nil {
@@ -313,7 +312,7 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 		t.Error("unknown worker updated")
 	}
 	got := a.GetWorkers()[0]
-	if got.Name != "shire-1" || got.Color != "#ff8800" || got.Threads != 6 || got.CPUs != "0-9" {
+	if got.Name != "shire-1" || got.Color != "#ff8800" || got.Threads != 6 {
 		t.Fatalf("saved settings = %+v", got)
 	}
 
@@ -328,7 +327,7 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 	defer resp.Body.Close()
 	var job Job
 	json.NewDecoder(resp.Body).Decode(&job)
-	if job.ID != item.ID || job.Threads != 6 || job.CPUs != "0-9" {
+	if job.ID != item.ID || job.Threads != 6 {
 		t.Fatalf("job = %+v, want the worker's core settings", job)
 	}
 	if a.GetWorkers()[0].Cores != 24 {
@@ -339,7 +338,7 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 func TestPausedWorkerTakesNoJob(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	id, token := joinRaw(t, a, srv)
-	if err := a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false}); err != nil {
+	if err := a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false, AutoEncode: true}); err != nil {
 		t.Fatal(err)
 	}
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
@@ -348,7 +347,7 @@ func TestPausedWorkerTakesNoJob(t *testing.T) {
 	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued {
 		t.Fatalf("job taken by a paused worker: %+v", got)
 	}
-	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true})
+	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true, AutoEncode: true})
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("resumed worker claim: %s, want 200", resp.Status)
 	}
@@ -371,7 +370,7 @@ func TestHeartbeatTellsWorkerToPause(t *testing.T) {
 	if beat() {
 		t.Fatal("a running worker was told to pause")
 	}
-	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false})
+	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false, AutoEncode: true})
 	if !beat() {
 		t.Fatal("a paused worker was not told to pause")
 	}
@@ -379,8 +378,142 @@ func TestHeartbeatTellsWorkerToPause(t *testing.T) {
 	if got, _ := a.queue.Get(item.ID); got.Worker != id || got.Stage != "encoding" {
 		t.Fatalf("job after pause = %+v, want still held", got)
 	}
-	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true})
+	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true, AutoEncode: true})
 	if beat() {
 		t.Fatal("a resumed worker was still told to pause")
+	}
+}
+
+func TestLocalEncoderIsListedAsWorker(t *testing.T) {
+	a, _, _ := clusterApp(t)
+	if err := a.cluster.load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { encodePaused.Store(false) })
+
+	workers := a.GetWorkers()
+	if len(workers) != 1 || !workers[0].Local || !workers[0].Online {
+		t.Fatalf("workers = %+v, want only the online local encoder", workers)
+	}
+	if err := a.RevokeWorker(localWorkerID); err == nil {
+		t.Error("RevokeWorker removed the local encoder")
+	}
+
+	err := a.UpdateWorker(localWorkerID, WorkerSettings{
+		Name: "gandalf", Color: "#81C784", Threads: 8, Enabled: false, AutoEncode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.config.HandBrake.Threads != 8 {
+		t.Errorf("config cores = %d, want 8", a.config.HandBrake.Threads)
+	}
+	got := a.GetWorkers()[0]
+	if got.Name != "gandalf" || got.Color != "#81c784" || got.Enabled {
+		t.Errorf("local worker = %+v, want gandalf, #81c784, paused", got)
+	}
+	if !encodePaused.Load() {
+		t.Error("pausing the local worker did not pause encoding")
+	}
+
+	// The local record has no token, so an empty-hash match is impossible.
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer x")
+	if a.cluster.authenticate(req) != nil {
+		t.Error("a token signed in as the local encoder")
+	}
+
+	a.config.HandBrake.NoLocalEncode = true
+	if workers := a.GetWorkers(); len(workers) != 0 {
+		t.Errorf("no_local_encode still lists %+v", workers)
+	}
+}
+
+func TestAutoEncodeOffTakesNoNewJob(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	if err := a.cluster.load(); err != nil {
+		t.Fatal(err)
+	}
+	_, token := joinRaw(t, a, srv)
+	if err := a.SetAutoEncodeAll(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range a.GetWorkers() {
+		if w.AutoEncode {
+			t.Errorf("worker %s still has auto encode on", w.Name)
+		}
+	}
+	if a.localAutoEncode() {
+		t.Error("the local encoder still takes jobs")
+	}
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("claim with auto encode off: %s, want 204", resp.Status)
+	}
+	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued {
+		t.Fatalf("job taken with auto encode off: %+v", got)
+	}
+	a.SetAutoEncodeAll(true)
+	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("claim with auto encode on: %s, want 200", resp.Status)
+	}
+}
+
+func TestWorkerDetectsSettingsThenEncodesThatMovie(t *testing.T) {
+	a, srv, older := clusterApp(t)
+	source := filepath.Join(filepath.Dir(older.SourcePath), "Ronin (1998) - Raw.mkv")
+	if err := os.WriteFile(source, bytes.Repeat([]byte("frame-"), 400_000), 0644); err != nil {
+		t.Fatal(err)
+	}
+	detect := &encode.QueueItem{ID: "job2", SourcePath: source, TitleName: "Ronin",
+		DestPath: strings.Replace(source, "Raw", "Encoded", 1),
+		DiscType: disk.DiscTypeUHD4K, Status: encode.StatusQueued, Analyzing: true}
+	a.queue.Add(detect)
+	downloads := map[string]int{}
+	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/source") && r.Header.Get("Range") == "" {
+			downloads[r.PathValue("id")+r.URL.Path]++
+		}
+		srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer counted.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := startWorker(t, ctx, counted, a.CreateWorkerJoinCode(), fakeHandBrake(t, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go w.Run(ctx)
+
+	detected := waitStatus(t, a, detect.ID, encode.StatusComplete)
+	if detected.Settings == nil || detected.Settings.MaxWidth != 3840 ||
+		!strings.Contains(strings.Join(detected.Settings.Reasons, " "), "inspection failed") {
+		t.Fatalf("settings from the worker: %+v", detected.Settings)
+	}
+	first := waitStatus(t, a, older.ID, encode.StatusComplete)
+	if !detected.CompletedAt.Before(*first.CompletedAt) {
+		t.Error("the worker did not encode the movie it detected first")
+	}
+	if n := downloads["/worker/jobs/job2/source"]; n != 1 {
+		t.Errorf("the detected movie was downloaded %d times, want 1", n)
+	}
+}
+
+func TestEncodeFirstWorkerTakesEncodeBeforeDetection(t *testing.T) {
+	a, _ := recordingApp()
+	dir := t.TempDir()
+	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
+	a.queue.Add(&encode.QueueItem{ID: "detect", Status: encode.StatusQueued,
+		Analyzing: true})
+	a.queue.Add(&encode.QueueItem{ID: "encode", Status: encode.StatusQueued})
+	r := httptest.NewRequest(http.MethodPost, "/worker/claim", nil)
+	r.Header.Set("X-Mkvauto-Detect", "1")
+
+	worker := &workerRecord{ID: "w1", Name: "shire", EncodeFirst: true}
+	if got := a.claimFor(r, worker); got == nil || got.ID != "encode" {
+		t.Fatalf("encode-first worker claimed %+v, want the encode", got)
+	}
+	other := &workerRecord{ID: "w2", Name: "rohan"}
+	if got := a.claimFor(r, other); got == nil || got.ID != "detect" {
+		t.Fatalf("default worker claimed %+v, want the detection", got)
 	}
 }

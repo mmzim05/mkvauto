@@ -19,10 +19,6 @@ type ConfigInfo struct {
 	RawDir     string `json:"rawDir"`
 	EncodedDir string `json:"encodedDir"`
 
-	// Drives (one or more paths)
-	Drives     []string `json:"drives"`
-	DriveCount int      `json:"driveCount"`
-
 	// HandBrake
 	HBBinary     string `json:"hbBinary"`
 	HBPresetsDir string `json:"hbPresetsDir"`
@@ -43,9 +39,6 @@ type ConfigInfo struct {
 	UHD4KPreset  string `json:"uhd4kPreset"`
 
 	// Auto transcode per disc type (requires preset to be set)
-	AutoBluray bool `json:"autoBluray"`
-	AutoDVD    bool `json:"autoDVD"`
-	AutoUHD4K  bool `json:"autoUHD4K"`
 
 	// MakeMKV
 	MKVBinary string `json:"mkvBinary"`

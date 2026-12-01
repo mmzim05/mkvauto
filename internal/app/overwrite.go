@@ -5,13 +5,15 @@ import (
 	"fmt"
 )
 
-// askIfRippedBefore checks the library for movies ripped from a disc with
-// this label. If there are any, the user chooses: overwrite replaces their
-// raw rip, skip keeps it and rips nothing. Without an answer the earlier
-// rip is kept.
+// askIfRippedBefore checks the library for an earlier rip of this disc:
+// the same TMDB movie when the disc was identified (by the lookup or the
+// user), else a rip with the same disc label that was never named after a
+// movie (discs of different films can share a label). If there is one, the
+// user chooses: overwrite replaces its raw rip, skip keeps it and rips
+// nothing. Without an answer the earlier rip is kept.
 func (a *App) askIfRippedBefore(ctx context.Context, device, discName string,
-	logCh chan<- string) (overwrite, skip bool) {
-	movies, err := a.lib().FindByDisc(discName)
+	match movieMatch, logCh chan<- string) (overwrite, skip bool) {
+	movies, err := a.lib().FindDuplicates(discName, match.tmdbID)
 	if err != nil {
 		logCh <- fmt.Sprintf("[%s] Could not check the library: %v", device, err)
 		return false, false

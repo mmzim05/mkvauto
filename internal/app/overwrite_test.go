@@ -12,9 +12,9 @@ import (
 )
 
 func TestAskIfRippedBefore(t *testing.T) {
-	old := tmdbPromptTimeout
-	tmdbPromptTimeout = 20 * time.Millisecond
-	defer func() { tmdbPromptTimeout = old }()
+	old := promptTimeout
+	promptTimeout = 20 * time.Millisecond
+	defer func() { promptTimeout = old }()
 
 	encoded := t.TempDir()
 	src := filepath.Join(t.TempDir(), "title_t00.mkv")
@@ -49,7 +49,7 @@ func TestAskIfRippedBefore(t *testing.T) {
 			}(*tt.answer)
 		}
 		overwrite, skip := a.askIfRippedBefore(context.Background(),
-			"/dev/sr0", tt.disc, make(chan string, 10))
+			"/dev/sr0", tt.disc, movieMatch{}, make(chan string, 10))
 		if overwrite != tt.wantOverwrite || skip != tt.wantSkip {
 			t.Errorf("%s: overwrite=%v skip=%v, want %v %v", tt.name,
 				overwrite, skip, tt.wantOverwrite, tt.wantSkip)

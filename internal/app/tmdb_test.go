@@ -43,9 +43,9 @@ func TestAskUserReturnsAnswer(t *testing.T) {
 }
 
 func TestAskUserTimesOutAndDropsLateAnswer(t *testing.T) {
-	old := tmdbPromptTimeout
-	tmdbPromptTimeout = 20 * time.Millisecond
-	defer func() { tmdbPromptTimeout = old }()
+	old := promptTimeout
+	promptTimeout = 20 * time.Millisecond
+	defer func() { promptTimeout = old }()
 
 	a, events := recordingApp()
 	answers := make(chan int, 1)
@@ -120,5 +120,28 @@ func TestSaveLicenseWithoutPrompt(t *testing.T) {
 	}
 	if got := events(); got[len(got)-1] != "license:activated" {
 		t.Errorf("events = %v, want license:activated last", got)
+	}
+}
+
+func TestHoldPromptKeepsTheQuestionOpen(t *testing.T) {
+	oldTimeout, oldHold := promptTimeout, promptHold
+	promptTimeout, promptHold = 30*time.Millisecond, time.Second
+	defer func() { promptTimeout, promptHold = oldTimeout, oldHold }()
+
+	a, events := recordingApp()
+	a.promptHoldCh = make(chan struct{}, 1)
+	answers := make(chan int, 1)
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		a.HoldPrompt() // the user starts using the dialog
+		time.Sleep(80 * time.Millisecond)
+		answers <- 7 // well after promptTimeout
+	}()
+	got, ok := askUser(context.Background(), a, "/dev/sr0", "tmdb:select", nil, answers)
+	if !ok || got != 7 {
+		t.Fatalf("askUser = %d, %v; want the answer given after the hold", got, ok)
+	}
+	if e := events(); len(e) != 3 || e[1] != "prompt:held" {
+		t.Errorf("events = %v, want question, prompt:held, prompt:expired", e)
 	}
 }

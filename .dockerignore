@@ -1,3 +1,4 @@
 .git
 build
 deploy
+internal/tools/bin/grav1synth

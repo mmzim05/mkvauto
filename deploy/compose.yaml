@@ -2,31 +2,30 @@
 # fill in .env, then: docker compose up -d --build
 services:
   mkvauto:
-    build: ${MKVAUTO_SRC}
+    build: ${MKVAUTO_SRC:?set MKVAUTO_SRC in .env}
     image: mkvauto:local
     container_name: mkvauto
     restart: unless-stopped
     init: true                            # reaps makemkvcon/HandBrakeCLI children
     user: "1000:1000"
+    group_add:
+      - "24"                              # host cdrom group
     networks:
       - proxy
     env_file:
       - ./.env
     environment:
       TZ: America/Chicago
+      MKVAUTO_NO_UPDATE_CHECK: "1" # the image updates by rebuilding
     volumes:
       - ./config:/config                  # config.yaml, queue.json, log, MakeMKV license
       - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
-      # Optional: serve the page from a checkout so page edits need no rebuild.
-      # - ${MKVAUTO_SRC}/frontend:/usr/share/mkvauto/web:ro
       - type: bind
-        source: ${MEDIA_DIR}
-        target: /media                    # raw/ and encoded/ are created inside
+        source: ${MEDIA_DIR:?set MEDIA_DIR in .env}
+        target: /media                    # the library: Movies/<name>/ inside
     devices:                              # every listed node must exist or the container won't start
       - /dev/sr0:/dev/sr0                 # optical drive
       - /dev/sg0:/dev/sg0                 # its SCSI generic node (MakeMKV needs it): check `lsscsi -g`
-    group_add:
-      - "24"                              # host cdrom group
     labels:
       - caddy=${URL}
       - caddy.reverse_proxy={{upstreams ${PORT}}}

@@ -58,22 +58,32 @@ type QueueItem struct {
 	MovieTitle string `json:"movie_title,omitempty"`
 	// Worker is the remote encode worker holding the item (its ID and
 	// name), empty when this machine encodes it. LeaseUntil is when the
-	// item goes back to the queue unless the worker checks in again.
+	// item goes back to the queue unless the worker checks in again. While
+	// the item is Analyzing, Worker is the worker detecting its settings
+	// (this machine's included) and empty until one claims it.
 	Worker     string     `json:"worker,omitempty"`
 	WorkerName string     `json:"worker_name,omitempty"`
 	LeaseUntil *time.Time `json:"lease_until,omitempty"`
 	// Settings are the encoder settings the profile selector chose for
 	// this movie; nil means the configured HandBrake preset is used.
 	// Analyzing is true while the movie is being inspected: the item
-	// cannot be claimed until its settings are in.
-	Settings  *profile.Settings `json:"profile,omitempty"`
-	Analyzing bool              `json:"analyzing,omitempty"`
+	// cannot be claimed until its settings are in. AnalysisStep says what
+	// the inspection is doing, for the card.
+	Settings     *profile.Settings `json:"profile,omitempty"`
+	Analyzing    bool              `json:"analyzing,omitempty"`
+	AnalysisStep string            `json:"analysis_step,omitempty"`
 	// Clip marks a loose file queued with QueueFile (not a ripped movie).
 	Clip bool `json:"clip,omitempty"`
-	// Stage is what a remote worker is doing: "downloading", "encoding"
-	// or "uploading". Progress is the percentage within that stage.
+	// Stage is what a remote worker is doing: "downloading", "detecting",
+	// "encoding" or "uploading". Progress is the percentage within that stage.
 	Stage string `json:"stage,omitempty"`
+	// Held keeps a waiting item from being processed further: no worker
+	// detects its settings or encodes it until it is released.
+	Held bool `json:"held,omitempty"`
 }
+
+// ErrBusy is returned when an item a worker holds would be held back.
+var ErrBusy = errors.New("a worker is processing it; stop it first")
 
 // ErrNotYours is returned when a worker reports on an item it no longer
 // holds (it was stopped, removed, or handed to someone else).
@@ -105,13 +115,11 @@ func (q *Queue) LoadState() error {
 
 	q.items = items
 
-	// Reset any items stuck in "encoding" state from interrupted sessions
+	// Reset any items stuck in "encoding" state from interrupted sessions;
+	// settings detection starts over too.
 	for _, item := range q.items {
-		if item.Status == StatusEncoding {
-			item.Status = StatusQueued
-			item.Progress = 0
-			item.StartedAt = nil
-			item.clearWorker()
+		if item.Status == StatusEncoding || item.Analyzing {
+			item.requeue()
 		}
 	}
 
@@ -204,21 +212,42 @@ func (q *Queue) HasSourcePath(sourcePath string) bool {
 	return false
 }
 
-// SetProfile stores the settings chosen for an item and lets it be claimed.
-func (q *Queue) SetProfile(id string, s *profile.Settings) error {
+// SetAnalysisStep records what the inspection of an item is doing. It is
+// shown on the card only, so it is not saved to disk.
+// progress is how much of the detection is done (0 to 100); it reports
+// whether the step changed.
+func (q *Queue) SetAnalysisStep(id, step string, progress float64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, item := range q.items {
 		if item.ID == id {
-			item.Settings = s
-			item.Analyzing = false
-			if s != nil {
-				item.PresetLabel = s.Class
-			}
-			return q.persistence.Save(q.items)
+			changed := item.AnalysisStep != step
+			item.AnalysisStep = step
+			item.Progress = progress
+			return changed
 		}
 	}
-	return fmt.Errorf("item %s not found", id)
+	return false
+}
+
+// SetProfile stores the settings a worker detected for an item it holds
+// and lets the item be claimed for encoding.
+func (q *Queue) SetProfile(id, worker string, s *profile.Settings) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	item := q.heldBy(id, worker)
+	if item == nil || !item.Analyzing {
+		return ErrNotYours
+	}
+	item.Settings = s
+	item.Analyzing = false
+	item.Progress = 0
+	item.AnalysisStep = ""
+	item.clearWorker()
+	if s != nil {
+		item.PresetLabel = s.Class
+	}
+	return q.persistence.Save(q.items)
 }
 
 // GetNext returns the next queued item, or nil if none available
@@ -230,11 +259,25 @@ func (q *Queue) GetNext() *QueueItem {
 // one step, so two encoders never get the same item. worker is "" for this
 // machine; a remote worker gets a lease it must renew with Heartbeat.
 func (q *Queue) Claim(worker, workerName string, lease time.Duration) *QueueItem {
+	return q.claim("", worker, workerName, lease)
+}
+
+// ClaimItem is Claim for one item only: a worker that already has the
+// item's source (it detected its settings) encodes it next.
+func (q *Queue) ClaimItem(id, worker, workerName string, lease time.Duration) *QueueItem {
+	if id == "" {
+		return nil
+	}
+	return q.claim(id, worker, workerName, lease)
+}
+
+func (q *Queue) claim(id, worker, workerName string, lease time.Duration) *QueueItem {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for _, item := range q.items {
-		if item.Status != StatusQueued || item.Analyzing {
+		if item.Status != StatusQueued || item.Analyzing || item.Held ||
+			id != "" && item.ID != id {
 			continue
 		}
 		now := time.Now()
@@ -250,6 +293,33 @@ func (q *Queue) Claim(worker, workerName string, lease time.Duration) *QueueItem
 			item.Stage = "downloading"
 		}
 		q.persistence.Save(q.items)
+		copied := *item
+		return &copied
+	}
+	return nil
+}
+
+// ClaimAnalysis hands the first movie waiting for its settings to a
+// worker (never ""), so two workers never inspect the same movie. A lease
+// of 0 (this machine) never runs out.
+func (q *Queue) ClaimAnalysis(worker, workerName string, lease time.Duration) *QueueItem {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.Status != StatusQueued || !item.Analyzing || item.Held ||
+			item.Worker != "" {
+			continue
+		}
+		item.Worker = worker
+		item.WorkerName = workerName
+		item.Progress = 0
+		item.AnalysisStep = ""
+		item.Stage = "detecting"
+		if lease > 0 {
+			until := time.Now().Add(lease)
+			item.LeaseUntil = &until
+			item.Stage = "downloading"
+		}
 		copied := *item
 		return &copied
 	}
@@ -326,7 +396,7 @@ func (q *Queue) ReapExpired(now time.Time) []QueueItem {
 	defer q.mu.Unlock()
 	var reaped []QueueItem
 	for _, item := range q.items {
-		if item.Status == StatusEncoding && item.Worker != "" &&
+		if (item.Status == StatusEncoding || item.Analyzing) && item.Worker != "" &&
 			item.LeaseUntil != nil && now.After(*item.LeaseUntil) {
 			reaped = append(reaped, *item)
 			item.requeue()
@@ -350,11 +420,11 @@ func (q *Queue) Get(id string) (QueueItem, bool) {
 	return QueueItem{}, false
 }
 
-// heldBy returns the item if it is encoding on that remote worker. The
-// caller holds q.mu.
+// heldBy returns the item if that worker (never "") is encoding it or
+// detecting its settings. The caller holds q.mu.
 func (q *Queue) heldBy(id, worker string) *QueueItem {
 	for _, item := range q.items {
-		if item.ID == id && item.Status == StatusEncoding &&
+		if item.ID == id && (item.Status == StatusEncoding || item.Analyzing) &&
 			worker != "" && item.Worker == worker {
 			return item
 		}
@@ -366,6 +436,7 @@ func (item *QueueItem) requeue() {
 	item.Status = StatusQueued
 	item.Progress = 0
 	item.StartedAt = nil
+	item.AnalysisStep = ""
 	item.clearWorker()
 }
 
@@ -503,6 +574,7 @@ func (q *Queue) RetryFailed() error {
 			item.Error = ""
 			item.StartedAt = nil
 			item.CompletedAt = nil
+			item.clearWorker()
 		}
 	}
 
@@ -523,4 +595,25 @@ func (q *Queue) Remove(id string) error {
 
 	q.items = filtered
 	return q.persistence.Save(q.items)
+}
+
+// SetHeld holds a waiting item back from processing, or releases it. An
+// item a worker is detecting or encoding cannot be held.
+func (q *Queue) SetHeld(id string, held bool) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.ID != id {
+			continue
+		}
+		if item.Status != StatusQueued {
+			return errors.New("only a movie waiting to be processed can be held")
+		}
+		if held && item.Worker != "" {
+			return ErrBusy
+		}
+		item.Held = held
+		return q.persistence.Save(q.items)
+	}
+	return fmt.Errorf("no queue item %s", id)
 }

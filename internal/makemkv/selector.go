@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// strings is used by sourceFileNumber via strings.TrimSuffix
-var _ = strings.TrimSuffix
-
 // SelectTitles implements the intelligent title selection logic:
 // - If ANY title >= 60 minutes: Rip ONLY the main feature title (movie mode)
 // - If ALL titles < 60 minutes: Rip ALL titles >= 18 minutes (TV episode mode)

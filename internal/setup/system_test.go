@@ -91,12 +91,12 @@ func TestPackageCommands(t *testing.T) {
 
 func TestEnsureConfigWritesDefaultsOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.yaml")
-	created, err := EnsureConfig(path, Defaults{RawDir: "/r", EncodedDir: "/e", Drives: []string{"/dev/sr0", "/dev/sr1"}})
+	created, err := EnsureConfig(path, Defaults{RawDir: "/r", EncodedDir: "/e"})
 	if err != nil || !created {
 		t.Fatalf("first run: created %v, %v", created, err)
 	}
 	data, _ := os.ReadFile(path)
-	for _, want := range []string{`raw_dir: "/r"`, `encoded_dir: "/e"`, `- "/dev/sr1"`} {
+	for _, want := range []string{`raw_dir: "/r"`, `encoded_dir: "/e"`} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("config lacks %q:\n%s", want, data)
 		}
@@ -112,15 +112,12 @@ func TestEnsureConfigWritesDefaultsOnce(t *testing.T) {
 
 func TestDefaultConfigLoads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if _, err := EnsureConfig(path, Defaults{RawDir: "/r", EncodedDir: "/e", Drives: []string{"/dev/sr0", "/dev/sr1"}}); err != nil {
+	if _, err := EnsureConfig(path, Defaults{RawDir: "/r", EncodedDir: "/e"}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatalf("the generated config does not load: %v", err)
-	}
-	if got := cfg.Drive.GetPaths(); len(got) != 2 || got[1] != "/dev/sr1" {
-		t.Errorf("drives = %v, want both", got)
 	}
 	if cfg.RawDir != "/r" || cfg.EncodedDir != "/e" {
 		t.Errorf("dirs = %q, %q", cfg.RawDir, cfg.EncodedDir)

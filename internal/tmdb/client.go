@@ -362,10 +362,15 @@ func (c *Client) DownloadArtwork(info *MovieInfo, destDir string,
 	saved := 0
 	var errs []error
 	for _, img := range images {
-		if err := c.saveArtwork(img.art, destDir, img.name); err != nil {
+		err := c.saveArtwork(img.art, destDir, img.name)
+		switch {
+		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", img.name, err))
-		} else if img.art.Path != "" || len(img.art.Upload) > 0 {
+		case img.art.Path != "" || len(img.art.Upload) > 0:
 			saved++
+		case img.name == "logo":
+			// This movie has no logo: drop one left by an earlier movie.
+			removeImages(destDir, img.name, "")
 		}
 	}
 
@@ -379,21 +384,42 @@ func (c *Client) DownloadArtwork(info *MovieInfo, destDir string,
 }
 
 // saveArtwork writes an uploaded image, or downloads a TMDB one, as
-// destDir/name plus the image's extension.
+// destDir/name plus the image's extension. The same image in another
+// format (an earlier movie's poster.png next to a new poster.jpg) is
+// removed, so Jellyfin never shows a stale one.
 func (c *Client) saveArtwork(art Artwork, destDir, name string) error {
-	if len(art.Upload) > 0 {
-		ext, err := UploadExt(art.Upload)
-		if err != nil {
-			return err
+	var dest string
+	var err error
+	switch {
+	case len(art.Upload) > 0:
+		ext, extErr := UploadExt(art.Upload)
+		if extErr != nil {
+			return extErr
 		}
-		return writeFileAtomic(filepath.Join(destDir, name+ext),
-			bytes.NewReader(art.Upload))
-	}
-	if art.Path == "" {
+		dest = filepath.Join(destDir, name+ext)
+		err = writeFileAtomic(dest, bytes.NewReader(art.Upload))
+	case art.Path != "":
+		dest = filepath.Join(destDir, name+filepath.Ext(art.Path))
+		err = c.downloadImage(art.Path, dest)
+	default:
 		return nil
 	}
-	return c.downloadImage(art.Path,
-		filepath.Join(destDir, name+filepath.Ext(art.Path)))
+	if err == nil {
+		removeImages(destDir, name, filepath.Base(dest))
+	}
+	return err
+}
+
+// imageExts are the formats artwork is saved in.
+var imageExts = []string{".jpg", ".jpeg", ".png", ".webp", ".svg"}
+
+// removeImages deletes destDir/name.<image ext> except the file keep.
+func removeImages(destDir, name, keep string) {
+	for _, ext := range imageExts {
+		if file := name + ext; file != keep {
+			os.Remove(filepath.Join(destDir, file))
+		}
+	}
 }
 
 // downloadImage saves one TMDB image at its original size.

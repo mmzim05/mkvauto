@@ -15,7 +15,6 @@ type Config struct {
 	EncodedDir     string                `mapstructure:"encoded_dir"`
 	DiscordWebhook string                `mapstructure:"discord_webhook"`
 	NtfyURL        string                `mapstructure:"ntfy_url"`
-	Drive          DriveConfig           `mapstructure:"drive"`
 	Thresholds     Thresholds            `mapstructure:"thresholds"`
 	MakeMKV        MakeMKVConfig         `mapstructure:"makemkv"`
 	HandBrake      HandBrakeConfig       `mapstructure:"handbrake"`
@@ -26,6 +25,11 @@ type Config struct {
 	// WorkerListen is where encode workers connect (default ":8081",
 	// "off" to turn the worker API off).
 	WorkerListen string `mapstructure:"worker_listen"`
+	// WebListen is where the web UI is served (default ":8080", "off" in
+	// the desktop app to serve only the window). The desktop app serves it
+	// too, so the window and every browser show the same app and workers.
+	// MKVAUTO_LISTEN wins over it.
+	WebListen string `mapstructure:"web_listen"`
 }
 
 // TranscodePromptConfig controls whether the Y/N transcode question is shown.
@@ -46,23 +50,6 @@ type TMDBConfig struct {
 	Enabled bool   `mapstructure:"enabled"`
 }
 
-type DriveConfig struct {
-	Path  string   `mapstructure:"path"`  // Single drive path (backwards compat)
-	Paths []string `mapstructure:"paths"` // Multiple drive paths
-}
-
-// GetPaths returns the effective list of drive paths.
-// If Paths is set it takes priority; otherwise falls back to Path.
-func (d DriveConfig) GetPaths() []string {
-	if len(d.Paths) > 0 {
-		return d.Paths
-	}
-	if d.Path != "" {
-		return []string{d.Path}
-	}
-	return nil
-}
-
 type Thresholds struct {
 	MovieMinMinutes            int     `mapstructure:"movie_min_minutes"`
 	EpisodeMinMinutes          int     `mapstructure:"episode_min_minutes"`
@@ -77,9 +64,6 @@ type HandBrakeConfig struct {
 	BinaryPath string `mapstructure:"binary_path"`
 	PresetsDir string `mapstructure:"presets_dir"`
 	Threads    int    `mapstructure:"threads"` // CPU cores HandBrake is pinned to (0 = all)
-	// CPUs is an explicit core list for taskset (e.g. "10-19"); it wins
-	// over threads, and lets several workers on one machine use separate cores.
-	CPUs string `mapstructure:"cpus"`
 	// NoLocalEncode makes this machine a pure main server: it queues and
 	// serves jobs but never encodes itself; only encode workers do.
 	NoLocalEncode bool `mapstructure:"no_local_encode"`
@@ -97,7 +81,6 @@ type HandBrakeConfig struct {
 type HandBrakeProfile struct {
 	PresetFile        string   `mapstructure:"preset_file"`        // Filename in presets_dir
 	PresetName        string   `mapstructure:"preset_name"`        // Name of preset within the file
-	AutoTranscode     bool     `mapstructure:"auto_transcode"`     // Auto-transcode when this disc type is detected
 	AudioLanguages    []string `mapstructure:"audio_languages"`    // Audio languages to include (e.g., ["eng"])
 	SubtitleLanguages []string `mapstructure:"subtitle_languages"` // Subtitle languages to include (e.g., ["eng"])
 }
@@ -154,44 +137,43 @@ func Load(configPath string) (*Config, error) {
 // Validate checks if the configuration is valid.
 // Binary existence is checked separately by setup.RunChecks.
 func (c *Config) Validate() error {
-	if c.RawDir == "" {
-		return fmt.Errorf("raw_dir is required")
-	}
 	if c.EncodedDir == "" {
 		return fmt.Errorf("encoded_dir is required")
 	}
 	// discord_webhook is optional; omit to disable Discord notifications.
-	if len(c.Drive.GetPaths()) == 0 {
-		return fmt.Errorf("at least one drive path is required (set drive.path or drive.paths)")
-	}
+	// Optical drives are found automatically (disk.Drives); an old
+	// drive: section is ignored.
 	return nil
 }
 
-// WriteAutoTranscode persists handbrake.{bluray,dvd,uhd4k}.auto_transcode to the config file.
-func WriteAutoTranscode(configPath string, bluray, dvd, uhd4k bool) error {
+// configForWrite reads the config file before some keys are changed and
+// written back. A missing file starts empty; a file that cannot be read or
+// parsed is an error, so writing never replaces it with only the new keys.
+func configForWrite(configPath string) (*viper.Viper, error) {
 	v := viper.New()
 	v.SetConfigFile(configPath)
-	_ = v.ReadInConfig()
-	v.Set("handbrake.bluray.auto_transcode", bluray)
-	v.Set("handbrake.dvd.auto_transcode", dvd)
-	v.Set("handbrake.uhd4k.auto_transcode", uhd4k)
-	return v.WriteConfig()
+	if err := v.ReadInConfig(); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read %s: %w", configPath, err)
+	}
+	return v, nil
 }
 
 // WritePresetsDir persists handbrake.presets_dir to the config file.
 func WritePresetsDir(configPath, dir string) error {
-	v := viper.New()
-	v.SetConfigFile(configPath)
-	_ = v.ReadInConfig()
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
 	v.Set("handbrake.presets_dir", dir)
 	return v.WriteConfig()
 }
 
 // WriteSkipEncoding persists skip_encoding.{bluray,dvd,uhd4k} to the config file.
 func WriteSkipEncoding(configPath string, bluray, dvd, uhd4k bool) error {
-	v := viper.New()
-	v.SetConfigFile(configPath)
-	_ = v.ReadInConfig()
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
 	v.Set("skip_encoding.bluray", bluray)
 	v.Set("skip_encoding.dvd", dvd)
 	v.Set("skip_encoding.uhd4k", uhd4k)
@@ -257,7 +239,6 @@ func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool
 type AllSettings struct {
 	RawDir         string   `json:"rawDir"`
 	EncodedDir     string   `json:"encodedDir"`
-	Drives         []string `json:"drives"`
 	HBBinary       string   `json:"hbBinary"`
 	HBThreads      int      `json:"hbThreads"`
 	BlurayAudio    []string `json:"blurayAudio"`
@@ -266,9 +247,6 @@ type AllSettings struct {
 	DVDSubtitle    []string `json:"dvdSubtitle"`
 	UHD4KAudio     []string `json:"uhd4kAudio"`
 	UHD4KSubtitle  []string `json:"uhd4kSubtitle"`
-	AutoBluray     bool     `json:"autoBluray"`
-	AutoDVD        bool     `json:"autoDVD"`
-	AutoUHD4K      bool     `json:"autoUHD4K"`
 	MKVBinary      string   `json:"mkvBinary"`
 	MovieMinMins   int      `json:"movieMinMins"`
 	EpisodeMinMins int      `json:"episodeMinMins"`
@@ -280,33 +258,36 @@ type AllSettings struct {
 	TMDBAPIKey     string   `json:"tmdbAPIKey"`
 }
 
+// WriteLocalCores saves how many cores this machine's encoder uses
+// (handbrake.threads).
+func WriteLocalCores(configPath string, threads int) error {
+	v := viper.New()
+	v.SetConfigFile(configPath)
+	if err := v.ReadInConfig(); err != nil {
+		return err
+	}
+	v.Set("handbrake.threads", threads)
+	return v.WriteConfig()
+}
+
 // WriteAllSettings persists all editable settings to the YAML config file using Viper.
 // Existing keys not managed here (e.g. mounts, preset assignments) are preserved.
 func WriteAllSettings(configPath string, s AllSettings) error {
-	v := viper.New()
-	v.SetConfigFile(configPath)
-	_ = v.ReadInConfig()
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
 
 	v.Set("raw_dir", s.RawDir)
 	v.Set("encoded_dir", s.EncodedDir)
-	if len(s.Drives) == 1 {
-		v.Set("drive.path", s.Drives[0])
-		v.Set("drive.paths", []string{})
-	} else if len(s.Drives) > 1 {
-		v.Set("drive.paths", s.Drives)
-		v.Set("drive.path", "")
-	}
 	v.Set("handbrake.binary_path", s.HBBinary)
 	v.Set("handbrake.threads", s.HBThreads)
 	v.Set("handbrake.bluray.audio_languages", s.BlurayAudio)
 	v.Set("handbrake.bluray.subtitle_languages", s.BluraySubtitle)
-	v.Set("handbrake.bluray.auto_transcode", s.AutoBluray)
 	v.Set("handbrake.dvd.audio_languages", s.DVDAudio)
 	v.Set("handbrake.dvd.subtitle_languages", s.DVDSubtitle)
-	v.Set("handbrake.dvd.auto_transcode", s.AutoDVD)
 	v.Set("handbrake.uhd4k.audio_languages", s.UHD4KAudio)
 	v.Set("handbrake.uhd4k.subtitle_languages", s.UHD4KSubtitle)
-	v.Set("handbrake.uhd4k.auto_transcode", s.AutoUHD4K)
 	v.Set("makemkv.binary_path", s.MKVBinary)
 	v.Set("thresholds.movie_min_minutes", s.MovieMinMins)
 	v.Set("thresholds.episode_min_minutes", s.EpisodeMinMins)

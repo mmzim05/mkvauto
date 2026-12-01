@@ -11,7 +11,7 @@ func (a *App) checkOptions() setup.CheckOptions {
 	return setup.CheckOptions{
 		MakeMKV:   a.config.MakeMKV.BinaryPath,
 		HandBrake: a.config.HandBrake.BinaryPath,
-		Drives:    a.config.Drive.GetPaths(),
+		Drives:    a.Drives(),
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mmzim/mkvauto/internal/profile"
 )
 
 func leaseQueue(t *testing.T, ids ...string) *Queue {
@@ -98,5 +100,69 @@ func TestHasActiveSourceIgnoresFinishedJobs(t *testing.T) {
 	q.Complete("a")
 	if q.HasActiveSource("/rips/a.mkv") {
 		t.Fatal("finished job blocks queuing the movie again")
+	}
+}
+
+func TestDetectionIsClaimedOnceAndHeld(t *testing.T) {
+	q := NewQueue(filepath.Join(t.TempDir(), "queue.json"))
+	q.Add(&QueueItem{ID: "a", Status: StatusQueued, Analyzing: true})
+	if q.GetNext() != nil {
+		t.Fatal("an item without settings was handed to an encoder")
+	}
+	got := q.ClaimAnalysis("w1", "shire", time.Minute)
+	if got == nil || got.ID != "a" || got.Stage != "downloading" {
+		t.Fatalf("claim = %+v", got)
+	}
+	if q.ClaimAnalysis("local", "gandalf", 0) != nil {
+		t.Fatal("one movie detected twice")
+	}
+	if err := q.SetProfile("a", "w2", &profile.Settings{Class: "HD"}); !errors.Is(err, ErrNotYours) {
+		t.Fatalf("another worker stored settings: %v", err)
+	}
+	if err := q.SetProfile("a", "w1", &profile.Settings{Class: "HD"}); err != nil {
+		t.Fatal(err)
+	}
+	item, _ := q.Get("a")
+	if item.Analyzing || item.Worker != "" || item.PresetLabel != "HD" {
+		t.Fatalf("after settings: %+v", item)
+	}
+	if q.ClaimItem("a", "w1", "shire", time.Minute) == nil {
+		t.Fatal("the detecting worker could not encode the movie next")
+	}
+}
+
+func TestExpiredDetectionLeaseReturnsMovie(t *testing.T) {
+	q := NewQueue(filepath.Join(t.TempDir(), "queue.json"))
+	q.Add(&QueueItem{ID: "a", Status: StatusQueued, Analyzing: true})
+	q.ClaimAnalysis("w1", "shire", time.Minute)
+	if reaped := q.ReapExpired(time.Now().Add(2 * time.Minute)); len(reaped) != 1 {
+		t.Fatalf("reaped %d", len(reaped))
+	}
+	if q.ClaimAnalysis("w2", "rohan", time.Minute) == nil {
+		t.Fatal("the movie did not go back to the queue")
+	}
+}
+
+func TestHeldItemIsNotProcessed(t *testing.T) {
+	q := NewQueue(filepath.Join(t.TempDir(), "queue.json"))
+	q.Add(&QueueItem{ID: "detect", Status: StatusQueued, Analyzing: true})
+	q.Add(&QueueItem{ID: "encode", Status: StatusQueued})
+	for _, id := range []string{"detect", "encode"} {
+		if err := q.SetHeld(id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q.ClaimAnalysis("w1", "shire", time.Minute) != nil || q.GetNext() != nil {
+		t.Fatal("a held movie was handed to a worker")
+	}
+	if err := q.SetHeld("encode", false); err != nil {
+		t.Fatal(err)
+	}
+	got := q.GetNext()
+	if got == nil || got.ID != "encode" {
+		t.Fatalf("released movie not encoded: %+v", got)
+	}
+	if err := q.SetHeld("encode", true); err == nil {
+		t.Fatal("a movie being encoded was held")
 	}
 }

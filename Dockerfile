@@ -1,11 +1,23 @@
 # Headless mkvauto: web UI on :8080, MakeMKV + HandBrakeCLI included.
 # Build: docker build -t mkvauto .
 
+# grav1synth (AV1 grain tables) is built against this image's ffmpeg and
+# embedded in mkvauto (internal/tools).
+FROM rust:1.91-slim-trixie AS grav1synth
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git clang pkg-config libavformat-dev libavcodec-dev libavutil-dev \
+        libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY scripts/build-grav1synth.sh scripts/
+RUN mkdir -p internal/tools/bin && bash scripts/build-grav1synth.sh
+
 FROM golang:1.25-trixie AS app
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+COPY --from=grav1synth /src/internal/tools/bin/grav1synth internal/tools/bin/
 RUN CGO_ENABLED=0 go build -tags headless -trimpath -ldflags="-s -w" -o /out/mkvauto .
 
 # MakeMKV is not packaged by Debian: build makemkvcon from the official tarballs.
@@ -41,8 +53,7 @@ RUN ldconfig
 # Config, queue, logs and the MakeMKV license all live under $HOME.
 ENV HOME=/config \
     MKVAUTO_LISTEN=:8080 \
-    MKVAUTO_RAW_DIR=/media/raw \
-    MKVAUTO_ENCODED_DIR=/media/encoded
+    MKVAUTO_ENCODED_DIR=/media
 VOLUME /config
 EXPOSE 8080 8081
 ENTRYPOINT ["mkvauto"]

@@ -2,21 +2,38 @@ package profile
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 )
 
 // Settings are the encoder choices for one movie. They are stored with the
 // queue item, so a worker on another machine encodes exactly the same way.
 type Settings struct {
-	Encoder       string   `json:"encoder"`        // HandBrake encoder name
-	Quality       float64  `json:"quality"`        // constant quality (CRF)
-	EncoderPreset string   `json:"encoder_preset"` // SVT-AV1 preset, 0 slowest
-	Options       string   `json:"options"`        // encoder options, colon separated
-	Deinterlace   bool     `json:"deinterlace"`
-	MaxWidth      int      `json:"max_width,omitempty"` // never upscale; 0 = source size
-	MaxHeight     int      `json:"max_height,omitempty"`
-	Class         string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
-	Reasons       []string `json:"reasons"` // why each choice was made
+	Encoder       string  `json:"encoder"`        // HandBrake encoder name
+	Quality       float64 `json:"quality"`        // constant quality (CRF)
+	EncoderPreset string  `json:"encoder_preset"` // SVT-AV1 preset, 0 slowest
+	Options       string  `json:"options"`        // encoder options, colon separated
+	Deinterlace   bool    `json:"deinterlace"`
+	MaxWidth      int     `json:"max_width,omitempty"` // never upscale; 0 = source size
+	MaxHeight     int     `json:"max_height,omitempty"`
+	// AudioLanguage is the film's own spoken language; its audio is kept
+	// even when the config limits audio to other languages.
+	AudioLanguage string `json:"audio_language,omitempty"`
+	// SubtitleTracks holds the language of each subtitle track of the
+	// source, in order. SubtitleDefault (1-based) is the track shown by
+	// default, and SubtitleForcedFrom the track whose forced captions get a
+	// track of their own, shown by default (see chooseSubtitles). 0 means
+	// none.
+	SubtitleTracks     []string `json:"subtitle_tracks,omitempty"`
+	SubtitleDefault    int      `json:"subtitle_default,omitempty"`
+	SubtitleForcedFrom int      `json:"subtitle_forced_from,omitempty"`
+	// GrainTable is a film grain table (MatchGrain) that grav1synth writes
+	// into the finished encode (ApplyGrainTable); empty when the encoder's
+	// own grain settings stay.
+	GrainTable string   `json:"grain_table,omitempty"`
+	Class      string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
+	Reasons    []string `json:"reasons"` // why each choice was made
 }
 
 // The numbers below are the tuning surface. They start from community
@@ -27,9 +44,23 @@ const (
 	encoder = "svt_av1_10bit"
 
 	// CRF by picture size: bigger pictures hide more compression.
+	// Measured 2026-11-27 (SVT-AV1 preset 4, three 20 s sections per film,
+	// VMAF per frame; 4K model for UHD): a dark grainy 1080p stop-motion
+	// film kept mean VMAF 98.1-98.6 at CRF 22 and showed no banding at 25;
+	// a 4K HDR animated film kept 98.7-99.5 at CRF 26 for about 40% less
+	// size than CRF 22. SD has not been measured yet.
+	// Coverage 2026-11-28 (ten 20 s sections spread over each film, the
+	// settings these rules give): mean VMAF per section / 1%-low median /
+	// median bitrate: Nightmare Before Christmas CRF 22 93.4-99.7 / 92.3 /
+	// 4.6 Mbps; KPop Demon Hunters (4K) CRF 26 97.7-100 / 97.4 / 2.4 Mbps;
+	// Interstellar (4K, 35 mm and IMAX grain) CRF 28 92.4-97.9 / 92.5 /
+	// 9.1 Mbps; Flyboys CRF 23 92.3-99.5 / 90.9 / 3.5 Mbps; Passion of the
+	// Christ CRF 23 95.0-99.4 / 91.7 / 8.4 Mbps. The low sections are fine
+	// texture and grain in dark scenes: halving the CRF there raised VMAF
+	// by under 2 points, so they are left to grain synthesis instead.
 	crfSD  = 20.0
-	crfHD  = 22.0
-	crfUHD = 24.0
+	crfHD  = 24.0
+	crfUHD = 28.0
 
 	encoderPresetDefault = "4"
 )
@@ -72,22 +103,28 @@ func Select(a *Analysis) Settings {
 		why("normal brightness: standard variance boost")
 	}
 
-	// Content and grain.
-	switch {
-	case a.Animated:
-		why("animation: no grain to keep; quality is not relaxed, flat gradients band easily")
-	case a.GrainLevel == GrainHeavy:
-		s.Quality -= 2
-		opts = append(opts, "film-grain=8", "film-grain-denoise=0")
-		why("heavy grain (noise %.1f): CRF -2 to keep real grain, light grain synthesis on top", a.Noise)
-	case a.GrainLevel == GrainMedium:
-		s.Quality -= 1
-		opts = append(opts, "film-grain=6", "film-grain-denoise=0")
-		why("medium grain (noise %.1f): CRF -1, light grain synthesis", a.Noise)
-	case a.GrainLevel == GrainLight:
-		why("light grain (noise %.1f): no grain synthesis, the encoder keeps it", a.Noise)
+	// Grain: measured, never assumed from the genre (stop-motion is shot on
+	// film, and digital animation often has grain added). The real grain is
+	// kept (no denoising) and grain synthesis tops up what the encoder
+	// smooths away; MatchGrain sets the level from trial encodes, this is
+	// the estimate used without them.
+	if a.Animated {
+		why("animation: quality is not relaxed, flat gradients band easily")
+	}
+	switch a.GrainLevel {
+	case GrainHeavy:
+		s.Quality--
+		why("heavy grain (%.1f/%.1f fine/coarse): CRF -1, grain eats bits the picture needs", a.Grain.Fine, a.Grain.Coarse)
+	case GrainMedium:
+		why("medium grain (%.1f/%.1f fine/coarse)", a.Grain.Fine, a.Grain.Coarse)
+	case GrainLight:
+		why("light grain (%.1f/%.1f fine/coarse)", a.Grain.Fine, a.Grain.Coarse)
 	default:
-		why("clean picture (noise %.1f): no grain handling", a.Noise)
+		why("no grain (%.1f): no grain handling", a.Grain.Fine)
+	}
+	if level := estimateGrainLevel(a.Grain.Fine); level > 0 {
+		opts = append(opts, grainOptions(level, false))
+		why("grain synthesis film-grain=%d (estimate from the grain measure)", level)
 	}
 
 	// High frame rates cost more bits per second of film.
@@ -111,9 +148,27 @@ func Select(a *Analysis) Settings {
 		why("SDR: 10-bit encode anyway, it avoids banding")
 	}
 
+	if a.SubtitleError != "" {
+		s.Reasons = append(s.Reasons, "subtitles not read ("+a.SubtitleError+"): all kept, none shown by default")
+	} else {
+		chooseSubtitles(a, &s)
+	}
+
 	s.Options = strings.Join(opts, ":")
 	s.Class = className(a, size)
 	return s
+}
+
+// estimateGrainLevel guesses the film-grain level that restores the
+// grain an encode smooths away. The trial encodes (MatchGrain) matched
+// about three times the fine grain measure: 16 for 5.7 (Passion of the
+// Christ), 15 for 5.2 (Flyboys), 10 for 3.2 (The Nightmare Before
+// Christmas).
+func estimateGrainLevel(fine float64) int {
+	if fine < grainMatchMin {
+		return 0
+	}
+	return min(int(3*fine+0.5), 50)
 }
 
 // Quality for loose clips: what matters is a much smaller file that still
@@ -172,9 +227,9 @@ func className(a *Analysis, size string) string {
 		parts = append(parts, "animation")
 	} else {
 		parts = append(parts, "live action")
-		if a.GrainLevel != GrainNone {
-			parts = append(parts, a.GrainLevel+" grain")
-		}
+	}
+	if a.GrainLevel != GrainNone {
+		parts = append(parts, a.GrainLevel+" grain")
 	}
 	if a.Dark >= 0.35 || a.Luma < 0.15 {
 		parts = append(parts, "dark")
@@ -199,6 +254,9 @@ func (s Settings) Args(audioLangs, subtitleLangs []string) []string {
 	if s.Options != "" {
 		args = append(args, "--encopts", s.Options)
 	}
+	// The encode keeps the source's exact frame: no black-bar cropping, no
+	// scaling, the source's pixel aspect (anamorphic DVDs stay 720 wide).
+	args = append(args, "--crop-mode", "none", "--auto-anamorphic")
 	if s.MaxWidth > 0 && s.MaxHeight > 0 {
 		args = append(args, "--maxWidth", fmt.Sprint(s.MaxWidth),
 			"--maxHeight", fmt.Sprint(s.MaxHeight))
@@ -207,12 +265,48 @@ func (s Settings) Args(audioLangs, subtitleLangs []string) []string {
 		args = append(args, "--comb-detect", "--decomb")
 	}
 	args = append(args, "--all-audio", "--aencoder", "copy",
-		"--audio-fallback", "eac3", "--all-subtitles")
+		"--audio-fallback", "eac3")
 	if len(audioLangs) > 0 {
+		if s.AudioLanguage != "" && !slices.Contains(audioLangs, s.AudioLanguage) {
+			audioLangs = append(slices.Clip(audioLangs), s.AudioLanguage)
+		}
 		args = append(args, "--audio-lang-list", strings.Join(audioLangs, ","))
 	}
-	if len(subtitleLangs) > 0 {
-		args = append(args, "--subtitle-lang-list", strings.Join(subtitleLangs, ","))
+	return append(args, s.subtitleArgs(subtitleLangs)...)
+}
+
+// subtitleArgs keeps every subtitle track (or those in subtitleLangs, when
+// the config limits them, plus the planned ones) and marks the one to show
+// by default: either a track of the source, or a copy of one holding only
+// its forced captions, added after the others.
+func (s Settings) subtitleArgs(subtitleLangs []string) []string {
+	if len(s.SubtitleTracks) == 0 ||
+		s.SubtitleDefault == 0 && s.SubtitleForcedFrom == 0 {
+		if len(subtitleLangs) > 0 {
+			return []string{"--all-subtitles", "--subtitle-lang-list",
+				strings.Join(subtitleLangs, ",")}
+		}
+		return []string{"--all-subtitles"}
 	}
-	return args
+	var tracks []string
+	shown := 0 // position of SubtitleDefault among the kept tracks
+	for index, language := range s.SubtitleTracks {
+		track := index + 1
+		if len(subtitleLangs) > 0 && !slices.Contains(subtitleLangs, language) &&
+			track != s.SubtitleDefault && track != s.SubtitleForcedFrom {
+			continue
+		}
+		tracks = append(tracks, strconv.Itoa(track))
+		if track == s.SubtitleDefault {
+			shown = len(tracks)
+		}
+	}
+	if s.SubtitleForcedFrom > 0 {
+		tracks = append(tracks, strconv.Itoa(s.SubtitleForcedFrom))
+		added := strconv.Itoa(len(tracks))
+		return []string{"--subtitle", strings.Join(tracks, ","),
+			"--subtitle-forced=" + added, "--subtitle-default=" + added}
+	}
+	return []string{"--subtitle", strings.Join(tracks, ","),
+		"--subtitle-default=" + strconv.Itoa(shown)}
 }

@@ -20,7 +20,7 @@ type Title struct {
 type ScanResult struct {
 	Titles   []Title
 	DiscName string
-	DiscType string // "DVD" or "Blu-ray"
+	DiscType string // "DVD", "Blu-ray" or "UHD Blu-ray"
 	// Messages are MakeMKV's MSG lines, in order. They explain why a scan
 	// found no titles (e.g. an unknown AACS volume key).
 	Messages []Message
@@ -79,6 +79,7 @@ func (r *ScanResult) noTitlesError() *NoTitlesError {
 type streamInfo struct {
 	stype string // e.g. "Video", "Audio", "Subtitles"
 	lang  string // ISO 639-2 code, e.g. "eng"
+	size  string // video frame size, e.g. "3840x2160"
 }
 
 // ParseInfo parses the output of 'makemkvcon info disc:0'
@@ -129,6 +130,12 @@ func ParseInfo(output string) (*ScanResult, error) {
 		if strings.HasPrefix(line, "SINFO:") {
 			parseStreamInfo(line, streamMap)
 		}
+	}
+
+	// MakeMKV reports UHD discs as plain Blu-ray; the 2160-line video
+	// stream is what tells them apart.
+	if result.DiscType == "Blu-ray" && hasUHDVideo(streamMap) {
+		result.DiscType = "UHD Blu-ray"
 	}
 
 	// Attach audio languages to each title in stream-ID order.
@@ -249,7 +256,29 @@ func parseStreamInfo(line string, streamMap map[int]map[int]*streamInfo) {
 		s.stype = value
 	case 3: // ISO 639-2 language code (e.g. "eng", "spa")
 		s.lang = value
+	case 19: // video frame size (e.g. "1920x1080")
+		s.size = value
 	}
+}
+
+// hasUHDVideo reports whether any title has a video stream at least
+// 2160 lines tall.
+func hasUHDVideo(streamMap map[int]map[int]*streamInfo) bool {
+	for _, streams := range streamMap {
+		for _, s := range streams {
+			if !strings.EqualFold(s.stype, "video") {
+				continue
+			}
+			_, height, ok := strings.Cut(s.size, "x")
+			if !ok {
+				continue
+			}
+			if lines, err := strconv.Atoi(height); err == nil && lines >= 2160 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // extractQuotedValue extracts value from quoted string

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 )
 
 // ConfigExists returns true if a readable config file exists at path.
@@ -16,74 +14,54 @@ func ConfigExists(path string) bool {
 
 // Defaults are the values a first-run config starts with.
 type Defaults struct {
-	RawDir     string   // rip staging
-	EncodedDir string   // library root
-	Drives     []string // optical drives
+	RawDir     string // rip staging; empty stages inside the library
+	EncodedDir string // library root
 }
 
 // EnsureConfig writes a config file with sensible defaults if there is
 // none, without asking anything: every value can be changed later in
-// Settings. Unset defaults become folders under ~/Videos and the optical
-// drives found on this machine.
+// Settings. The library defaults to ~/Videos/mkvauto (rips stage in a
+// hidden folder inside it); drives are found automatically.
 func EnsureConfig(path string, d Defaults) (created bool, err error) {
 	if ConfigExists(path) {
 		return false, nil
 	}
 	home, _ := os.UserHomeDir()
-	if d.RawDir == "" {
-		d.RawDir = filepath.Join(home, "Videos", "mkvauto-staging")
-	}
 	if d.EncodedDir == "" {
 		d.EncodedDir = filepath.Join(home, "Videos", "mkvauto")
-	}
-	if len(d.Drives) == 0 {
-		d.Drives = DetectDrives()
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return false, fmt.Errorf("cannot create config directory: %w", err)
 	}
-	if err := WriteDefaultConfig(path, d.RawDir, d.EncodedDir, "", d.Drives, ""); err != nil {
+	if err := WriteDefaultConfig(path, d.RawDir, d.EncodedDir, "", ""); err != nil {
 		return false, fmt.Errorf("cannot write config file: %w", err)
 	}
 	return true, nil
 }
 
-// DetectDrives lists the optical drives (/dev/sr0, /dev/sr1, ...) on this
-// machine, or /dev/sr0 when none is connected yet.
-func DetectDrives() []string {
-	drives, _ := filepath.Glob("/dev/sr[0-9]*")
-	sort.Strings(drives)
-	if len(drives) == 0 {
-		return []string{"/dev/sr0"}
-	}
-	return drives
-}
-
 // WriteDefaultConfig writes a commented config file with the given values.
-func WriteDefaultConfig(path, rawDir, encodedDir, discordWebhook string, drives []string, presetsDir string) error {
+func WriteDefaultConfig(path, rawDir, encodedDir, discordWebhook, presetsDir string) error {
 	presetsDirLine := `  presets_dir: ""`
 	if presetsDir != "" {
 		presetsDirLine = fmt.Sprintf(`  presets_dir: %q`, presetsDir)
-	}
-	var driveLines strings.Builder
-	driveLines.WriteString("drive:\n  paths:\n")
-	for _, d := range drives {
-		fmt.Fprintf(&driveLines, "    - %q\n", d)
 	}
 
 	template := `# mkvauto configuration
 # Most of this can be changed in Settings inside the app.
 
-# Directory where ripped discs are staged while MakeMKV works.
-raw_dir: %q
-
-# Library: movies are stored under <encoded_dir>/Movies/<name>/.
+# Library: movies are stored under <encoded_dir>/Movies/<name>/, raw and
+# encoded versions side by side.
 encoded_dir: %q
+
+# Optional folder where MakeMKV writes while ripping. Empty: a hidden
+# folder inside the library, so finished rips move without a copy.
+raw_dir: %q
 
 # Discord webhook for notifications (leave empty to disable)
 discord_webhook: %q
 
-%s
+# Optical drives are found automatically.
+
 thresholds:
   movie_min_minutes: 60     # Minimum duration to treat a title as a movie
   episode_min_minutes: 18   # Minimum duration for TV episode titles
@@ -125,6 +103,6 @@ tmdb:
   api_key: ""   # Free key from https://www.themoviedb.org/
 `
 
-	content := fmt.Sprintf(template, rawDir, encodedDir, discordWebhook, driveLines.String(), presetsDirLine)
+	content := fmt.Sprintf(template, encodedDir, rawDir, discordWebhook, presetsDirLine)
 	return os.WriteFile(path, []byte(content), 0644)
 }

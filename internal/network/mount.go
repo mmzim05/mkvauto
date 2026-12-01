@@ -26,8 +26,9 @@ func IsSMBPath(path string) bool {
 // and returns the equivalent local GVFS path.
 //
 // e.g. smb://192.168.1.103/movies/raw
-//   → mounts smb://192.168.1.103/movies
-//   → returns /run/user/<uid>/gvfs/smb-share:server=192.168.1.103,share=movies/raw
+//
+//	→ mounts smb://192.168.1.103/movies
+//	→ returns /run/user/<uid>/gvfs/smb-share:server=192.168.1.103,share=movies/raw
 func ResolveSMBPath(smbURI string) (string, error) {
 	u, err := url.Parse(smbURI)
 	if err != nil {

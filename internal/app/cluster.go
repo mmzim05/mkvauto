@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/profile"
@@ -42,6 +44,10 @@ const (
 	joinCodeTTL         = 15 * time.Minute
 	maxUploadChunk      = 64 << 20
 	reapInterval        = 20 * time.Second
+
+	// localWorkerID is this machine's own encoder in the worker list. Its
+	// record has no token, so no worker can sign in as it.
+	localWorkerID = "local"
 )
 
 // workerRecord is a joined worker. Only a hash of its token is stored.
@@ -51,16 +57,21 @@ type workerRecord struct {
 	TokenHash string    `json:"token_hash"`
 	CreatedAt time.Time `json:"created_at"`
 	LastSeen  time.Time `json:"last_seen"`
-	// Chosen in the window. Threads/CPUs are sent with each job, so cores
-	// are managed from the main server; zero values mean "the worker's own
-	// default". A paused worker freezes its running encode and takes no
+	// Chosen in the window. Threads (the core limit) is sent with each
+	// job, so cores are managed from the main server; 0 means "the worker's
+	// own default". A paused worker freezes its running encode and takes no
 	// new job until resumed.
 	Color   string `json:"color,omitempty"`
 	Threads int    `json:"threads,omitempty"`
-	CPUs    string `json:"cpus,omitempty"`
 	Paused  bool   `json:"paused,omitempty"`
+	// Manual turns auto encode off: the worker finishes its job but takes
+	// no new one by itself. Stored inverted so existing workers stay on.
+	Manual bool `json:"manual,omitempty"`
 	// Cores is how many CPU cores the worker's machine has, as it reported.
 	Cores int `json:"cores,omitempty"`
+	// EncodeFirst makes the worker encode queued movies before it detects
+	// the settings of others; by default detection comes first.
+	EncodeFirst bool `json:"encode_first,omitempty"`
 }
 
 // workerColors are the default outline colours, one per worker in turn.
@@ -69,7 +80,6 @@ var workerColors = []string{"#4fc3f7", "#81c784", "#ffb74d", "#ba68c8",
 
 var (
 	colorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	cpusPattern  = regexp.MustCompile(`^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$`)
 )
 
 // WorkerSettings are what the window can change about a worker.
@@ -77,8 +87,11 @@ type WorkerSettings struct {
 	Name    string `json:"name"`
 	Color   string `json:"color"`   // "#rrggbb"
 	Threads int    `json:"threads"` // cores per encode; 0 = the worker's default
-	CPUs    string `json:"cpus"`    // explicit core list like "0-9"; wins over Threads
-	Enabled bool   `json:"enabled"` // false: no new jobs
+	Enabled bool   `json:"enabled"` // false: paused (running encode frozen, no new jobs)
+	// AutoEncode: the worker takes queued encodes by itself.
+	AutoEncode bool `json:"auto_encode"`
+	// EncodeFirst: it encodes queued movies before detecting settings.
+	EncodeFirst bool `json:"encode_first"`
 }
 
 // WorkerInfo is a worker as the UI shows it.
@@ -90,14 +103,26 @@ type WorkerInfo struct {
 	Job      string    `json:"job,omitempty"`
 	Color    string    `json:"color"`
 	Threads  int       `json:"threads"`
-	CPUs     string    `json:"cpus"`
 	Enabled  bool      `json:"enabled"`
 	Cores    int       `json:"cores"`
+	Local    bool      `json:"local,omitempty"` // this machine's own encoder
+	// AutoEncode: it takes queued encodes by itself.
+	AutoEncode bool `json:"auto_encode"`
+	// EncodeFirst: it encodes queued movies before detecting settings.
+	EncodeFirst bool `json:"encode_first"`
 }
 
-// Job is what a worker needs to encode one queue item.
+// Job kinds: a worker encodes a movie, or detects its encoder settings.
+const (
+	jobEncode = ""
+	jobDetect = "detect"
+)
+
+// Job is what a worker needs to encode one queue item, or to detect its
+// settings (Kind jobDetect, with Hints).
 type Job struct {
 	ID         string        `json:"id"`
+	Kind       string        `json:"kind,omitempty"`
 	Title      string        `json:"title"`
 	SourceName string        `json:"source_name"`
 	SourceSize int64         `json:"source_size"`
@@ -109,10 +134,11 @@ type Job struct {
 	OutputExt  string        `json:"output_ext"`
 	// Settings are the encoder settings chosen by the profile selector.
 	Settings *profile.Settings `json:"profile,omitempty"`
-	// Threads and CPUs are the core settings chosen for this worker in the
-	// window; zero and "" leave the worker's own defaults.
-	Threads int    `json:"threads,omitempty"`
-	CPUs    string `json:"cpus,omitempty"`
+	// Threads is the core limit chosen for this worker in the window; 0
+	// leaves the worker's own default.
+	Threads int `json:"threads,omitempty"`
+	// Hints are the facts a settings detection needs from the server.
+	Hints *profile.Hints `json:"hints,omitempty"`
 }
 
 // cluster keeps the joined workers and open join codes.
@@ -132,6 +158,7 @@ func newCluster(path string) *cluster {
 func (c *cluster) load() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.addLocal() // also when the file is missing or unreadable
 	data, err := os.ReadFile(c.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -149,6 +176,23 @@ func (c *cluster) load() error {
 		}
 	}
 	return nil
+}
+
+// addLocal puts this machine's own encoder first in the list, so it can be
+// named and coloured like any worker. The caller holds c.mu.
+func (c *cluster) addLocal() {
+	for _, w := range c.workers {
+		if w.ID == localWorkerID {
+			return
+		}
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		name = "this machine"
+	}
+	local := &workerRecord{ID: localWorkerID, Name: cleanWorkerName(name),
+		CreatedAt: time.Now(), Color: workerColors[0]}
+	c.workers = append([]*workerRecord{local}, c.workers...)
 }
 
 // save writes the worker list. The caller holds c.mu.
@@ -244,6 +288,9 @@ func (c *cluster) authenticate(r *http.Request) *workerRecord {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, w := range c.workers {
+		if w.TokenHash == "" {
+			continue // the local encoder never signs in
+		}
 		if subtle.ConstantTimeCompare([]byte(w.TokenHash), []byte(hash)) == 1 {
 			if time.Since(w.LastSeen) > 10*time.Second {
 				w.LastSeen = time.Now()
@@ -331,24 +378,53 @@ func (a *App) WorkerListen() string {
 
 // GetWorkers lists the joined workers and what they are encoding.
 func (a *App) GetWorkers() []WorkerInfo {
-	jobs := map[string]string{}
+	// What each worker is doing; this machine encodes as "" and detects
+	// as localWorkerID, and may do both at once.
+	work := map[string][]string{}
 	for _, item := range a.queue.GetAll() {
-		if item.Status == encode.StatusEncoding && item.Worker != "" {
-			title := item.MovieTitle
-			if title == "" {
-				title = item.TitleName
-			}
-			jobs[item.Worker] = title
+		title := item.MovieTitle
+		if title == "" {
+			title = item.TitleName
 		}
+		switch {
+		case item.Status == encode.StatusEncoding:
+			work[item.Worker] = append(work[item.Worker], title)
+		case item.Analyzing && item.Worker != "":
+			work[item.Worker] = append(work[item.Worker], "Detecting Settings: "+title)
+		}
+	}
+	jobs := map[string]string{}
+	for id, titles := range work {
+		jobs[id] = strings.Join(titles, " · ")
+	}
+	if local := work[localWorkerID]; len(local) > 0 {
+		jobs[""] = strings.Join(append(work[""], local...), " · ")
 	}
 	infos := []WorkerInfo{}
 	for _, w := range a.cluster.list() {
+		if w.ID == localWorkerID {
+			if a.config.HandBrake.NoLocalEncode {
+				continue
+			}
+			// Its core limit is handbrake.threads in the config and its
+			// pause is the encode pause, so they never disagree.
+			infos = append(infos, WorkerInfo{
+				ID: w.ID, Name: w.Name, LastSeen: time.Now(), Online: true,
+				Job:   jobs[""],
+				Color: w.Color, Threads: a.config.HandBrake.Threads,
+				Enabled: !encodePaused.Load(), AutoEncode: !w.Manual,
+				EncodeFirst: w.EncodeFirst,
+				Cores:       runtime.NumCPU(), Local: true,
+			})
+			continue
+		}
 		infos = append(infos, WorkerInfo{
 			ID: w.ID, Name: w.Name, LastSeen: w.LastSeen,
 			Online: time.Since(w.LastSeen) < workerLease,
 			Job:    jobs[w.ID],
-			Color:  w.Color, Threads: w.Threads, CPUs: w.CPUs,
-			Enabled: !w.Paused, Cores: w.Cores,
+			Color:  w.Color, Threads: w.Threads,
+			Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
+			EncodeFirst: w.EncodeFirst,
 		})
 	}
 	return infos
@@ -360,17 +436,17 @@ func (a *App) UpdateWorker(id string, s WorkerSettings) error {
 	if !colorPattern.MatchString(s.Color) {
 		return fmt.Errorf("colour %q must look like #4fc3f7", s.Color)
 	}
-	s.CPUs = strings.ReplaceAll(s.CPUs, " ", "")
-	if s.CPUs != "" && !cpusPattern.MatchString(s.CPUs) {
-		return fmt.Errorf("cores %q must look like 0-9 or 0,2,4-7", s.CPUs)
-	}
 	if s.Threads < 0 || s.Threads > 1024 {
 		return fmt.Errorf("core count %d is out of range", s.Threads)
 	}
 	name := cleanWorkerName(s.Name)
+	if id == localWorkerID {
+		return a.updateLocalWorker(name, s)
+	}
 	err := a.cluster.update(id, func(w *workerRecord) {
 		w.Name, w.Color = name, strings.ToLower(s.Color)
-		w.Threads, w.CPUs, w.Paused = s.Threads, s.CPUs, !s.Enabled
+		w.Threads, w.Paused, w.Manual = s.Threads, !s.Enabled, !s.AutoEncode
+		w.EncodeFirst = s.EncodeFirst
 	})
 	if err != nil {
 		return err
@@ -379,13 +455,88 @@ func (a *App) UpdateWorker(id string, s WorkerSettings) error {
 	return nil
 }
 
+// updateLocalWorker saves this machine's encoder settings: name and
+// colour in workers.json, its core limit in the config (handbrake.threads).
+func (a *App) updateLocalWorker(name string, s WorkerSettings) error {
+	err := a.cluster.update(localWorkerID, func(w *workerRecord) {
+		w.Name, w.Color, w.Manual = name, strings.ToLower(s.Color), !s.AutoEncode
+		w.EncodeFirst = s.EncodeFirst
+	})
+	if err != nil {
+		return err
+	}
+	a.config.HandBrake.Threads = s.Threads
+	if a.configPath != "" {
+		if err := config.WriteLocalCores(a.configPath, s.Threads); err != nil {
+			return fmt.Errorf("cores apply now but were not saved: %w", err)
+		}
+	}
+	if s.Enabled == encodePaused.Load() {
+		if s.Enabled {
+			a.ResumeEncode()
+		} else {
+			a.PauseEncode()
+		}
+	}
+	a.emit("workers:update", map[string]interface{}{})
+	return nil
+}
+
+// SetAutoEncodeAll turns auto encode on or off for every worker, this
+// machine's included.
+func (a *App) SetAutoEncodeAll(on bool) error {
+	for _, w := range a.cluster.list() {
+		err := a.cluster.update(w.ID, func(rec *workerRecord) { rec.Manual = !on })
+		if err != nil {
+			return err
+		}
+	}
+	a.emit("workers:update", map[string]interface{}{})
+	return nil
+}
+
+// localAutoEncode reports whether this machine's encoder takes queued
+// encodes by itself.
+func (a *App) localAutoEncode() bool {
+	local, ok := a.localWorker()
+	return !ok || !local.Manual
+}
+
+// localEncodeFirst reports whether this machine encodes queued movies
+// before it detects settings.
+func (a *App) localEncodeFirst() bool {
+	local, ok := a.localWorker()
+	return ok && local.EncodeFirst
+}
+
+// localWorkerName is the name shown for this machine's own worker.
+func (a *App) localWorkerName() string {
+	if local, ok := a.localWorker(); ok {
+		return local.Name
+	}
+	return "this machine"
+}
+
+// localWorker returns this machine's own worker record.
+func (a *App) localWorker() (workerRecord, bool) {
+	for _, w := range a.cluster.list() {
+		if w.ID == localWorkerID {
+			return w, true
+		}
+	}
+	return workerRecord{}, false
+}
+
 // RevokeWorker removes a worker; its job goes back to the queue.
 func (a *App) RevokeWorker(id string) error {
+	if id == localWorkerID {
+		return errors.New("this machine's encoder cannot be removed; set handbrake.no_local_encode to stop it taking jobs")
+	}
 	if err := a.cluster.revoke(id); err != nil {
 		return err
 	}
 	for _, item := range a.queue.GetAll() {
-		if item.Worker == id && item.Status == encode.StatusEncoding {
+		if item.Worker == id && (item.Status == encode.StatusEncoding || item.Analyzing) {
 			a.queue.Release(item.ID, id)
 			os.Remove(partPath(*item))
 		}
@@ -418,6 +569,7 @@ func (a *App) routeWorkers(mux *http.ServeMux) {
 	mux.HandleFunc("GET /worker/jobs/{id}/source", a.withWorker(a.handleSource))
 	mux.HandleFunc("GET /worker/jobs/{id}/preset", a.withWorker(a.handlePreset))
 	mux.HandleFunc("POST /worker/jobs/{id}/heartbeat", a.withWorker(a.handleHeartbeat))
+	mux.HandleFunc("POST /worker/jobs/{id}/profile", a.withWorker(a.handleProfile))
 	mux.HandleFunc("GET /worker/jobs/{id}/upload", a.withWorker(a.handleUploadOffset))
 	mux.HandleFunc("PUT /worker/jobs/{id}/upload", a.withWorker(a.handleUpload))
 	mux.HandleFunc("POST /worker/jobs/{id}/complete", a.withWorker(a.handleComplete))
@@ -496,6 +648,45 @@ func (a *App) heldItem(w http.ResponseWriter, r *http.Request,
 	return item, true
 }
 
+// heldEncode is heldItem for requests that only make sense for an encode
+// (preset, upload, complete): a movie whose settings are being detected
+// answers 409.
+func (a *App) heldEncode(w http.ResponseWriter, r *http.Request,
+	worker *workerRecord) (encode.QueueItem, bool) {
+	item, ok := a.heldItem(w, r, worker)
+	if ok && item.Analyzing {
+		http.Error(w, "this job detects settings; it has nothing to encode", http.StatusConflict)
+		return encode.QueueItem{}, false
+	}
+	return item, ok
+}
+
+// handleProfile stores the settings a worker detected for a movie it holds.
+func (a *App) handleProfile(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
+	item, ok := a.heldItem(w, r, worker)
+	if !ok {
+		return
+	}
+	if !item.Analyzing {
+		http.Error(w, "this job is an encode", http.StatusConflict)
+		return
+	}
+	var settings profile.Settings
+	if err := readJSON(r, &settings); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if settings.Encoder == "" || settings.Quality <= 0 || settings.Quality > 63 {
+		http.Error(w, "settings need an encoder and a quality from 1 to 63", http.StatusBadRequest)
+		return
+	}
+	if err := a.finishDetect(item.ID, worker.ID, settings); err != nil {
+		http.Error(w, err.Error(), http.StatusGone)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
 	// The worker says how many cores its machine has, for the core setting.
 	if n, err := strconv.Atoi(r.Header.Get("X-Mkvauto-Cores")); err == nil &&
@@ -503,12 +694,12 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 		a.cluster.update(worker.ID, func(rec *workerRecord) { rec.Cores = n })
 		a.emit("workers:update", map[string]interface{}{})
 	}
-	if worker.Paused {
+	if worker.Paused || worker.Manual || a.update.restarting.Load() {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	for {
-		item := a.queue.Claim(worker.ID, worker.Name, workerLease)
+		item := a.claimFor(r, worker)
 		if item == nil {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -522,12 +713,45 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 			a.emit("queue:update", map[string]interface{}{})
 			continue
 		}
-		job.Threads, job.CPUs = worker.Threads, worker.CPUs
-		a.recordLog(fmt.Sprintf("[encode:%s] %s took %s", item.ID, worker.Name, job.Title))
+		job.Threads = worker.Threads
+		took := "took"
+		if job.Kind == jobDetect {
+			took = "detects the settings of"
+		}
+		a.recordLog(fmt.Sprintf("[encode:%s] %s %s %s", item.ID, worker.Name, took, job.Title))
 		a.emit("queue:update", map[string]interface{}{})
 		writeJSON(w, http.StatusOK, job)
 		return
 	}
+}
+
+// claimFor picks a worker's next job: the encode of the movie whose
+// source it kept from detecting its settings (X-Mkvauto-Have), else a
+// movie waiting for its settings when the worker can detect them
+// (X-Mkvauto-Detect; older workers only encode), else the next encode.
+// A worker set to encode first takes the next encode before a detection.
+func (a *App) claimFor(r *http.Request, worker *workerRecord) *encode.QueueItem {
+	if item := a.queue.ClaimItem(r.Header.Get("X-Mkvauto-Have"), worker.ID,
+		worker.Name, workerLease); item != nil {
+		return item
+	}
+	claimDetect := func() *encode.QueueItem {
+		if r.Header.Get("X-Mkvauto-Detect") != "1" {
+			return nil
+		}
+		return a.queue.ClaimAnalysis(worker.ID, worker.Name, workerLease)
+	}
+	claimEncode := func() *encode.QueueItem {
+		return a.queue.Claim(worker.ID, worker.Name, workerLease)
+	}
+	first, second := claimDetect, claimEncode
+	if worker.EncodeFirst {
+		first, second = claimEncode, claimDetect
+	}
+	if item := first(); item != nil {
+		return item
+	}
+	return second()
 }
 
 // jobFor describes a queue item for a worker.
@@ -535,6 +759,16 @@ func (a *App) jobFor(item encode.QueueItem) (Job, error) {
 	info, err := os.Stat(item.SourcePath)
 	if err != nil {
 		return Job{}, fmt.Errorf("source is gone: %w", err)
+	}
+	if item.Analyzing {
+		hints := a.detectHints(item)
+		title := item.MovieTitle
+		if title == "" {
+			title = item.TitleName
+		}
+		return Job{ID: item.ID, Kind: jobDetect, Title: title,
+			SourceName: filepath.Base(item.SourcePath), SourceSize: info.Size(),
+			DiscType: item.DiscType, Hints: &hints}, nil
 	}
 	prof := a.config.HandBrake.BluRay
 	switch item.DiscType {
@@ -606,7 +840,7 @@ func (a *App) handleSource(w http.ResponseWriter, r *http.Request, worker *worke
 }
 
 func (a *App) handlePreset(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
-	item, ok := a.heldItem(w, r, worker)
+	item, ok := a.heldEncode(w, r, worker)
 	if !ok {
 		return
 	}
@@ -630,6 +864,7 @@ func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *wo
 	var req struct {
 		Stage    string  `json:"stage"`
 		Progress float64 `json:"progress"`
+		Step     string  `json:"step"` // what a settings detection is doing
 	}
 	if err := readJSON(r, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -644,6 +879,14 @@ func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *wo
 		http.Error(w, err.Error(), http.StatusGone)
 		return
 	}
+	if req.Step != "" {
+		item, _ := a.queue.Get(id)
+		if item.Analyzing &&
+			a.queue.SetAnalysisStep(id, req.Step, req.Progress) {
+			a.recordLog(fmt.Sprintf("[encode:%s] %s: %s", id, worker.Name, req.Step))
+			a.emit("queue:update", map[string]interface{}{})
+		}
+	}
 	a.emit("encode:progress", map[string]interface{}{
 		"itemID": id, "progress": req.Progress, "stage": req.Stage,
 		"worker": worker.Name,
@@ -654,7 +897,7 @@ func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *wo
 }
 
 func (a *App) handleUploadOffset(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
-	item, ok := a.heldItem(w, r, worker)
+	item, ok := a.heldEncode(w, r, worker)
 	if !ok {
 		return
 	}
@@ -669,7 +912,7 @@ func (a *App) handleUploadOffset(w http.ResponseWriter, r *http.Request, worker 
 // offset is refused with the right one, so a resumed upload never leaves
 // a gap or a duplicate.
 func (a *App) handleUpload(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
-	item, ok := a.heldItem(w, r, worker)
+	item, ok := a.heldEncode(w, r, worker)
 	if !ok {
 		return
 	}
@@ -718,7 +961,7 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request, worker *worke
 // SHA-256, then moves it into the movie folder. Only after this answers
 // 200 may the worker delete its copy.
 func (a *App) handleComplete(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
-	item, ok := a.heldItem(w, r, worker)
+	item, ok := a.heldEncode(w, r, worker)
 	if !ok {
 		return
 	}

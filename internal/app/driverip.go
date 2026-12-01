@@ -21,23 +21,71 @@ type driveRip struct {
 	edited       bool          // the user chose the movie; the lookup is moot
 	settled      chan struct{} // closed once match is final
 	settleOnce   sync.Once
+	known        chan struct{} // closed once the movie is known (artwork may follow)
+	knownOnce    sync.Once
+	knownMatch   movieMatch
 	cancelLookup context.CancelFunc
 	placed       string // library folder of the rip, once moved there
 }
 
 func newDriveRip(cancelLookup context.CancelFunc) *driveRip {
-	return &driveRip{settled: make(chan struct{}), cancelLookup: cancelLookup}
+	return &driveRip{settled: make(chan struct{}), known: make(chan struct{}),
+		cancelLookup: cancelLookup}
+}
+
+// identified records the movie the lookup settled on, before its artwork
+// is saved; only the first report counts.
+func (d *driveRip) identified(match movieMatch) {
+	d.knownOnce.Do(func() {
+		d.mu.Lock()
+		if !d.edited {
+			d.knownMatch = match
+		}
+		d.mu.Unlock()
+		close(d.known)
+	})
+}
+
+// awaitIdentity waits until the movie is known (or ctx ends): the user's
+// choice when they edited the drive card, else the lookup's.
+func (d *driveRip) awaitIdentity(ctx context.Context) movieMatch {
+	select {
+	case <-d.known:
+	case <-ctx.Done():
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.edited {
+		return d.match
+	}
+	return d.knownMatch
 }
 
 // lookupDone records the TMDB lookup's result unless the user already
-// chose a movie.
-func (d *driveRip) lookupDone(match movieMatch) {
+// chose a movie. It returns the lookup's folder when the user's choice
+// replaced it, so its artwork can be cleared away.
+func (d *driveRip) lookupDone(match movieMatch) (discarded string) {
 	d.mu.Lock()
 	if !d.edited {
 		d.match = match
+	} else if match.folder != d.match.folder {
+		discarded = match.folder
 	}
 	d.mu.Unlock()
 	d.settleOnce.Do(func() { close(d.settled) })
+	d.identified(match)
+	return discarded
+}
+
+// currentFolder is the movie folder the disc is headed for so far: the
+// settled movie, else the one identified before its artwork was saved.
+func (d *driveRip) currentFolder() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.match.folder != "" {
+		return d.match.folder
+	}
+	return d.knownMatch.folder
 }
 
 // setByUser replaces the movie with the user's choice and ends the lookup.
@@ -48,6 +96,7 @@ func (d *driveRip) setByUser(match movieMatch) {
 	d.edited = true
 	d.mu.Unlock()
 	d.settleOnce.Do(func() { close(d.settled) })
+	d.knownOnce.Do(func() { close(d.known) })
 }
 
 // await waits until the movie is settled (or ctx ends) and returns it.
@@ -125,6 +174,7 @@ func (a *App) SetDriveMovie(device string, movieID int,
 		return err
 	}
 	folder := library.FolderName(info.Title, info.Year, info.ID)
+	previous := rip.currentFolder()
 	match := movieMatch{
 		title:  movieTitle(info.Title, info.Year),
 		folder: folder,
@@ -139,11 +189,23 @@ func (a *App) SetDriveMovie(device string, movieID int,
 		match.artwork = folder
 	}
 	rip.setByUser(match)
+	if previous != "" && previous != folder {
+		a.removeArtworkOnly(device, previous)
+	}
 	a.emit("drive:movie", map[string]interface{}{"driveID": device, "title": match.title})
 	if match.artwork != "" {
 		a.emit("drive:artwork", map[string]interface{}{"driveID": device, "artwork": folder})
 	}
 	return nil
+}
+
+// removeArtworkOnly clears away a movie folder that only holds artwork
+// for a movie the disc turned out not to be.
+func (a *App) removeArtworkOnly(device, folder string) {
+	if err := a.lib().RemoveArtworkOnly(folder); err != nil {
+		a.recordLog(fmt.Sprintf("[%s] Could not remove the artwork of %s: %v",
+			device, folder, err))
+	}
 }
 
 // writeRipLog saves a drive's log for this disc into the movie folder, so

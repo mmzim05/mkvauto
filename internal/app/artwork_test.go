@@ -40,12 +40,12 @@ func TestArtworkFileStaysInEncodedDir(t *testing.T) {
 func TestRetryScanChecksDrive(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "sr9")
 	cfg := &config.Config{}
-	cfg.Drive.Path = missing
 	a := &App{config: cfg, activeDrives: map[string]bool{},
+		drives:   map[string]bool{missing: true},
 		rescanCh: make(chan disk.DetectedDisc, 1)}
 
-	if err := a.RetryScan("/dev/not-configured"); err == nil {
-		t.Error("RetryScan accepted a drive that is not configured")
+	if err := a.RetryScan("/dev/not-connected"); err == nil {
+		t.Error("RetryScan accepted a drive that is not connected")
 	}
 	if err := a.RetryScan(missing); err == nil {
 		t.Error("RetryScan accepted a drive with no disc")
