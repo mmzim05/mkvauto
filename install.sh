@@ -82,6 +82,16 @@ build() {
   success "Built $(./mkvauto --version)"
 }
 
+# launcher_files writes the app launcher entry and icon into share_dir
+# (an XDG data dir), with Exec set to binary.
+launcher_files() {
+  local binary="$1" share_dir="$2"
+  install -d "$share_dir/applications" "$share_dir/icons/hicolor/256x256/apps"
+  sed "s|^Exec=.*|Exec=$binary|" build/mkvauto.desktop \
+    >"$share_dir/applications/mkvauto.desktop"
+  install -m644 build/appicon.png "$share_dir/icons/hicolor/256x256/apps/mkvauto.png"
+}
+
 # install_home installs into ~/.local; this copy updates itself from
 # GitHub releases.
 install_home() {
@@ -90,6 +100,7 @@ install_home() {
   mkdir -p "$(dirname "$web_dir")"
   rm -rf "$web_dir"
   cp -r frontend "$web_dir"
+  launcher_files "$HOME/.local/bin/mkvauto" "$HOME/.local/share"
   if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     warn "Add ~/.local/bin to your PATH to run mkvauto by name"
   fi
@@ -101,6 +112,7 @@ install_system() {
   sudo rm -rf /usr/share/mkvauto/web
   sudo install -d /usr/share/mkvauto
   sudo cp -r frontend /usr/share/mkvauto/web
+  sudo bash -c "$(declare -f launcher_files); launcher_files /usr/local/bin/mkvauto /usr/local/share"
   success "Installed to /usr/local/bin/mkvauto (update by running this again)"
 }
 
@@ -133,6 +145,10 @@ package() {
   echo sg >"\$pkgdir/usr/lib/modules-load.d/mkvauto.conf"
   install -d "\$pkgdir/usr/share/mkvauto"
   cp -r frontend "\$pkgdir/usr/share/mkvauto/web"
+  install -Dm644 build/mkvauto.desktop \\
+    "\$pkgdir/usr/share/applications/mkvauto.desktop"
+  install -Dm644 build/appicon.png \\
+    "\$pkgdir/usr/share/icons/hicolor/256x256/apps/mkvauto.png"
   install -Dm644 example.config.txt \\
     "\$pkgdir/usr/share/doc/mkvauto/example.config.txt"
 }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=mkvauto
+GenericName=Disc Ripper
+Comment=Rip discs with MakeMKV and encode them with HandBrake
+Exec=mkvauto
+Icon=mkvauto
+Terminal=false
+Categories=AudioVideo;Video;DiscBurning;
+Keywords=makemkv;handbrake;rip;encode;bluray;dvd;
+StartupWMClass=mkvauto

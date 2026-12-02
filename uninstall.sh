@@ -38,12 +38,16 @@ remove_copies() {
   if [[ -f /usr/local/bin/mkvauto ]]; then
     sudo rm -f /usr/local/bin/mkvauto
     sudo rm -rf /usr/share/mkvauto
+    sudo rm -f /usr/local/share/applications/mkvauto.desktop \
+      /usr/local/share/icons/hicolor/256x256/apps/mkvauto.png
     success "Removed /usr/local/bin/mkvauto"
     found=true
   fi
   if [[ -f "$HOME/.local/bin/mkvauto" ]]; then
     rm -f "$HOME/.local/bin/mkvauto"
     rm -rf "$HOME/.local/share/mkvauto"
+    rm -f "$HOME/.local/share/applications/mkvauto.desktop" \
+      "$HOME/.local/share/icons/hicolor/256x256/apps/mkvauto.png"
     success "Removed ~/.local/bin/mkvauto"
     found=true
   fi
