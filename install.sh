@@ -114,7 +114,7 @@ pkgrel=1
 pkgdesc="Automated MakeMKV ripping and HandBrake encoding"
 arch=('x86_64')
 url="https://github.com/mmzim05/mkvauto"
-license=('MIT')
+license=('GPL-3.0-or-later')
 depends=('makemkv' 'handbrake-cli' 'ffmpeg' 'webkit2gtk-4.1'
   'tesseract' 'tesseract-data-eng')
 makedepends=('go' 'cargo' 'clang' 'git')

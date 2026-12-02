@@ -72,3 +72,10 @@ mkvauto worker --server http://main:8081 --join CODE
 Raise `Version` in `internal/update/update.go`, commit, then run
 `scripts/release.sh`: it builds the binary, packs it with the page, tags the
 version and publishes the GitHub release that installed copies update from.
+
+## Licence
+
+mkvauto is free software under the GNU General Public License, version 3
+or later: see [LICENSE](LICENSE). The OCR engines and models it downloads
+on use (Tesseract, ONNX Runtime and PP-OCR: Apache-2.0; GLM-OCR and
+llama.cpp: MIT) keep their own licences.
