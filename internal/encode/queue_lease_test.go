@@ -3,6 +3,7 @@ package encode
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,5 +165,46 @@ func TestHeldItemIsNotProcessed(t *testing.T) {
 	}
 	if err := q.SetHeld("encode", true); err == nil {
 		t.Fatal("a movie being encoded was held")
+	}
+}
+
+func TestMoveSetsClaimOrder(t *testing.T) {
+	q := leaseQueue(t, "a", "b", "c")
+	if err := q.Move("c", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Move("a", ""); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for item := q.Claim("w", "shire", time.Minute); item != nil; item = q.Claim("w", "shire", time.Minute) {
+		order = append(order, item.ID)
+	}
+	if got := strings.Join(order, ""); got != "cba" {
+		t.Fatalf("claim order = %s, want cba", got)
+	}
+}
+
+func TestMoveRefusesClaimedItem(t *testing.T) {
+	q := leaseQueue(t, "a", "b")
+	q.Claim("w", "shire", time.Minute)
+	if err := q.Move("a", ""); err == nil {
+		t.Fatal("moved an item a worker holds")
+	}
+}
+
+func TestRetryRequeuesFailedItem(t *testing.T) {
+	q := leaseQueue(t, "a")
+	q.Claim("", "", 0)
+	if err := q.Retry("a"); err == nil {
+		t.Fatal("retried an item that is encoding")
+	}
+	q.Fail("a", errors.New("cancelled by user"))
+	if err := q.Retry("a"); err != nil {
+		t.Fatal(err)
+	}
+	item := q.Claim("", "", 0)
+	if item == nil || item.ID != "a" || item.Error != "" {
+		t.Fatalf("claim after retry = %+v, want a, no error", item)
 	}
 }

@@ -3,11 +3,12 @@ package encode
 import (
 	"errors"
 	"fmt"
-	"github.com/mmzim/mkvauto/internal/profile"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/profile"
 )
 
 type ItemStatus int
@@ -432,10 +433,13 @@ func (q *Queue) heldBy(id, worker string) *QueueItem {
 	return nil
 }
 
+// requeue makes item wait in the queue again from the start.
 func (item *QueueItem) requeue() {
 	item.Status = StatusQueued
 	item.Progress = 0
+	item.Error = ""
 	item.StartedAt = nil
+	item.CompletedAt = nil
 	item.AnalysisStep = ""
 	item.clearWorker()
 }
@@ -569,15 +573,58 @@ func (q *Queue) RetryFailed() error {
 	for _, item := range q.items {
 		// Reset failed items and stuck encoding items (from interrupted sessions)
 		if item.Status == StatusFailed || item.Status == StatusEncoding {
-			item.Status = StatusQueued
-			item.Progress = 0
-			item.Error = ""
-			item.StartedAt = nil
-			item.CompletedAt = nil
-			item.clearWorker()
+			item.requeue()
 		}
 	}
 
+	return q.persistence.Save(q.items)
+}
+
+// Retry puts a failed (or stopped) item back in the queue, keeping its
+// place and its detected settings.
+func (q *Queue) Retry(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.ID != id {
+			continue
+		}
+		if item.Status != StatusFailed {
+			return errors.New("only a failed or stopped encode can be retried")
+		}
+		item.requeue()
+		return q.persistence.Save(q.items)
+	}
+	return fmt.Errorf("no queue item %s", id)
+}
+
+// Move puts a waiting item just before the item before, or last when
+// before is "". Workers take detections and encodes in queue order, so
+// this sets which movie is processed next.
+func (q *Queue) Move(id, before string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	from := slices.IndexFunc(q.items, func(item *QueueItem) bool {
+		return item.ID == id
+	})
+	if from < 0 {
+		return fmt.Errorf("no queue item %s", id)
+	}
+	item := q.items[from]
+	if item.Status != StatusQueued || item.Worker != "" {
+		return errors.New("only a movie waiting to be processed can be moved")
+	}
+	items := slices.Delete(slices.Clone(q.items), from, from+1)
+	to := len(items)
+	if before != "" {
+		to = slices.IndexFunc(items, func(other *QueueItem) bool {
+			return other.ID == before
+		})
+		if to < 0 {
+			return fmt.Errorf("no queue item %s", before)
+		}
+	}
+	q.items = slices.Insert(items, to, item)
 	return q.persistence.Save(q.items)
 }
 

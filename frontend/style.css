@@ -1734,3 +1734,38 @@ button.legend-chip:hover {
   opacity: 1;
   justify-content: flex-end;
 }
+
+/* Queue order: waiting movies are dragged to where they should go; a bar
+   on the near side of the card under the pointer shows where it lands. */
+[draggable='true'][data-kind='encode'] {
+  cursor: grab;
+}
+
+.dragging {
+  opacity: 0.4;
+}
+
+.board-cards .drop-before {
+  box-shadow: -4px 0 0 var(--accent);
+}
+
+.board-cards .drop-after {
+  box-shadow: 4px 0 0 var(--accent);
+}
+
+.board-list .drop-before {
+  box-shadow: 0 -3px 0 var(--accent);
+}
+
+.board-list .drop-after {
+  box-shadow: 0 3px 0 var(--accent);
+}
+
+/* Table rows draw no shadow; their cells do. */
+.board-details .drop-before td {
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+
+.board-details .drop-after td {
+  box-shadow: inset 0 -3px 0 var(--accent);
+}

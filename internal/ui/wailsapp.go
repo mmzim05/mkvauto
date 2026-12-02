@@ -361,6 +361,17 @@ func (w *WailsApp) ClearCompleted() error {
 	return w.backend.ClearCompleted()
 }
 
+// RetryQueueItem puts a failed or stopped encode back in the queue.
+func (w *WailsApp) RetryQueueItem(id string) error {
+	return w.backend.RetryQueueItem(id)
+}
+
+// MoveQueueItem puts a waiting movie just before another one (last when
+// before is ""), which sets the order workers take movies in.
+func (w *WailsApp) MoveQueueItem(id, before string) error {
+	return w.backend.MoveQueueItem(id, before)
+}
+
 // RetryFailed resets all failed items to queued status.
 func (w *WailsApp) RetryFailed() error {
 	return w.backend.RetryFailed()

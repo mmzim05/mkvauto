@@ -124,6 +124,25 @@ func (a *App) SetQueueItemHeld(id string, held bool) error {
 	return nil
 }
 
+// RetryQueueItem puts a failed or stopped encode back in the queue.
+func (a *App) RetryQueueItem(id string) error {
+	if err := a.queue.Retry(id); err != nil {
+		return err
+	}
+	a.emit("queue:update", map[string]interface{}{})
+	return nil
+}
+
+// MoveQueueItem puts a waiting movie just before another one, or last
+// when before is "": workers take movies in queue order.
+func (a *App) MoveQueueItem(id, before string) error {
+	if err := a.queue.Move(id, before); err != nil {
+		return err
+	}
+	a.emit("queue:update", map[string]interface{}{})
+	return nil
+}
+
 // EjectDrive opens a drive's tray. A disc that is being scanned or ripped
 // is cancelled first (the cancel ejects it).
 func (a *App) EjectDrive(device string) error {

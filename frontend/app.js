@@ -180,9 +180,13 @@ function mediaCard({
   actions = [],
   kind = '',
   id = '',
-  hold = null
+  hold = null,
+  draggable = false
 } = {}) {
   const card = document.createElement('div');
+  if (draggable) {
+    card.draggable = true;
+  }
   card.className =
     `drive-card state-${state}${artwork ? ' has-art' : ''}` +
     (hold?.held ? ' is-held' : '');
@@ -351,7 +355,7 @@ const QUEUE_CARDS = {
   encoding: ['ripping', 'Encoding', 'badge-ripping'],
   queued: ['waiting', 'Queued', 'badge-waiting'],
   paused: ['disc-type-select', 'Paused', 'badge-input'],
-  completed: ['complete', 'Encoded', 'badge-complete'],
+  completed: ['complete', 'Done', 'badge-complete'],
   failed: ['error', 'Failed', 'badge-error']
 };
 
@@ -395,6 +399,9 @@ function renderQueueCard(item) {
       title: 'Remove from queue (files are kept)'
     });
   } else if (status === 'completed' || status === 'failed') {
+    if (status === 'failed') {
+      actions.push({ name: 'retry', title: 'Retry encode' });
+    }
     actions.push({
       name: 'delete',
       title: 'Remove from list (files are kept)'
@@ -451,7 +458,9 @@ function renderQueueCard(item) {
       ),
     artwork: item.artwork,
     tooltip: item.source_path,
-    hold: status === 'queued' && !item.worker ? { held: !!item.held } : null
+    hold: status === 'queued' && !item.worker ? { held: !!item.held } : null,
+    // Waiting movies can be dragged into processing order (stage sort).
+    draggable: status === 'queued' && !item.worker && view.sort === 'stage'
   });
 }
 
@@ -1137,7 +1146,7 @@ function renderRipCard(rip) {
       .join(' · '),
     // The badge says how far the movie got; the line below only adds the
     // encode state while it is not done yet.
-    badge: status === 'Encoded' ? 'Encoded' : 'Ripped',
+    badge: status === 'Encoded' ? 'Done' : 'Ripped',
     badgeClass: status === 'Encoded' ? 'badge-complete' : 'badge-ripped',
     title: rip.movie_title || rip.id,
     lines: [status === 'Encoded' ? '' : status],
@@ -1162,13 +1171,20 @@ const STAGES = {
   analyzing: { rank: 4, label: 'Detecting Settings' },
   encoding: { rank: 5, label: 'Encoding' },
   failed: { rank: 6, label: 'Failed' },
-  encoded: { rank: 7, label: 'Encoded' }
+  encoded: { rank: 7, label: 'Done' }
 };
 
+// queueOrder is an entry's place in the queue, which workers follow; rips
+// that are not queued come after.
+const queueOrder = entry => entry.order ?? Number.MAX_SAFE_INTEGER;
+
 const SORTS = {
-  // Furthest along first: encoded, then encoding, down to the drives.
+  // Furthest along first, down to the drives; within a stage, the order
+  // workers take the movies in.
   stage: (a, b) =>
-    STAGES[b.stage].rank - STAGES[a.stage].rank || b.date - a.date,
+    STAGES[b.stage].rank - STAGES[a.stage].rank ||
+    queueOrder(a) - queueOrder(b) ||
+    b.date - a.date,
   title: (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }),
   newest: (a, b) => b.date - a.date,
   oldest: (a, b) => a.date - b.date,
@@ -1204,7 +1220,7 @@ function boardEntries() {
   const time = iso => (iso ? new Date(iso).getTime() || 0 : 0);
   const ripPaths = new Set(state.rips.map(r => r.path));
   const activeItem = {};
-  state.queue.forEach(item => {
+  state.queue.forEach((item, order) => {
     const status = queueStatus(item);
     if (status === 'completed' && ripPaths.has(item.source_path)) return;
     if (status !== 'completed') activeItem[item.source_path] = item;
@@ -1231,6 +1247,7 @@ function boardEntries() {
       worker: '',
       kind: 'encode',
       id: item.id,
+      order,
       card: () => renderQueueCard(item)
     });
   });
@@ -1249,9 +1266,13 @@ function boardEntries() {
       card: () => renderRipCard(rip)
     });
   });
-  // Held movies always go to the bottom, whatever the sort.
+  // Done movies always go to the back, after the held ones, whatever the
+  // sort.
   const sort = SORTS[view.sort] || SORTS.stage;
-  return entries.sort((a, b) => !!a.held - !!b.held || sort(a, b));
+  const done = entry => entry.stage === 'encoded';
+  return entries.sort(
+    (a, b) => done(a) - done(b) || !!a.held - !!b.held || sort(a, b)
+  );
 }
 
 // Progress events arrive many times a second; draw the board and the
@@ -1323,8 +1344,11 @@ function renderBoard() {
   const board = document.getElementById('board');
   const all = boardEntries();
   const entries = all.filter(e => shown(e.stage));
-  document.getElementById('board-title').textContent =
-    `MOVIES (${entries.length})`;
+  const boardTitle = document.getElementById('board-title');
+  const titleText = `MOVIES (${entries.length})`;
+  if (boardTitle.textContent !== titleText) {
+    boardTitle.textContent = titleText;
+  }
   renderLegend([...all, ...drives.map(d => ({ stage: driveStage(d) }))]);
   renderViewControls();
   board.className =
@@ -1333,23 +1357,95 @@ function renderBoard() {
       : `card-grid board-${view.mode} size-${view.size}`;
   if (view.mode === 'details') {
     morphChildren(board, [detailsTable(entries)]);
-    return;
+  } else {
+    morphChildren(
+      board,
+      entries.map(entry => {
+        const card = entry.card();
+        card.classList.add('stage-' + entry.stage);
+        return card;
+      })
+    );
   }
-  morphChildren(
-    board,
-    entries.map(entry => {
-      const card = entry.card();
-      card.classList.add('stage-' + entry.stage);
-      return card;
-    })
-  );
+  markDrag();
+}
+
+// ---- Queue order: drag waiting movies to where they should go ----
+
+// drag is the movie being dragged and where it would land. The board is
+// redrawn during a drag, so its marks are put back after each draw.
+const drag = { id: '', target: '', before: true };
+
+function markDrag() {
+  document.querySelectorAll('#board [data-kind="encode"]').forEach(el => {
+    const id = el.dataset.id;
+    el.classList.toggle('dragging', id === drag.id);
+    el.classList.toggle('drop-before', id === drag.target && drag.before);
+    el.classList.toggle('drop-after', id === drag.target && !drag.before);
+  });
+}
+
+function dropTarget(e) {
+  const el = e.target.closest('[draggable="true"][data-kind="encode"]');
+  return el && el.dataset.id !== drag.id ? el : null;
+}
+
+function setupQueueDrag() {
+  const board = document.getElementById('board');
+  board.addEventListener('dragstart', e => {
+    const el = e.target.closest('[draggable="true"][data-kind="encode"]');
+    if (!el) return;
+    drag.id = el.dataset.id;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', drag.id);
+    markDrag();
+  });
+  board.addEventListener('dragover', e => {
+    const el = drag.id ? dropTarget(e) : null;
+    if (!el) return;
+    e.preventDefault();
+    const box = el.getBoundingClientRect();
+    drag.target = el.dataset.id;
+    // Cards sit side by side, list rows above each other.
+    drag.before =
+      view.mode === 'cards'
+        ? e.clientX < box.left + box.width / 2
+        : e.clientY < box.top + box.height / 2;
+    markDrag();
+  });
+  board.addEventListener('drop', async e => {
+    const el = drag.id ? dropTarget(e) : null;
+    if (!el) return;
+    e.preventDefault();
+    const id = drag.id;
+    const index = state.queue.findIndex(i => i.id === el.dataset.id);
+    const before = drag.before
+      ? el.dataset.id
+      : state.queue[index + 1]?.id || '';
+    endDrag();
+    if (before === id) return; // already there
+    try {
+      await go()?.MoveQueueItem(id, before);
+    } catch (err) {
+      alert(err);
+    }
+  });
+  board.addEventListener('dragend', endDrag);
+}
+
+function endDrag() {
+  Object.assign(drag, { id: '', target: '', before: true });
+  markDrag();
 }
 
 // The legend names each stage's outline colour, for the stages present;
 // each is a switch that shows or hides that stage's cards.
 function renderLegend(entries) {
   const present = new Set(entries.map(e => e.stage));
-  document.getElementById('board-legend').innerHTML = Object.keys(STAGES)
+  // Patched in place, not rebuilt: it is drawn on every progress update,
+  // and rebuilt buttons flash and lose their hover.
+  const chips = document.createElement('div');
+  chips.innerHTML = Object.keys(STAGES)
     .filter(s => present.has(s) || view.hidden.includes(s))
     .map(s => {
       const on = !view.hidden.includes(s);
@@ -1359,6 +1455,7 @@ function renderLegend(entries) {
         ${STAGES[s].label}</button>`;
     })
     .join('');
+  morphChildren(document.getElementById('board-legend'), [...chips.childNodes]);
 }
 
 function renderViewControls() {
@@ -1387,6 +1484,7 @@ function detailsTable(entries) {
     row.className = 'stage-' + entry.stage;
     row.dataset.kind = entry.kind;
     row.dataset.id = entry.id;
+    row.draggable = card.draggable;
     const added =
       entry.kind === 'drive' || !entry.date
         ? ''
@@ -1717,6 +1815,7 @@ async function cardAction(kind, id, action) {
       if (action === 'resume') await go()?.ResumeEncode();
       if (action === 'stop') await go()?.StopEncode();
       if (action === 'delete') await go()?.RemoveQueueItem(id);
+      if (action === 'retry') await go()?.RetryQueueItem(id);
       if (action === 'hold') await go()?.SetQueueItemHeld(id, true);
       if (action === 'release') await go()?.SetQueueItemHeld(id, false);
     } else if (kind === 'rip') {
@@ -2496,6 +2595,8 @@ function setupControls() {
   document
     .getElementById('btn-close-location')
     .addEventListener('click', hideModal);
+
+  setupQueueDrag();
 
   // Board view: sort, card / list / details, card size.
   document.getElementById('board-legend').addEventListener('click', e => {
