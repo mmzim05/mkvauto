@@ -17,7 +17,10 @@ import (
 // Flags fall back to MKVAUTO_WORKER_* environment variables, so the
 // Docker image can be configured without a command line.
 func runWorker(args []string) error {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("worker directory: %w", err)
+	}
 	hostname, _ := os.Hostname()
 	fs := flag.NewFlagSet("worker", flag.ExitOnError)
 	server := fs.String("server", os.Getenv("MKVAUTO_WORKER_SERVER"),

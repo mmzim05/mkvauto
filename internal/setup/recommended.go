@@ -20,7 +20,8 @@ var recommendedPresets embed.FS
 // start, so a newer build brings newer measurements; copy one under
 // another name to change it.
 func InstallRecommendedPresets() error {
-	if err := EnsurePresetsDir(); err != nil {
+	dir, err := EnsurePresetsDir()
+	if err != nil {
 		return fmt.Errorf("cannot create presets directory: %w", err)
 	}
 	files, err := fs.Glob(recommendedPresets, "recommended/*.json")
@@ -32,7 +33,7 @@ func InstallRecommendedPresets() error {
 		if err != nil {
 			return err
 		}
-		dest := filepath.Join(DefaultPresetsDir(), filepath.Base(name))
+		dest := filepath.Join(dir, filepath.Base(name))
 		if current, err := os.ReadFile(dest); err == nil && string(current) == string(data) {
 			continue
 		}

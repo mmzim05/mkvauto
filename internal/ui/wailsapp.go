@@ -31,12 +31,16 @@ type WailsApp struct {
 	configPath string
 }
 
-func NewWailsApp(cfg *config.Config, configPath string) *WailsApp {
+func NewWailsApp(cfg *config.Config, configPath string) (*WailsApp, error) {
+	backend, err := app.New(cfg, configPath)
+	if err != nil {
+		return nil, err
+	}
 	return &WailsApp{
-		backend:    app.New(cfg, configPath),
+		backend:    backend,
 		cfg:        cfg,
 		configPath: configPath,
-	}
+	}, nil
 }
 
 // SetWebDir tells w's backend which folder the page is served from, for
@@ -89,7 +93,10 @@ func (w *WailsApp) Start(ctx context.Context, emit EmitFunc) {
 func (w *WailsApp) GetPresetFiles() []string {
 	dir := w.cfg.HandBrake.PresetsDir
 	if dir == "" {
-		dir = setup.DefaultPresetsDir()
+		var err error
+		if dir, err = setup.DefaultPresetsDir(); err != nil {
+			return nil
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

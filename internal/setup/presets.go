@@ -19,19 +19,30 @@ type PresetEntry struct {
 }
 
 // DefaultPresetsDir returns the default HandBrake presets directory.
-func DefaultPresetsDir() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "mkvauto", "hbpresets")
+func DefaultPresetsDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("presets directory: %w", err)
+	}
+	return filepath.Join(home, ".config", "mkvauto", "hbpresets"), nil
 }
 
-// EnsurePresetsDir creates the presets directory if it doesn't exist.
-func EnsurePresetsDir() error {
-	return os.MkdirAll(DefaultPresetsDir(), 0755)
+// EnsurePresetsDir creates the presets directory if it doesn't exist and
+// returns it.
+func EnsurePresetsDir() (string, error) {
+	dir, err := DefaultPresetsDir()
+	if err != nil {
+		return "", err
+	}
+	return dir, os.MkdirAll(dir, 0755)
 }
 
 // ListPresets returns the filenames of all .json presets in the presets directory.
 func ListPresets() ([]string, error) {
-	dir := DefaultPresetsDir()
+	dir, err := DefaultPresetsDir()
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -133,7 +144,8 @@ func InstallPreset(srcPath string) (string, error) {
 		return "", fmt.Errorf("only .json preset files are supported (got %q)", filepath.Base(cleaned))
 	}
 
-	if err := EnsurePresetsDir(); err != nil {
+	dir, err := EnsurePresetsDir()
+	if err != nil {
 		return "", fmt.Errorf("cannot create presets directory: %w", err)
 	}
 
@@ -143,7 +155,7 @@ func InstallPreset(srcPath string) (string, error) {
 	}
 
 	filename := filepath.Base(cleaned)
-	destPath := filepath.Join(DefaultPresetsDir(), filename)
+	destPath := filepath.Join(dir, filename)
 
 	if err := os.WriteFile(destPath, data, 0644); err != nil {
 		return "", fmt.Errorf("cannot write preset: %w", err)
@@ -157,7 +169,11 @@ func DeletePreset(filename string) error {
 	if strings.Contains(filename, string(os.PathSeparator)) || strings.Contains(filename, "..") {
 		return fmt.Errorf("invalid preset filename: %q", filename)
 	}
-	return os.Remove(filepath.Join(DefaultPresetsDir(), filename))
+	dir, err := DefaultPresetsDir()
+	if err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, filename))
 }
 
 // UpdateDiscTypePreset updates the preset_file and preset_name for a disc type section

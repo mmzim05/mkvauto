@@ -69,9 +69,11 @@ type App struct {
 	emit           func(string, interface{})
 }
 
-func New(cfg *config.Config, configPath string) *App {
-	homeDir, _ := os.UserHomeDir()
-	stateDir := filepath.Join(homeDir, ".mkvauto")
+func New(cfg *config.Config, configPath string) (*App, error) {
+	stateDir, err := stateDir()
+	if err != nil {
+		return nil, err
+	}
 	statePath := filepath.Join(stateDir, "queue.json")
 
 	return &App{
@@ -102,7 +104,16 @@ func New(cfg *config.Config, configPath string) *App {
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},
+	}, nil
+}
+
+// stateDir is ~/.mkvauto, where the queue, lock, log and workers live.
+func stateDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("state directory: %w", err)
 	}
+	return filepath.Join(home, ".mkvauto"), nil
 }
 
 // Startup initialises the app and launches all background goroutines.
@@ -111,9 +122,14 @@ func New(cfg *config.Config, configPath string) *App {
 func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) error {
 	a.emit = emitFn
 
-	homeDir, _ := os.UserHomeDir()
-	lockPath := filepath.Join(homeDir, ".mkvauto", "mkvauto.lock")
-	os.MkdirAll(filepath.Dir(lockPath), 0755)
+	dir, err := stateDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+	lockPath := filepath.Join(dir, "mkvauto.lock")
 
 	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -145,8 +161,7 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	}
 	a.logSystemProblems()
 
-	logPath := filepath.Join(homeDir, ".mkvauto", "mkvauto.log")
-	os.MkdirAll(filepath.Dir(logPath), 0755)
+	logPath := filepath.Join(dir, "mkvauto.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return fmt.Errorf("failed to open log file: %w", err)

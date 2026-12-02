@@ -26,8 +26,11 @@ func EnsureConfig(path string, d Defaults) (created bool, err error) {
 	if ConfigExists(path) {
 		return false, nil
 	}
-	home, _ := os.UserHomeDir()
 	if d.EncodedDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false, fmt.Errorf("default library folder: %w", err)
+		}
 		d.EncodedDir = filepath.Join(home, "Videos", "mkvauto")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {

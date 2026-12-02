@@ -88,7 +88,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	app := ui.NewWailsApp(cfg, configPath)
+	app, err := ui.NewWailsApp(cfg, configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Setup failed: %v\n", err)
+		os.Exit(1)
+	}
 	ui.SetWebDir(app, webDir)
 	if err := run(app, assets, webListen(cfg)); err != nil {
 		fmt.Fprintf(os.Stderr, "Application error: %v\n", err)
@@ -159,11 +163,11 @@ func addFileToQueue(cfg *config.Config, sourcePath, discTypeStr, outputPath stri
 		CreatedAt:  time.Now(),
 	}
 
-	homeDir, _ := os.UserHomeDir()
-	stateDir := filepath.Join(homeDir, ".mkvauto")
-	statePath := filepath.Join(stateDir, "queue.json")
-
-	queue := encode.NewQueue(statePath)
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("queue location: %w", err)
+	}
+	queue := encode.NewQueue(filepath.Join(homeDir, ".mkvauto", "queue.json"))
 	if err := queue.LoadState(); err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("failed to load queue: %w", err)
