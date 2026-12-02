@@ -29,13 +29,15 @@ import (
 )
 
 type App struct {
-	config          *config.Config
-	configPath      string
-	queue           *encode.Queue
-	makemkvClient   *makemkv.Client
-	notifier        notify.Notifier
-	tmdbClient      *tmdb.Client
-	workerControl   chan encode.WorkerControl
+	config        *config.Config
+	configPath    string
+	queue         *encode.Queue
+	makemkvClient *makemkv.Client
+	notifier      notify.Notifier
+	tmdbClient    *tmdb.Client
+	workerControl chan encode.WorkerControl
+	// encoder is this machine's HandBrake, once its encode worker runs.
+	encoder         atomic.Pointer[encode.HandBrake]
 	titleSelectCh   chan []int
 	movieSelectCh   chan int
 	artworkSelectCh chan model.ArtworkChoice
@@ -362,6 +364,13 @@ func (a *App) lib() *library.Library {
 // before any encode or inspection.
 func (a *App) removeLeftovers() {
 	patterns := append([]string{encode.PartialPattern}, profile.WorkPatterns...)
+	// The encode the previous session left running keeps its files.
+	var running string
+	if a.queue != nil {
+		if item := a.queue.GetCurrent(); item != nil {
+			running = encode.PartialPath(item.DestPath)
+		}
+	}
 	movies := a.lib().Dir("")
 	folders, err := os.ReadDir(movies)
 	if err != nil {
@@ -382,6 +391,9 @@ func (a *App) removeLeftovers() {
 					continue
 				}
 				path := filepath.Join(dir, entry.Name())
+				if running != "" && strings.HasPrefix(path, running) {
+					break
+				}
 				if err := os.RemoveAll(path); err != nil {
 					a.recordLog(fmt.Sprintf("Could not remove leftover %s: %v", path, err))
 				} else {
@@ -446,9 +458,18 @@ func newTMDBClient(cfg *config.Config) *tmdb.Client {
 func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.ProgressUpdate, logCh chan<- string) {
 	if a.config.HandBrake.NoLocalEncode {
 		a.recordLog("This machine does not encode (handbrake.no_local_encode); encode workers take the jobs")
+		if item := a.queue.GetCurrent(); item != nil {
+			// An encode left running by the previous session is not
+			// followed here: it starts over on a worker.
+			if err := a.queue.Requeue(item.ID); err != nil {
+				a.recordLog("Requeue " + item.ID + ": " + err.Error())
+			}
+		}
 		return
 	}
 	handbrake := encode.NewHandBrake(a.config)
+	handbrake.RunFile = a.queue.RunFile()
+	a.encoder.Store(handbrake)
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
 	worker.TakeJobs = a.takesJobs
 	worker.Detect = a.detectNext

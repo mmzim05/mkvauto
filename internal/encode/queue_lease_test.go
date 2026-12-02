@@ -76,20 +76,38 @@ func TestHeartbeatExtendsLease(t *testing.T) {
 	}
 }
 
-func TestRestartRequeuesRemoteJobs(t *testing.T) {
+// A restart keeps remote workers' jobs, with time for their heartbeats to
+// come back, and starts this machine's detection over.
+func TestRestartKeepsRemoteJobs(t *testing.T) {
 	dir := t.TempDir()
 	q := NewQueue(filepath.Join(dir, "queue.json"))
 	q.Add(&QueueItem{ID: "a", Status: StatusQueued})
+	q.Add(&QueueItem{ID: "b", Status: StatusQueued, Analyzing: true})
+	q.Add(&QueueItem{ID: "c", Status: StatusQueued})
 	q.Claim("w1", "shire", time.Minute)
+	q.ClaimAnalysis(LocalWorker, "this machine", 0)
+	q.GetNext() // a local encode left with no running HandBrake
 	q.SaveState()
 
 	reloaded := NewQueue(filepath.Join(dir, "queue.json"))
 	if err := reloaded.LoadState(); err != nil {
 		t.Fatal(err)
 	}
-	item, _ := reloaded.Get("a")
-	if item.Status != StatusQueued || item.Worker != "" {
-		t.Fatalf("after restart = %+v, want queued and unassigned", item)
+	remote, _ := reloaded.Get("a")
+	if remote.Status != StatusEncoding || remote.Worker != "w1" ||
+		remote.LeaseUntil == nil || time.Until(*remote.LeaseUntil) < RestartGrace-time.Minute {
+		t.Fatalf("remote job after restart = %+v, want kept with a fresh lease", remote)
+	}
+	if err := reloaded.Heartbeat("a", "w1", "encoding", 50, time.Minute); err != nil {
+		t.Fatalf("the worker's heartbeat after a restart: %v", err)
+	}
+	detect, _ := reloaded.Get("b")
+	if detect.Worker != "" || !detect.Analyzing {
+		t.Fatalf("local detection after restart = %+v, want waiting to start over", detect)
+	}
+	local, _ := reloaded.Get("c")
+	if local.Status != StatusQueued {
+		t.Fatalf("local encode with nothing running = %+v, want queued", local)
 	}
 }
 

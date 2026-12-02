@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/update"
 )
 
@@ -201,7 +200,10 @@ func (a *App) OpenUpdatePage() error {
 }
 
 // busyNow reports work that a restart would cut short: a drive scanning
-// or ripping, or a movie a worker is detecting or encoding.
+// or ripping, this machine detecting a movie's settings, or a movie task
+// (an upload or a check). Encodes go on through a restart (this machine's
+// is followed by the next session, remote workers keep their leases), and
+// so do remote detections.
 func (a *App) busyNow() bool {
 	a.activeDrivesMu.Lock()
 	drives := len(a.activeDrives)
@@ -210,8 +212,7 @@ func (a *App) busyNow() bool {
 		return true
 	}
 	for _, item := range a.queue.GetAll() {
-		if item.Status == encode.StatusEncoding ||
-			item.Status == encode.StatusPaused || item.Worker != "" {
+		if item.Analyzing && item.Worker == localWorkerID {
 			return true
 		}
 	}
@@ -232,6 +233,10 @@ func (a *App) restartNow() {
 	a.update.mu.Unlock()
 	if quit == nil {
 		return
+	}
+	// This machine's encode keeps running; the new session follows it.
+	if encoder := a.encoder.Load(); encoder != nil {
+		encoder.Detach()
 	}
 	if err := startAfterExit(); err != nil {
 		a.recordLog("Could not restart for the update: " + err.Error())

@@ -862,8 +862,10 @@ function formatBytes(bytes) {
 }
 
 // The update card in the header, left of Settings: names the next version
-// and offers to download it, then restarts once the running work is done. A system package or a source checkout only says a
-// release is out and opens its page.
+// and offers to download it, then restarts once running rips and settings
+// detections are done; encodes go on through the restart. A system
+// package or a source checkout only says a release is out and opens its
+// page.
 let updateState = {};
 
 function renderUpdate(update = {}) {
@@ -882,11 +884,13 @@ function renderUpdate(update = {}) {
     installed: update.restarting
       ? [
           'Restarting after current work\u2026',
-          'No new rips, detections or encodes start until the restart'
+          'Waits for running rips, settings detections and uploads; ' +
+            'encodes go on through the restart'
         ]
       : [
           'Restart to update',
-          'Restarts once the running rips and encodes are done'
+          'Encodes keep running through the restart; it waits only for ' +
+            'running rips, settings detections and uploads'
         ],
     failed: ['Update failed', `${update.error || ''} (click to try again)`]
   };
@@ -1030,6 +1034,25 @@ function renderStats() {
       );
     }
   });
+  const temps = [
+    ...(stats.temps || []),
+    ...(stats.gpus || [])
+      .filter(gpu => gpu.temp > 0)
+      .map(gpu => ({ name: 'GPU', c: gpu.temp, hot: 85, title: gpu.name }))
+  ];
+  if (temps.length) {
+    const grid = document.createElement('div');
+    grid.className = 'temp-grid';
+    grid.innerHTML = temps
+      .map(
+        t => `<span class="temp${t.c >= t.hot ? ' temp-hot' : ''}"
+          title="${escapeHTML(t.title || t.name)}">
+          <span class="temp-name">${escapeHTML(t.name)}</span>
+          <span>${t.c.toFixed(0)}\u00b0C</span></span>`
+      )
+      .join('');
+    rows.push(grid);
+  }
   const head = document.createElement('div');
   head.className = 'side-card-head';
   head.textContent = 'THIS MACHINE';
@@ -2969,6 +2992,68 @@ async function refreshRips() {
   }
 }
 
+// ---- Subtitle language: one choice for every disc type ----
+
+// SUBTITLE_LANGUAGES are the choices, as ISO 639-2 codes (what HandBrake
+// and the disc's track tags use).
+const SUBTITLE_LANGUAGES = [
+  ['eng', 'English'],
+  ['spa', 'Spanish'],
+  ['fra', 'French'],
+  ['deu', 'German'],
+  ['ita', 'Italian'],
+  ['por', 'Portuguese'],
+  ['nld', 'Dutch'],
+  ['swe', 'Swedish'],
+  ['nor', 'Norwegian'],
+  ['dan', 'Danish'],
+  ['fin', 'Finnish'],
+  ['pol', 'Polish'],
+  ['ces', 'Czech'],
+  ['hun', 'Hungarian'],
+  ['ell', 'Greek'],
+  ['tur', 'Turkish'],
+  ['rus', 'Russian'],
+  ['ukr', 'Ukrainian'],
+  ['heb', 'Hebrew'],
+  ['ara', 'Arabic'],
+  ['hin', 'Hindi'],
+  ['tha', 'Thai'],
+  ['vie', 'Vietnamese'],
+  ['ind', 'Indonesian'],
+  ['jpn', 'Japanese'],
+  ['kor', 'Korean'],
+  ['zho', 'Chinese']
+];
+
+// showSubtitleLanguage selects the configured languages ('' = all). A list
+// the menu does not offer (set in the config file) stays as its own choice.
+function showSubtitleLanguage(value) {
+  const select = document.getElementById('setting-subtitle-lang');
+  const codes = value
+    .split(',')
+    .map(x => x.trim())
+    .filter(Boolean)
+    .join(', ');
+  const options = [['', 'All languages'], ...SUBTITLE_LANGUAGES];
+  if (codes && !SUBTITLE_LANGUAGES.some(([code]) => code === codes)) {
+    options.push([codes, codes]);
+  }
+  select.replaceChildren(
+    ...options.map(([code, name]) => new Option(name, code))
+  );
+  select.value = codes;
+}
+
+// subtitleLanguages is the chosen languages, as a list for the config.
+function subtitleLanguages() {
+  return document
+    .getElementById('setting-subtitle-lang')
+    .value.split(',')
+    .map(x => x.trim())
+    .filter(Boolean);
+}
+
 // ---- Wiring UI controls ----
 
 function setupControls() {
@@ -3251,13 +3336,11 @@ function setupControls() {
         hbThreads:
           parseInt(document.getElementById('setting-hb-threads').value) || 0,
         blurayAudio: csv(document.getElementById('setting-bluray-audio').value),
-        bluraySubtitle: csv(
-          document.getElementById('setting-bluray-sub').value
-        ),
+        bluraySubtitle: subtitleLanguages(),
         dvdAudio: csv(document.getElementById('setting-dvd-audio').value),
-        dvdSubtitle: csv(document.getElementById('setting-dvd-sub').value),
+        dvdSubtitle: subtitleLanguages(),
         uhd4kAudio: csv(document.getElementById('setting-uhd4k-audio').value),
-        uhd4kSubtitle: csv(document.getElementById('setting-uhd4k-sub').value),
+        uhd4kSubtitle: subtitleLanguages(),
         mkvBinary: document.getElementById('setting-mkv-binary').value.trim(),
         movieMinMins:
           parseInt(document.getElementById('setting-movie-min').value) || 60,
@@ -3370,11 +3453,9 @@ function openSettingsModal() {
       `CPU cores for encoding (0 = all ${c.maxCores})`;
   }
   document.getElementById('setting-bluray-audio').value = c.blurayAudio || '';
-  document.getElementById('setting-bluray-sub').value = c.bluraySubtitle || '';
+  showSubtitleLanguage(c.bluraySubtitle || '');
   document.getElementById('setting-dvd-audio').value = c.dvdAudio || '';
-  document.getElementById('setting-dvd-sub').value = c.dvdSubtitle || '';
   document.getElementById('setting-uhd4k-audio').value = c.uhd4kAudio || '';
-  document.getElementById('setting-uhd4k-sub').value = c.uhd4kSubtitle || '';
   document.getElementById('setting-mkv-binary').value = c.mkvBinary || '';
   document.getElementById('setting-movie-min').value = c.movieMinMins ?? 60;
   document.getElementById('setting-episode-min').value = c.episodeMinMins ?? 18;

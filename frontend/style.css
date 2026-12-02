@@ -1034,7 +1034,7 @@ input[type='number']:focus {
 }
 .settings-lang-grid {
   display: grid;
-  grid-template-columns: auto 1fr 1fr;
+  grid-template-columns: auto 1fr;
   gap: 6px 10px;
   align-items: center;
 }
@@ -1045,17 +1045,6 @@ input[type='number']:focus {
   font-size: 11px;
   color: var(--text-dim);
   white-space: nowrap;
-}
-.lang-row-labels {
-  display: grid;
-  grid-template-columns: auto 1fr 1fr;
-  gap: 6px 10px;
-  margin-top: 2px;
-}
-.lang-col-label {
-  font-size: 10px;
-  color: var(--text-dim);
-  text-align: center;
 }
 .setting-checks {
   display: flex;
@@ -1929,4 +1918,30 @@ button.legend-chip:hover {
 .board-empty {
   padding: 24px 4px;
   color: var(--text-dim);
+}
+
+/* Temperatures, under the load bars of THIS MACHINE. */
+.temp-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 12px;
+  font-size: 12px;
+}
+
+.temp {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.temp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.temp-hot {
+  color: var(--error);
 }

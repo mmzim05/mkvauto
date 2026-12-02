@@ -94,14 +94,29 @@ type Queue struct {
 	items       []*QueueItem
 	mu          sync.RWMutex
 	persistence *StatePersistence
+	// runFile records this machine's running encode (HandBrake.RunFile).
+	runFile string
+}
+
+// RunFile is where this machine's running encode is recorded.
+func (q *Queue) RunFile() string {
+	return q.runFile
 }
 
 func NewQueue(statePath string) *Queue {
 	return &Queue{
 		items:       make([]*QueueItem, 0),
 		persistence: NewStatePersistence(statePath),
+		runFile:     RunFile(statePath),
 	}
 }
+
+// LocalWorker is the worker id of this machine's settings detection.
+const LocalWorker = "local"
+
+// RestartGrace is how long a remote worker's lease lasts after a restart
+// of this server, for its heartbeats to come back.
+const RestartGrace = 5 * time.Minute
 
 // LoadState loads the queue from disk
 func (q *Queue) LoadState() error {
@@ -116,10 +131,20 @@ func (q *Queue) LoadState() error {
 
 	q.items = items
 
-	// Reset any items stuck in "encoding" state from interrupted sessions;
-	// settings detection starts over too.
+	// Work goes on through a restart (an update): remote workers keep
+	// their jobs, and an encode this machine left running is followed by
+	// the encode worker (HandBrake.Adopt). Anything else that was running
+	// starts over, settings detection on this machine included.
+	running := RunningItem(q.runFile)
 	for _, item := range q.items {
-		if item.Status == StatusEncoding || item.Analyzing {
+		active := item.Status == StatusEncoding || item.Analyzing
+		switch {
+		case active && item.Worker != "" && item.Worker != LocalWorker:
+			until := time.Now().Add(RestartGrace)
+			item.LeaseUntil = &until
+		case item.Status == StatusEncoding && item.Worker == "" &&
+			item.ID == running:
+		case active:
 			item.requeue()
 		}
 	}
@@ -599,6 +624,20 @@ func (q *Queue) ClearCompleted() error {
 
 	q.items = filtered
 	return q.persistence.Save(q.items)
+}
+
+// Requeue puts a running item back in the queue from the start (an
+// encode that a restart could not follow).
+func (q *Queue) Requeue(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.ID == id {
+			item.requeue()
+			return q.persistence.Save(q.items)
+		}
+	}
+	return fmt.Errorf("no queue item %s", id)
 }
 
 // RetryFailed resets all failed and stuck encoding items to queued status for retry

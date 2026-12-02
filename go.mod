@@ -4,7 +4,6 @@ go 1.25.5
 
 require (
 	fyne.io/systray v1.12.1
-	github.com/creack/pty v1.1.24
 	github.com/godbus/dbus/v5 v5.1.0
 	github.com/google/uuid v1.6.0
 	github.com/spf13/viper v1.21.0

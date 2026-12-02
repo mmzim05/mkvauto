@@ -36,13 +36,21 @@ import (
 )
 
 // Version is this build's version; scripts/release.sh tags releases with it.
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 // Repo is the GitHub repository releases come from.
 const Repo = "https://github.com/mmzim05/mkvauto"
 
-// repoURL is Repo, replaced by tests with a local server.
+// repoURL is Repo, replaced by tests with a local server, and by
+// MKVAUTO_UPDATE_URL (a server laid out like GitHub's releases) to try
+// an update end to end.
 var repoURL = Repo
+
+func init() {
+	if url := os.Getenv("MKVAUTO_UPDATE_URL"); url != "" {
+		repoURL = strings.TrimSuffix(url, "/")
+	}
+}
 
 // Ways a copy can be installed (Kind).
 const (

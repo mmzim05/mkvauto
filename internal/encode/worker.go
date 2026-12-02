@@ -2,6 +2,7 @@ package encode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -63,6 +64,13 @@ func (w *Worker) Run(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
+	// An encode the previous session left running (an update restart)
+	// is followed to its end before anything else.
+	if item := w.queue.GetCurrent(); item != nil {
+		w.encodeItem(ctx, item, w.handbrake.Adopt)
+		w.progressCh <- ProgressUpdate{ItemID: item.ID, Done: true}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -91,7 +99,11 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 
 			// Process the item
-			w.encodeItem(ctx, item)
+			if err := w.queue.SetStatus(item.ID, StatusEncoding); err != nil {
+				fmt.Printf("Failed to set encoding status: %v\n", err)
+				continue
+			}
+			w.encodeItem(ctx, item, w.handbrake.Encode)
 			w.progressCh <- ProgressUpdate{ItemID: item.ID, Done: true}
 		}
 	}
@@ -115,14 +127,13 @@ func (w *Worker) handleControl(ctrl WorkerControl) {
 	}
 }
 
-// encodeItem encodes a single item
-func (w *Worker) encodeItem(ctx context.Context, item *QueueItem) {
-	// Mark as encoding
-	if err := w.queue.SetStatus(item.ID, StatusEncoding); err != nil {
-		fmt.Printf("Failed to set encoding status: %v\n", err)
-		return
-	}
+// encodeFunc runs an encode: HandBrake.Encode, or Adopt for one an
+// earlier session left running.
+type encodeFunc func(ctx context.Context, item *QueueItem,
+	progressCh chan<- float64, logCh chan<- string) error
 
+// encodeItem encodes a single item, already marked encoding.
+func (w *Worker) encodeItem(ctx context.Context, item *QueueItem, run encodeFunc) {
 	// Send initial progress update to set currentEncode in UI
 	w.progressCh <- ProgressUpdate{
 		ItemID:   item.ID,
@@ -166,7 +177,7 @@ func (w *Worker) encodeItem(ctx context.Context, item *QueueItem) {
 	// Monitor control channel during encoding
 	encodeDone := make(chan error, 1)
 	go func() {
-		encodeDone <- w.handbrake.Encode(ctx, item, progressCh, itemLog)
+		encodeDone <- run(ctx, item, progressCh, itemLog)
 	}()
 
 	// Wait for encoding to complete or control signal
@@ -185,6 +196,17 @@ handleResult:
 	// Drain forwarded progress so it cannot arrive after the Done update.
 	<-forwardDone
 
+	switch {
+	case errors.Is(err, ErrDetached) || ctx.Err() != nil:
+		// This session ends: the next start follows the encode when it
+		// was left running, else starts it over.
+		return
+	case errors.Is(err, ErrNotRunning):
+		if err := w.queue.Requeue(item.ID); err != nil && w.logCh != nil {
+			w.logCh <- fmt.Sprintf("[encode:%s] Requeue: %v", item.ID, err)
+		}
+		return
+	}
 	if err != nil {
 		// Check if it was cancelled (process killed)
 		errStr := err.Error()

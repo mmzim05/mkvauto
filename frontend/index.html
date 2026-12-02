@@ -428,8 +428,19 @@
                 measured mkvauto presets are always listed.
               </p>
             </div>
+            <div class="setting-row">
+              <label class="setting-label" for="setting-subtitle-lang"
+                >Subtitle language</label
+              >
+              <select id="setting-subtitle-lang" class="setting-path"></select>
+              <p class="setting-desc">
+                The subtitle tracks every encode keeps, for all disc types.
+                The tracks chosen to show (forced translations, a film in
+                another language) are always kept.
+              </p>
+            </div>
             <div class="settings-section-subtitle">
-              Per-disc audio / subtitle languages (ISO 639-2, comma-separated)
+              Per-disc audio languages (ISO 639-2, comma-separated)
             </div>
             <div class="settings-lang-grid">
               <div class="lang-group">
@@ -437,12 +448,6 @@
                 <input
                   type="text"
                   id="setting-bluray-audio"
-                  class="setting-path"
-                  placeholder="eng"
-                />
-                <input
-                  type="text"
-                  id="setting-bluray-sub"
                   class="setting-path"
                   placeholder="eng"
                 />
@@ -455,12 +460,6 @@
                   class="setting-path"
                   placeholder="eng"
                 />
-                <input
-                  type="text"
-                  id="setting-dvd-sub"
-                  class="setting-path"
-                  placeholder="eng"
-                />
               </div>
               <div class="lang-group">
                 <span class="lang-group-label">4K UHD</span>
@@ -470,17 +469,7 @@
                   class="setting-path"
                   placeholder="eng"
                 />
-                <input
-                  type="text"
-                  id="setting-uhd4k-sub"
-                  class="setting-path"
-                  placeholder="eng"
-                />
               </div>
-            </div>
-            <div class="lang-row-labels">
-              <span></span><span class="lang-col-label">Audio</span
-              ><span class="lang-col-label">Subtitles</span>
             </div>
           </div>
 

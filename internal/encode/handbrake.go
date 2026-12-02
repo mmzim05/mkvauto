@@ -4,27 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
-	"github.com/creack/pty"
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 )
 
 type HandBrake struct {
-	config  *config.Config
-	cmd     *exec.Cmd
-	paused  bool
-	pauseMu sync.Mutex
+	config *config.Config
+	// RunFile records the running encode (runJob), so that a later
+	// session can follow it.
+	RunFile  string
+	job      *runJob
+	paused   bool
+	pauseMu  sync.Mutex
+	detached atomic.Bool
 }
 
 func NewHandBrake(cfg *config.Config) *HandBrake {
@@ -33,132 +35,111 @@ func NewHandBrake(cfg *config.Config) *HandBrake {
 	}
 }
 
-// Encode encodes a video file using HandBrake
-func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh chan<- float64, logCh chan<- string) (err error) {
-	// HandBrake writes a hidden partial file that becomes item.DestPath
-	// only once the whole encode (and its grain table) is done, so a
-	// stopped, failed or killed encode never looks finished.
+// Encode encodes item. HandBrake writes a hidden partial file that becomes
+// item.DestPath only once the whole encode (and its grain table) is done,
+// so a stopped, failed or killed encode never looks finished. HandBrake
+// runs in a session of its own (see run.go): an update restart leaves it
+// encoding, and the next start follows it with Adopt.
+func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem,
+	progressCh chan<- float64, logCh chan<- string) error {
 	partial := PartialPath(item.DestPath)
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, removeIfExists(partial))
-		}
-	}()
 	textFiles, err := writeTextSubtitles(item, partial)
-	defer func() {
-		for _, file := range textFiles {
-			err = errors.Join(err, removeIfExists(file))
-		}
-	}()
 	if err != nil {
-		return err
+		return errors.Join(err, removeFiles(textFiles...))
 	}
 	encoding := *item
 	encoding.DestPath = partial
 	name, args := hb.command(&encoding, textFiles)
-
-	hb.pauseMu.Lock()
-	hb.cmd = exec.CommandContext(ctx, name, args...)
-	// Stop HandBrake when mkvauto dies instead of leaving it encoding.
-	hb.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	hb.pauseMu.Unlock()
-
-	// Start with a PTY to get unbuffered output
-	ptmx, err := pty.Start(hb.cmd)
+	job, err := hb.start(item.ID, partial, textFiles, name, args)
 	if err != nil {
-		return fmt.Errorf("failed to start HandBrakeCLI with PTY: %w", err)
+		return errors.Join(err, removeFiles(textFiles...), removeIfExists(partial))
 	}
-	defer ptmx.Close()
+	return hb.follow(ctx, item, job, 0, progressCh, logCh)
+}
 
-	// Parse progress from PTY output
-	progressRegex := regexp.MustCompile(`(?:Encoding:|Progress:).*?(\d+\.\d+)\s*%`)
+// Adopt follows the encode of item that an earlier session started and
+// left running (or that finished meanwhile), then finishes it like
+// Encode. ErrNotRunning means there is none.
+func (hb *HandBrake) Adopt(ctx context.Context, item *QueueItem,
+	progressCh chan<- float64, logCh chan<- string) error {
+	job, ok := readJob(hb.RunFile)
+	if !ok || job.ItemID != item.ID || !job.adoptable() {
+		return ErrNotRunning
+	}
+	job.adopted = true
+	hb.pauseMu.Lock()
+	hb.job, hb.paused = job, false
+	hb.pauseMu.Unlock()
+	// It may have been paused when the old session left.
+	if err := job.signal(syscall.SIGCONT); err != nil && job.alive() {
+		return err
+	}
+	if logCh != nil {
+		logCh <- "Following the encode the previous session left running"
+	}
+	// Only the end of its log: the rest was shown by the session before.
+	var from int64
+	if info, err := os.Stat(job.Log); err == nil && info.Size() > adoptLogTail {
+		from = info.Size() - adoptLogTail
+	}
+	return hb.follow(ctx, item, job, from, progressCh, logCh)
+}
 
-	// Read from PTY
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-
-		buf := make([]byte, 1)
-		var currentLine strings.Builder
-
-		for {
-			n, err := ptmx.Read(buf)
-			if err != nil {
-				// Linux reports the end of a PTY as EIO.
-				if err != io.EOF && !errors.Is(err, syscall.EIO) {
-					if logCh != nil {
-						select {
-						case logCh <- fmt.Sprintf("[PTY-ERROR] %v", err):
-						default:
-						}
-					}
-				}
-				return
-			}
-			if n == 0 {
-				continue
-			}
-
-			b := buf[0]
-
-			// Check for line delimiters
-			if b == '\n' || b == '\r' {
-				line := currentLine.String()
-				if line != "" {
-					// Debug: log if we see "Encoding" anywhere
-					if logCh != nil && (strings.Contains(line, "Encoding") || strings.Contains(line, "%")) {
-						select {
-						case logCh <- fmt.Sprintf("[HB-RAW] %s", line):
-						case <-ctx.Done():
-							return
-						default:
-						}
-					}
-
-					// Send to log channel (non-progress lines only)
-					if logCh != nil && !strings.HasPrefix(line, "Encoding:") && !strings.HasPrefix(line, "Progress:") {
-						select {
-						case logCh <- line:
-						case <-ctx.Done():
-							return
-						default:
-						}
-					}
-
-					// Look for progress updates
-					matches := progressRegex.FindStringSubmatch(line)
-					if len(matches) > 1 {
-						if percentage, err := strconv.ParseFloat(matches[1], 64); err == nil {
-							if logCh != nil {
-								select {
-								case logCh <- fmt.Sprintf("[PROGRESS-PARSED] %.2f%%", percentage):
-								case <-ctx.Done():
-									return
-								default:
-								}
-							}
-							select {
-							case progressCh <- percentage:
-							case <-ctx.Done():
-								return
-							default:
-							}
-						}
-					}
-				}
-				currentLine.Reset()
-			} else {
-				currentLine.WriteByte(b)
-			}
+// follow reads HandBrake's log until it exits, then keeps the encode.
+// When ctx ends first, HandBrake is killed, unless the session detached
+// to restart for an update: then it keeps encoding and ErrDetached says
+// so.
+func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
+	from int64, progressCh chan<- float64, logCh chan<- string) (err error) {
+	partial := job.Partial
+	defer func() {
+		if errors.Is(err, ErrDetached) {
+			return // it goes on encoding; the next session finishes it
 		}
+		hb.pauseMu.Lock()
+		hb.job = nil
+		hb.pauseMu.Unlock()
+		cleanup := []string{job.Log, job.Exit, hb.RunFile}
+		if err != nil {
+			cleanup = append(cleanup, partial)
+		}
+		err = errors.Join(err, removeFiles(append(cleanup, job.TextFiles...)...))
 	}()
 
-	// Wait for command to complete
-	err = hb.cmd.Wait()
-	<-done // Wait for reader to finish
+	lines := make(chan string, 64)
+	tailDone := make(chan struct{})
+	stopTail := make(chan struct{})
+	go func() {
+		defer close(tailDone)
+		tailLog(job.Log, from, lines, stopTail)
+	}()
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for line := range lines {
+			handleLine(ctx, line, progressCh, logCh)
+		}
+	}()
+	finish := func() {
+		close(stopTail)
+		<-tailDone
+		close(lines)
+		<-readDone
+	}
 
-	if err != nil {
-		return fmt.Errorf("HandBrakeCLI failed: %w", err)
+	select {
+	case <-job.exited:
+	case <-ctx.Done():
+		if hb.detached.Load() {
+			finish()
+			return ErrDetached
+		}
+		job.signal(syscall.SIGKILL)
+		<-job.exited
+	}
+	finish()
+	if err := job.result(); err != nil {
+		return err
 	}
 
 	// A grain table measured from the film replaces the encoder's own
@@ -179,15 +160,38 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 	if err := os.Rename(partial, item.DestPath); err != nil {
 		return fmt.Errorf("keep the encode: %w", err)
 	}
-
-	// Send 100% when complete
 	select {
 	case progressCh <- 100.0:
+	default:
+	}
+	return nil
+}
+
+// progressPattern finds HandBrake's progress lines.
+var progressPattern = regexp.MustCompile(`(?:Encoding:|Progress:).*?(\d+\.\d+)\s*%`)
+
+// handleLine passes one line of HandBrake's output on: progress lines as
+// progress, the others to the log.
+func handleLine(ctx context.Context, line string, progressCh chan<- float64,
+	logCh chan<- string) {
+	if matches := progressPattern.FindStringSubmatch(line); len(matches) > 1 {
+		if percentage, err := strconv.ParseFloat(matches[1], 64); err == nil {
+			select {
+			case progressCh <- percentage:
+			case <-ctx.Done():
+			default:
+			}
+		}
+		return
+	}
+	if logCh == nil {
+		return
+	}
+	select {
+	case logCh <- line:
 	case <-ctx.Done():
 	default:
 	}
-
-	return nil
 }
 
 // writeTextSubtitles writes the settings' text subtitles beside the
@@ -221,6 +225,15 @@ func PartialPath(dest string) string {
 		"."+strings.TrimSuffix(filepath.Base(dest), ext)+".encoding"+ext)
 }
 
+// removeFiles removes paths that exist.
+func removeFiles(paths ...string) error {
+	var errs []error
+	for _, path := range paths {
+		errs = append(errs, removeIfExists(path))
+	}
+	return errors.Join(errs...)
+}
+
 func removeIfExists(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -230,7 +243,7 @@ func removeIfExists(path string) error {
 
 // command returns the program and arguments to run. When handbrake.threads is
 // set, HandBrakeCLI is pinned to that many CPU cores with taskset; taskset execs
-// HandBrakeCLI in place, so pause/resume signals still reach it.
+// HandBrakeCLI in place.
 func (hb *HandBrake) command(item *QueueItem, textFiles []string) (string, []string) {
 	args := hb.buildArgs(item, textFiles)
 	cores := hb.config.HandBrake.Threads
@@ -310,40 +323,42 @@ func (hb *HandBrake) profileFor(discType disk.DiscType) config.HandBrakeProfile 
 	}
 }
 
-// Pause pauses the HandBrake process
+// Pause stops the running encode (SIGSTOP to its whole session).
 func (hb *HandBrake) Pause() error {
 	hb.pauseMu.Lock()
 	defer hb.pauseMu.Unlock()
-
-	if hb.cmd != nil && hb.cmd.Process != nil && !hb.paused {
-		hb.paused = true
-		return hb.cmd.Process.Signal(syscall.SIGSTOP)
+	if hb.job == nil || hb.paused {
+		return nil
 	}
-
-	return nil
+	hb.paused = true
+	return hb.job.signal(syscall.SIGSTOP)
 }
 
-// Resume resumes the HandBrake process
+// Resume continues a paused encode.
 func (hb *HandBrake) Resume() error {
 	hb.pauseMu.Lock()
 	defer hb.pauseMu.Unlock()
-
-	if hb.cmd != nil && hb.cmd.Process != nil && hb.paused {
-		hb.paused = false
-		return hb.cmd.Process.Signal(syscall.SIGCONT)
+	if hb.job == nil || !hb.paused {
+		return nil
 	}
-
-	return nil
+	hb.paused = false
+	return hb.job.signal(syscall.SIGCONT)
 }
 
-// Cancel cancels the encoding process
+// Cancel kills the running encode.
 func (hb *HandBrake) Cancel() error {
 	hb.pauseMu.Lock()
 	defer hb.pauseMu.Unlock()
-
-	if hb.cmd != nil && hb.cmd.Process != nil {
-		return hb.cmd.Process.Kill()
+	if hb.job == nil {
+		return nil
 	}
+	// A paused process only dies once it runs again.
+	return errors.Join(hb.job.signal(syscall.SIGKILL),
+		hb.job.signal(syscall.SIGCONT))
+}
 
-	return nil
+// Detach leaves the running encode going when this session ends (an
+// update restart): Encode returns ErrDetached instead of killing it.
+func (hb *HandBrake) Detach() {
+	hb.detached.Store(true)
 }

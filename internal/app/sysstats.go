@@ -3,10 +3,12 @@ package app
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,12 +22,31 @@ type SystemStats struct {
 	MemUsed  uint64    `json:"mem_used"` // bytes
 	MemTotal uint64    `json:"mem_total"`
 	GPUs     []GPUStat `json:"gpus"`
+	Temps    []Temp    `json:"temps"`
 }
+
+// Temp is one temperature sensor: the CPU, memory or a drive.
+type Temp struct {
+	Name string `json:"name"`
+	// Title says which device it is (a drive's model).
+	Title string  `json:"title,omitempty"`
+	C     float64 `json:"c"` // degrees Celsius
+	// Hot is the sensor's critical temperature, else hotTemp.
+	Hot float64 `json:"hot"`
+}
+
+// hotTemp is when a sensor without a critical temperature shows red.
+const hotTemp = 85.0
+
+// hotCPU is that for a CPU, whose rated maximum is near 95 °C (Ryzen
+// Tctl) and which reaches the 80s while encoding.
+const hotCPU = 95.0
 
 // GPUStat is one graphics card.
 type GPUStat struct {
 	Name     string  `json:"name"`
 	Busy     float64 `json:"busy"`     // percent
+	Temp     float64 `json:"temp"`     // degrees Celsius, 0 if unknown
 	MemUsed  uint64  `json:"mem_used"` // bytes
 	MemTotal uint64  `json:"mem_total"`
 }
@@ -58,6 +79,7 @@ func (a *App) GetSystemStats() SystemStats {
 		}
 	}
 	stats.MemTotal, stats.MemUsed = readMemory()
+	stats.Temps = readTemps()
 	return stats
 }
 
@@ -138,7 +160,7 @@ func nvidiaStats() []GPUStat {
 	ctx, cancel := context.WithTimeout(context.Background(), gpuTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-gpu=name,utilization.gpu,memory.used,memory.total",
+		"--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
 		"--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return nil
@@ -146,7 +168,7 @@ func nvidiaStats() []GPUStat {
 	var gpus []GPUStat
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		parts := strings.Split(line, ",")
-		if len(parts) != 4 {
+		if len(parts) != 5 {
 			continue
 		}
 		number := func(i int) float64 {
@@ -158,6 +180,7 @@ func nvidiaStats() []GPUStat {
 			Busy:     number(1),
 			MemUsed:  uint64(number(2)) << 20, // MiB
 			MemTotal: uint64(number(3)) << 20,
+			Temp:     number(4),
 		})
 	}
 	return gpus
@@ -181,7 +204,115 @@ func amdStats() []GPUStat {
 			Busy:     float64(read("gpu_busy_percent")),
 			MemUsed:  read("mem_info_vram_used"),
 			MemTotal: read("mem_info_vram_total"),
+			Temp:     amdTemp(device),
 		})
 	}
 	return gpus
+}
+
+// amdTemp reads an AMD card's edge temperature from its hwmon folder.
+func amdTemp(device string) float64 {
+	inputs, _ := filepath.Glob(filepath.Join(device, "hwmon", "hwmon*", "temp1_input"))
+	for _, input := range inputs {
+		if c, ok := readMilli(input); ok {
+			return c
+		}
+	}
+	return 0
+}
+
+// readTemps reads the CPU, memory and NVMe drive sensors from hwmon: the
+// CPU package (k10temp Tctl, zenpower Tdie, coretemp package), each DDR5
+// module (spd5118) and each NVMe drive (Composite, its model as title).
+// Graphics cards come with their GPU.
+func readTemps() []Temp {
+	monitors, _ := filepath.Glob("/sys/class/hwmon/hwmon*")
+	sort.Slice(monitors, func(i, j int) bool {
+		return hwmonNumber(monitors[i]) < hwmonNumber(monitors[j])
+	})
+	var cpu, memory, drives []Temp
+	for _, dir := range monitors {
+		data, err := os.ReadFile(filepath.Join(dir, "name"))
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(string(data)) {
+		case "k10temp", "zenpower", "coretemp":
+			if t, ok := sensor(dir, "CPU", "Tctl", "Tdie", "Package id 0"); ok {
+				if t.Hot == hotTemp {
+					t.Hot = hotCPU // CPUs run this hot under an encode
+				}
+				cpu = append(cpu, t)
+			}
+		case "spd5118":
+			if t, ok := sensor(dir, "RAM", ""); ok {
+				memory = append(memory, t)
+			}
+		case "nvme":
+			name := fmt.Sprintf("SSD %d", len(drives)+1)
+			if t, ok := sensor(dir, name, "Composite"); ok {
+				if model, err := os.ReadFile(filepath.Join(dir, "device", "model")); err == nil {
+					t.Title = strings.TrimSpace(string(model))
+				}
+				drives = append(drives, t)
+			}
+		}
+	}
+	// Several memory modules show as the warmest one.
+	if len(memory) > 1 {
+		warmest := memory[0]
+		for _, t := range memory[1:] {
+			if t.C > warmest.C {
+				warmest = t
+			}
+		}
+		memory = []Temp{warmest}
+	}
+	return append(append(cpu, memory...), drives...)
+}
+
+// sensor reads the first of the labelled inputs in a hwmon folder that
+// exists; the label "" stands for temp1 when it has no label.
+func sensor(dir, name string, labels ...string) (Temp, bool) {
+	inputs, _ := filepath.Glob(filepath.Join(dir, "temp*_input"))
+	sort.Strings(inputs)
+	for _, want := range labels {
+		for _, input := range inputs {
+			base := strings.TrimSuffix(input, "_input")
+			label, err := os.ReadFile(base + "_label")
+			if (err == nil && strings.TrimSpace(string(label)) != want) ||
+				(err != nil && (want != "" || filepath.Base(base) != "temp1")) {
+				continue
+			}
+			c, ok := readMilli(input)
+			if !ok {
+				continue
+			}
+			hot, ok := readMilli(base + "_crit")
+			if !ok || hot <= 0 || hot > 150 {
+				hot = hotTemp
+			}
+			return Temp{Name: name, C: c, Hot: hot}, true
+		}
+	}
+	return Temp{}, false
+}
+
+// readMilli reads a sysfs value in thousandths.
+func readMilli(path string) (float64, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
+	if err != nil {
+		return 0, false
+	}
+	return n / 1000, true
+}
+
+// hwmonNumber orders hwmon folders numerically (hwmon10 after hwmon9).
+func hwmonNumber(dir string) int {
+	n, _ := strconv.Atoi(strings.TrimPrefix(filepath.Base(dir), "hwmon"))
+	return n
 }

@@ -47,7 +47,7 @@ const (
 
 	// localWorkerID is this machine's own encoder in the worker list. Its
 	// record has no token, so no worker can sign in as it.
-	localWorkerID = "local"
+	localWorkerID = encode.LocalWorker
 )
 
 // workerRecord is a joined worker. Only a hash of its token is stored.
