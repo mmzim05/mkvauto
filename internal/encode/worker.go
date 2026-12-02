@@ -42,6 +42,9 @@ type Worker struct {
 	// EncodeFirst, when set and true, takes a queued encode before a
 	// detection instead.
 	EncodeFirst func() bool
+	// Finished, when set, is called with an item's id once its encode is
+	// in place.
+	Finished func(id string)
 }
 
 func NewWorker(queue *Queue, handbrake *HandBrake, progressCh chan<- ProgressUpdate, controlCh <-chan WorkerControl, logCh chan<- string) *Worker {
@@ -217,4 +220,7 @@ handleResult:
 
 	// Mark as complete
 	w.queue.Complete(item.ID)
+	if w.Finished != nil {
+		w.Finished(item.ID)
+	}
 }

@@ -361,6 +361,53 @@ func (w *WailsApp) ClearCompleted() error {
 	return w.backend.ClearCompleted()
 }
 
+// GetSystemStats reports this machine's CPU, memory and GPU use.
+func (w *WailsApp) GetSystemStats() app.SystemStats {
+	return w.backend.GetSystemStats()
+}
+
+// GetArchiveStatus reports the network storage settings, space and the
+// running and waiting movie tasks (checks before deleting raw rips,
+// uploads).
+func (w *WailsApp) GetArchiveStatus() app.ArchiveStatus {
+	return w.backend.GetArchiveStatus()
+}
+
+// UpdateArchive saves the network storage settings.
+func (w *WailsApp) UpdateArchive(dir string, autoSend, deleteRaw bool) error {
+	return w.backend.UpdateArchive(config.ArchiveConfig{
+		Dir: dir, AutoSend: autoSend, DeleteRaw: deleteRaw,
+	})
+}
+
+// GetArchive lists the movies on the network storage.
+func (w *WailsApp) GetArchive() ([]library.ArchiveMovie, error) {
+	return w.backend.GetArchive()
+}
+
+// SetArchiveMovie names a movie on the network storage after a TMDB movie
+// and saves its artwork; uploads (base64 in JSON) win over TMDB paths.
+func (w *WailsApp) SetArchiveMovie(id string, movieID int, poster,
+	backdrop string, posterUpload, backdropUpload []byte) error {
+	return w.backend.SetArchiveMovie(id, movieID, model.ArtworkChoice{
+		Poster:         poster,
+		Backdrop:       backdrop,
+		PosterUpload:   posterUpload,
+		BackdropUpload: backdropUpload,
+	})
+}
+
+// SendMovie queues moving a Done movie to the network storage.
+func (w *WailsApp) SendMovie(id string) error {
+	return w.backend.SendMovie(id)
+}
+
+// CleanRaw queues deleting a Done movie's raw rip once its encode checks
+// out.
+func (w *WailsApp) CleanRaw(id string) error {
+	return w.backend.CleanRaw(id)
+}
+
 // StopQueueItem stops a running encode, here or on a worker, and puts it
 // back in the queue on hold.
 func (w *WailsApp) StopQueueItem(id string) error {

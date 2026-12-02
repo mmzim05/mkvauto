@@ -61,6 +61,7 @@ type App struct {
 	power          powerPlan
 	update         updater
 	vision         visionModel
+	archiveTasks   archiveRunner
 	drivesMu       sync.Mutex
 	drives         map[string]bool // connected optical drives (watchDrives)
 	interactionMu  sync.Mutex
@@ -104,6 +105,7 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},
+		archiveTasks:    archiveRunner{wake: make(chan struct{}, 1)},
 	}, nil
 }
 
@@ -225,6 +227,7 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	go a.handlePresetAssignments(ctx, logCh)
 	go a.handleSettingsChanges(ctx, logCh)
 	go a.watchPower(ctx)
+	go a.runMovieTasks(ctx)
 
 	<-ctx.Done()
 	return nil
@@ -450,6 +453,7 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 	worker.TakeJobs = a.takesJobs
 	worker.Detect = a.detectNext
 	worker.EncodeFirst = a.localEncodeFirst
+	worker.Finished = a.encodeFinished
 	worker.Run(ctx)
 }
 

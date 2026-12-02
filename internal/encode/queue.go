@@ -433,6 +433,22 @@ func (q *Queue) heldBy(id, worker string) *QueueItem {
 	return nil
 }
 
+// RemoveFinished takes the finished items of source off the queue: once
+// the raw rip is deleted or the movie sent away, the library is its
+// record.
+func (q *Queue) RemoveFinished(source string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	kept := q.items[:0:0]
+	for _, item := range q.items {
+		if item.SourcePath != source || item.Status != StatusComplete {
+			kept = append(kept, item)
+		}
+	}
+	q.items = kept
+	return q.persistence.Save(q.items)
+}
+
 // Stop puts an encode the user stopped back in the queue, held so that no
 // worker starts it again until the user releases it. A remote worker
 // holding it learns on its next heartbeat that the job was taken back.

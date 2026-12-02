@@ -18,6 +18,17 @@ raw_dir: ""
 #     mount_point: "/mnt/nfs"
 #     options: "rw,soft,timeo=30"
 
+# Optional: network storage for finished movies (set in the network
+# storage card). dir holds the movie folders, e.g. a Jellyfin movie
+# library: a mounted path or smb://host/share/path. auto_send moves each
+# movie there once encoded (encode, artwork, extras; the raw stays here);
+# delete_raw deletes the raw rip once the encode has its length and
+# decodes cleanly at 5 spots from start to end.
+# archive:
+#   dir: "/mnt/Movies"
+#   auto_send: true
+#   delete_raw: true
+
 discord_webhook: "https://discord.com/api/webhooks/YOUR_WEBHOOK_URL"
 
 # Optical drives (/dev/sr0, /dev/sr1, ...) are found automatically, also

@@ -26,11 +26,18 @@ const state = {
   presetAssignTarget: null, // discType int being assigned
   config: {},
   rips: [],
+  // Network storage: its settings, space and movie tasks (uploads and
+  // checks before deleting raw rips), and the movies on it.
+  archiveStatus: { tasks: [] },
+  archiveMovies: [],
+  archiveError: '',
+  // This machine's CPU, memory and GPU use.
+  stats: null,
   // TMDB prompts
   promptEvent: null,
   promptDrive: null,
   // What the movie dialogs are editing instead of answering a rip's
-  // question: { kind: 'drive' | 'rip', id, movieID }, or null.
+  // question: { kind: 'drive' | 'rip' | 'archive', id, movieID }, or null.
   editTarget: null,
   artwork: {}
 };
@@ -77,6 +84,9 @@ function resetDriveCard(driveID, note = '') {
 // Auto encode lives on the workers: each one takes queued encodes by
 // itself while its switch is on; the panel button sets all of them.
 async function setAutoEncodeAll(on) {
+  workersRequest++; // answers asked for before this change are stale
+  state.workers.forEach(w => (w.auto_encode = on));
+  renderWorkers();
   try {
     await go()?.SetAutoEncodeAll(on);
   } catch (e) {
@@ -160,6 +170,19 @@ const ICONS = {
   retry: icon(
     '<polyline points="1 4 1 10 7 10"/>' +
       '<path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>'
+  ),
+  // Send: an arrow up to the network storage.
+  send: icon(
+    '<line x1="12" y1="17" x2="12" y2="4"/>' +
+      '<polyline points="6 10 12 4 18 10"/>' +
+      '<line x1="5" y1="21" x2="19" y2="21"/>',
+    true
+  ),
+  // Clean raw: an eraser.
+  clean: icon(
+    '<path d="M20 20H9l-5-5a2 2 0 0 1 0-2.8L13.2 3a2 2 0 0 1 2.8 0L21 8' +
+      'a2 2 0 0 1 0 2.8L11 20"/><line x1="7" y1="10" x2="14" y2="17"/>',
+    true
   )
 };
 
@@ -181,7 +204,8 @@ function mediaCard({
   kind = '',
   id = '',
   hold = null,
-  draggable = false
+  draggable = false,
+  archive = false
 } = {}) {
   const card = document.createElement('div');
   if (draggable) {
@@ -201,7 +225,7 @@ function mediaCard({
   if (artwork) {
     card.style.setProperty(
       '--backdrop',
-      `url("${artworkURL(artwork, 'backdrop')}")`
+      `url("${artworkURL(artwork, 'backdrop', archive)}")`
     );
   }
   // The status lines stay off the card; hovering the stage tab shows them.
@@ -217,7 +241,8 @@ function mediaCard({
   card.innerHTML = `
     ${
       artwork
-        ? `<img class="card-cover" src="${artworkURL(artwork, 'cover')}"
+        ? `<img class="card-cover"
+      src="${artworkURL(artwork, 'cover', archive)}"
       alt="" width="60" height="90">`
         : ''
     }
@@ -265,8 +290,13 @@ function mediaCard({
   return card;
 }
 
-function artworkURL(folder, kind) {
-  return `/artwork/${encodeURIComponent(folder)}/${kind}`;
+// artworkURL is where a movie's artwork is served; archive asks for the
+// copy on the network storage.
+function artworkURL(folder, kind, archive = false) {
+  return (
+    `/artwork/${encodeURIComponent(folder)}/${kind}` +
+    (archive ? '?archive=1' : '')
+  );
 }
 
 const DRIVE_BADGES = {
@@ -696,14 +726,15 @@ async function saveWorker(id, ref, enabled) {
       encode_first: settings.encode_first
     });
   }
+  workersRequest++; // answers asked for before this change are stale
+  renderWorkers();
   try {
     await go()?.UpdateWorker(id, settings);
     ref.error.textContent = '';
   } catch (e) {
     ref.error.textContent = String(e);
   }
-  renderWorkers();
-  renderQueue();
+  refreshWorkers();
 }
 
 function updateWorkerCard(entry, w) {
@@ -800,9 +831,17 @@ function renderWorkers() {
   });
 }
 
+// Worker list answers can arrive out of order, and one asked for before a
+// change would undo the change on screen (Auto encode flipped back off, so
+// the next click turned it off for real). Only the newest request's answer
+// is used, and a change makes every request before it stale.
+let workersRequest = 0;
 async function refreshWorkers() {
+  const request = ++workersRequest;
   try {
-    state.workers = (await go()?.GetWorkers()) || [];
+    const workers = (await go()?.GetWorkers()) || [];
+    if (request !== workersRequest) return; // a newer answer is coming
+    state.workers = workers;
     renderQueue(); // colours on the task cards; it draws the workers too
     renderRips(); // and on the films being encoded
   } catch (e) {
@@ -930,6 +969,211 @@ async function setWhenDone(action) {
   } catch (e) {
     alert('Could not set the power option: ' + e);
   }
+}
+
+// usageBar is one labelled bar of the panel's bottom cards; red from 90%.
+function usageBar(label, value, percent, tooltip = '') {
+  const row = document.createElement('div');
+  row.className = 'storage-row' + (percent >= 90 ? ' storage-full' : '');
+  row.title = tooltip;
+  row.innerHTML = `
+    <div class="storage-text">
+      <span>${escapeHTML(label)}</span>
+      <span>${escapeHTML(value)}</span>
+    </div>
+    <div class="progress-bar-track">
+      <div class="progress-bar-fill"
+        style="width:${Math.min(percent, 100).toFixed(1)}%"></div>
+    </div>`;
+  return row;
+}
+
+// ---- This machine: CPU, memory and GPU use ----
+
+async function refreshStats() {
+  try {
+    state.stats = await go()?.GetSystemStats();
+  } catch (e) {
+    return;
+  }
+  renderStats();
+}
+
+function renderStats() {
+  const box = document.getElementById('system-stats');
+  const stats = state.stats;
+  if (!stats) return;
+  box.className = 'side-card';
+  const percent = (used, total) => (total ? (100 * used) / total : 0);
+  const rows = [
+    usageBar(
+      'CPU',
+      `${stats.cpu.toFixed(0)}% of ${stats.cores} cores`,
+      stats.cpu
+    ),
+    usageBar(
+      'RAM',
+      `${formatBytes(stats.mem_used)} of ${formatBytes(stats.mem_total)}`,
+      percent(stats.mem_used, stats.mem_total)
+    )
+  ];
+  (stats.gpus || []).forEach(gpu => {
+    rows.push(usageBar('GPU', `${gpu.busy.toFixed(0)}%`, gpu.busy, gpu.name));
+    if (gpu.mem_total) {
+      rows.push(
+        usageBar(
+          'VRAM',
+          `${formatBytes(gpu.mem_used)} of ${formatBytes(gpu.mem_total)}`,
+          percent(gpu.mem_used, gpu.mem_total),
+          gpu.name
+        )
+      );
+    }
+  });
+  const head = document.createElement('div');
+  head.className = 'side-card-head';
+  head.textContent = 'THIS MACHINE';
+  rows.forEach(row => row.classList.add('stat-row'));
+  morphChildren(box, [head, ...rows]);
+}
+
+// ---- Network storage card: settings, space and the upload ----
+
+// netCard holds the card's parts; it is built once so typing in its
+// settings is never interrupted by an update.
+let netCard = null;
+
+function createNetworkCard() {
+  const el = document.getElementById('network-card');
+  el.className = 'side-card';
+  el.innerHTML = `
+    <div class="side-card-head">
+      <span>NETWORK STORAGE</span>
+      <button class="worker-icon net-gear" title="Network storage settings"
+        aria-label="Network storage settings">${workerIcon('gear')}</button>
+    </div>
+    <div class="side-card-line net-status"></div>
+    <div class="net-space"></div>
+    <div class="net-tasks"></div>
+    <div class="net-settings" hidden>
+      <label>Folder
+        <input type="text" class="net-dir"
+          placeholder="/mnt/Movies or smb://host/share/Movies"></label>
+      <span class="hint">The folder that holds the movie folders, e.g. a
+        Jellyfin movie library.</span>
+      <label class="inline"
+        title="Moves the encode, artwork and extras there; the raw stays here">
+        <input type="checkbox" class="net-auto"> Send each movie once
+        encoded</label>
+      <label class="inline"
+        title="Only when the encode has the raw's length and decodes cleanly at 5 spots from start to end">
+        <input type="checkbox" class="net-raw"> Delete the raw rip once the
+        encode checks out</label>
+      <button type="button" class="net-save">Save</button>
+      <div class="worker-error net-error"></div>
+    </div>`;
+  netCard = {
+    status: el.querySelector('.net-status'),
+    space: el.querySelector('.net-space'),
+    tasks: el.querySelector('.net-tasks'),
+    settings: el.querySelector('.net-settings'),
+    dir: el.querySelector('.net-dir'),
+    auto: el.querySelector('.net-auto'),
+    raw: el.querySelector('.net-raw'),
+    error: el.querySelector('.net-error')
+  };
+  el.querySelector('.net-gear').addEventListener('click', () => {
+    netCard.settings.hidden = !netCard.settings.hidden;
+    if (!netCard.settings.hidden) fillNetworkSettings();
+  });
+  el.querySelector('.net-save').addEventListener('click', async () => {
+    try {
+      await go()?.UpdateArchive(
+        netCard.dir.value.trim(),
+        netCard.auto.checked,
+        netCard.raw.checked
+      );
+      netCard.error.textContent = '';
+      netCard.settings.hidden = true;
+    } catch (e) {
+      netCard.error.textContent = String(e);
+    }
+    await refreshArchiveStatus();
+    refreshArchiveMovies();
+  });
+}
+
+function fillNetworkSettings() {
+  const status = state.archiveStatus;
+  netCard.dir.value = status.dir || '';
+  netCard.auto.checked = !!status.auto_send;
+  netCard.raw.checked = !!status.delete_raw;
+}
+
+function renderNetworkCard() {
+  if (!netCard) createNetworkCard();
+  const status = state.archiveStatus;
+  const line = !status.dir
+    ? ['Not set: choose a folder with the gear.', 'dim']
+    : status.online
+      ? [status.dir, 'dim']
+      : [status.error || `Cannot reach ${status.dir}`, 'error'];
+  netCard.status.textContent = line[0];
+  netCard.status.className = `side-card-line net-status ${line[1]}`;
+  const used = status.total ? 100 * (1 - status.free / status.total) : 0;
+  morphChildren(
+    netCard.space,
+    status.online
+      ? [
+          usageBar(
+            'Space',
+            `${formatBytes(status.free)} free of ${formatBytes(status.total)}`,
+            used,
+            status.dir
+          )
+        ]
+      : []
+  );
+  const tasks = status.tasks || [];
+  const running = tasks.find(t => t.running);
+  const rows = [];
+  if (running) {
+    const rip = state.rips.find(r => r.id === running.id);
+    rows.push(
+      usageBar(
+        `${TASK_NAMES[running.kind]}: ${rip?.movie_title || running.id}`,
+        `${running.step} ${running.progress.toFixed(0)}%`,
+        running.progress
+      )
+    );
+  }
+  const waiting = tasks.length - (running ? 1 : 0);
+  if (waiting > 0) {
+    const more = document.createElement('div');
+    more.className = 'side-card-line dim net-task';
+    more.textContent = `${waiting} more waiting (one at a time)`;
+    rows.push(more);
+  }
+  rows.forEach(row => row.classList.add('net-task'));
+  morphChildren(netCard.tasks, rows);
+}
+
+async function refreshArchiveStatus() {
+  try {
+    showArchiveStatus((await go()?.GetArchiveStatus()) || { tasks: [] });
+  } catch (e) {
+    console.error('network storage:', e);
+  }
+}
+
+function showArchiveStatus(status) {
+  const hadDir = state.archiveStatus.dir;
+  state.archiveStatus = { ...status, tasks: status.tasks || [] };
+  renderNetworkCard();
+  if (view.mode === 'archive' && hadDir !== status.dir) {
+    refreshArchiveMovies();
+  }
+  scheduleBoard(); // the Done cards show their tasks
 }
 
 // The storage indicator at the bottom of the Workers panel: one bar per
@@ -1107,7 +1351,7 @@ function renderQueue() {
 function ripEncodeStatus(rip) {
   const item = state.queue.find(i => i.source_path === rip.path);
   if (!item) {
-    return rip.encoded_path ? 'Encoded' : 'Not encoded';
+    return rip.encoded_path || rip.archived_to ? 'Encoded' : 'Not encoded';
   }
   const status = queueStatus(item);
   const labels = {
@@ -1120,12 +1364,33 @@ function ripEncodeStatus(rip) {
   return labels[status];
 }
 
+// What the movie tasks are called on a card.
+const TASK_NAMES = {
+  finish: 'After encode',
+  clean: 'Clean raw',
+  send: 'Send'
+};
+
 function renderRipCard(rip) {
   const when = new Date(rip.ripped_at).toLocaleString();
   const status = ripEncodeStatus(rip);
   const actions = [];
+  // A Done movie's after-encode job (check and raw delete, or upload)
+  // shows as a progress bar on its card.
+  const task = state.archiveStatus.tasks.find(t => t.id === rip.id);
   if (status === 'Not encoded') {
     actions.push({ name: 'encode', title: 'Encode' });
+  }
+  if (!task && status === 'Encoded') {
+    if (rip.encoded_path && state.archiveStatus.dir) {
+      actions.push({ name: 'send', title: 'Send to the network storage' });
+    }
+    if (rip.path) {
+      actions.push({
+        name: 'clean',
+        title: 'Clean raw: check the encode, then delete the raw rip'
+      });
+    }
   }
   actions.push({ name: 'delete', title: 'Delete from disk' });
   actions.push({ name: 'folder', title: 'File location' });
@@ -1147,9 +1412,19 @@ function renderRipCard(rip) {
     badge: status === 'Encoded' ? 'Done' : 'Ripped',
     badgeClass: status === 'Encoded' ? 'badge-complete' : 'badge-ripped',
     title: rip.movie_title || rip.id,
-    lines: [status === 'Encoded' ? '' : status],
+    lines: [
+      status === 'Encoded' ? '' : status,
+      rip.archived_to ? 'On the network storage' : '',
+      rip.encoded_path && !rip.path ? 'Raw rip deleted' : ''
+    ],
+    progress: task ? (task.running ? task.progress : 0) : null,
+    progressText: task
+      ? task.running
+        ? `${task.step} ${task.progress.toFixed(0)}%`
+        : `${TASK_NAMES[task.kind]}: waiting`
+      : '',
     artwork: rip.artwork,
-    tooltip: rip.path
+    tooltip: rip.path || rip.encoded_path || rip.archived_to
   });
 }
 
@@ -1213,7 +1488,7 @@ const driveStage = d => (busyDrive(d) ? 'ripping' : 'drive');
 // A rip with an unfinished queue item shows as that item; a finished encode
 // shows as its rip ("Encoded"). Drives have their own row above (renderDrives
 // in renderBoard).
-function boardEntries() {
+function boardEntries(withWorking = false) {
   const entries = [];
   const time = iso => (iso ? new Date(iso).getTime() || 0 : 0);
   const ripPaths = new Set(state.rips.map(r => r.path));
@@ -1222,8 +1497,10 @@ function boardEntries() {
     const status = queueStatus(item);
     if (status === 'completed' && ripPaths.has(item.source_path)) return;
     if (status !== 'completed') activeItem[item.source_path] = item;
-    // A movie a worker holds is shown in that worker's card instead.
-    if (workerOf(item)) return;
+    // A movie a worker holds is shown in that worker's card instead (the
+    // Kanban view shows it in its column too).
+    const working = workerOf(item);
+    if (working && !withWorking) return;
     const stage =
       status === 'completed'
         ? 'encoded'
@@ -1232,7 +1509,9 @@ function boardEntries() {
           : status === 'encoding' || status === 'paused'
             ? 'encoding'
             : item.analyzing
-              ? 'ripped'
+              ? working
+                ? 'analyzing'
+                : 'ripped'
               : 'queued';
     entries.push({
       stage,
@@ -1252,7 +1531,7 @@ function boardEntries() {
   state.rips.forEach(rip => {
     if (activeItem[rip.path]) return;
     entries.push({
-      stage: rip.encoded_path ? 'encoded' : 'ripped',
+      stage: rip.encoded_path || rip.archived_to ? 'encoded' : 'ripped',
       title: rip.movie_title || rip.id,
       date: time(rip.ripped_at),
       type: discTypeLabel(rip.disc_type),
@@ -1340,21 +1619,25 @@ function renderBoard() {
   drivesTitle.hidden = drives.length === 0;
 
   const board = document.getElementById('board');
-  const all = boardEntries();
-  const entries = all.filter(e => shown(e.stage));
-  const boardTitle = document.getElementById('board-title');
-  const titleText = `MOVIES (${entries.length})`;
-  if (boardTitle.textContent !== titleText) {
-    boardTitle.textContent = titleText;
-  }
-  renderLegend([...all, ...drives.map(d => ({ stage: driveStage(d) }))]);
   renderViewControls();
+  if (view.mode === 'archive') {
+    renderArchive(board);
+    return;
+  }
+  const all = boardEntries(view.mode === 'kanban');
+  const entries = all.filter(e => shown(e.stage));
+  setBoardTitle(`MOVIES (${entries.length})`);
+  renderLegend([...all, ...drives.map(d => ({ stage: driveStage(d) }))]);
   board.className =
     view.mode === 'details'
       ? 'board-details'
-      : `card-grid board-${view.mode} size-${view.size}`;
+      : view.mode === 'kanban'
+        ? 'board-kanban'
+        : `card-grid board-${view.mode} size-${view.size}`;
   if (view.mode === 'details') {
     morphChildren(board, [detailsTable(entries)]);
+  } else if (view.mode === 'kanban') {
+    morphChildren(board, kanbanColumns(entries));
   } else {
     morphChildren(
       board,
@@ -1366,6 +1649,123 @@ function renderBoard() {
     );
   }
   markDrag();
+}
+
+function setBoardTitle(text) {
+  const title = document.getElementById('board-title');
+  if (title.textContent !== text) {
+    title.textContent = text;
+  }
+}
+
+// KANBAN_STAGES are the Kanban view's columns, in process order; drives
+// keep their own row above.
+const KANBAN_STAGES = [
+  'ripped',
+  'queued',
+  'analyzing',
+  'encoding',
+  'failed',
+  'encoded'
+];
+
+// kanbanColumns puts the entries in one column per stage. Empty columns
+// stay, so the board keeps its shape; hidden stages are left out.
+function kanbanColumns(entries) {
+  return KANBAN_STAGES.filter(stage => !view.hidden.includes(stage)).map(
+    stage => {
+      const cards = entries.filter(e => e.stage === stage);
+      const column = document.createElement('div');
+      column.className = 'kanban-col';
+      column.dataset.stage = stage;
+      column.innerHTML = `<div class="kanban-col-head">
+        <span>${STAGES[stage].label.toUpperCase()}</span>
+        <span>${cards.length}</span></div>
+        <div class="kanban-cards"></div>`;
+      const list = column.querySelector('.kanban-cards');
+      cards.forEach(entry => {
+        const card = entry.card();
+        card.classList.add('stage-' + entry.stage);
+        list.appendChild(card);
+      });
+      return column;
+    }
+  );
+}
+
+// ---- Archive: the movies on the network storage ----
+
+const ARCHIVE_SORTS = {
+  newest: (a, b) => b.date - a.date,
+  oldest: (a, b) => a.date - b.date,
+  type: (a, b) => a.type.localeCompare(b.type) || a.title.localeCompare(b.title)
+};
+
+// renderArchive shows the network storage's movies as cards without stage
+// tabs; a click changes a movie's title and artwork.
+function renderArchive(board) {
+  document.getElementById('board-legend').replaceChildren();
+  board.className = `card-grid board-archive size-${view.size}`;
+  const message = !state.archiveStatus.dir
+    ? 'No network storage is set: set it in its card at the bottom left.'
+    : state.archiveError ||
+      (state.archiveMovies.length === 0
+        ? 'No movies on the network storage yet.'
+        : '');
+  setBoardTitle(`ARCHIVE (${state.archiveMovies.length})`);
+  if (message) {
+    const empty = document.createElement('div');
+    empty.className = 'board-empty';
+    empty.textContent = message;
+    morphChildren(board, [empty]);
+    return;
+  }
+  const movies = state.archiveMovies.map(movie => ({
+    movie,
+    // A folder mkvauto did not write: its name without the TMDB id.
+    title: movie.movie_title || movie.id.replace(/ \[tmdbid-\d+\]$/, ''),
+    date: new Date(movie.added_at).getTime() || 0,
+    type: discTypeLabel(movie.disc_type)
+  }));
+  const sort =
+    ARCHIVE_SORTS[view.sort] ||
+    ((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
+  morphChildren(
+    board,
+    movies.sort(sort).map(({ movie, title }) =>
+      mediaCard({
+        kind: 'archive',
+        id: movie.id,
+        state: 'waiting', // a plain outline: archive cards have no stage
+        label: [
+          movie.path ? formatBytes(movie.size) : 'No movie file',
+          movie.added_at ? new Date(movie.added_at).toLocaleDateString() : ''
+        ]
+          .filter(Boolean)
+          .join(' \u00b7 '),
+        title,
+        artwork: movie.artwork,
+        archive: true,
+        tooltip: movie.path || movie.id
+      })
+    )
+  );
+}
+
+let archiveRequest = 0;
+async function refreshArchiveMovies() {
+  const request = ++archiveRequest;
+  let movies = [];
+  let error = '';
+  try {
+    movies = state.archiveStatus.dir ? (await go()?.GetArchive()) || [] : [];
+  } catch (e) {
+    error = 'Cannot read the network storage: ' + e;
+  }
+  if (request !== archiveRequest) return; // a newer answer is coming
+  state.archiveMovies = movies;
+  state.archiveError = error;
+  scheduleBoard();
 }
 
 // ---- Queue order: drag waiting movies to where they should go ----
@@ -1464,7 +1864,10 @@ function renderViewControls() {
   document
     .querySelectorAll('#board-sizes button')
     .forEach(b => b.classList.toggle('active', b.dataset.size === view.size));
-  document.getElementById('board-sizes').hidden = view.mode !== 'cards';
+  document.getElementById('board-sizes').hidden = ![
+    'cards',
+    'archive'
+  ].includes(view.mode);
 }
 
 // detailsTable is the detailed list view: one row per film, with the same
@@ -1763,6 +2166,17 @@ function editCard(kind, id) {
     );
     return;
   }
+  if (kind === 'archive') {
+    const movie = state.archiveMovies.find(m => m.id === id);
+    if (movie) {
+      openEditModal(
+        { kind: 'archive', id },
+        `On the network storage: ${movie.id}`,
+        movie.movie_title || movie.id
+      );
+    }
+    return;
+  }
   let rip = null;
   if (kind === 'rip') {
     rip = state.rips.find(r => r.id === id);
@@ -1775,7 +2189,9 @@ function editCard(kind, id) {
   }
   openEditModal(
     { kind: 'rip', id: rip.id },
-    `Ripped file: ${rip.path.split('/').pop()}`,
+    `Ripped file: ${(rip.path || rip.encoded_path || rip.id)
+      .split('/')
+      .pop()}`,
     rip.movie_title || rip.disc_name
   );
 }
@@ -1819,6 +2235,17 @@ async function cardAction(kind, id, action) {
     } else if (kind === 'rip') {
       const rip = state.rips.find(r => r.id === id);
       if (action === 'encode') await go()?.EncodeRip(id);
+      if (action === 'send') await go()?.SendMovie(id);
+      if (
+        action === 'clean' &&
+        confirm(
+          `Delete the raw rip of "${rip?.movie_title || id}"? ` +
+            'The encode is checked first (length, and decoding at 5 spots ' +
+            'from start to end); the raw stays if it does not check out.'
+        )
+      ) {
+        await go()?.CleanRaw(id);
+      }
       if (
         action === 'delete' &&
         confirm(
@@ -2413,6 +2840,10 @@ function setupEvents() {
     renderDrives();
   });
 
+  on('archive:update', showArchiveStatus);
+  on('archive:changed', () => {
+    if (view.mode === 'archive') refreshArchiveMovies();
+  });
   on('rips:update', () => {
     refreshRips();
   });
@@ -2512,18 +2943,26 @@ function setupEvents() {
   });
 }
 
+let queueRequest = 0;
 async function refreshQueue() {
+  const request = ++queueRequest;
   try {
-    state.queue = (await go()?.GetQueueItems()) || [];
+    const queue = (await go()?.GetQueueItems()) || [];
+    if (request !== queueRequest) return; // a newer answer is coming
+    state.queue = queue;
     renderQueue();
   } catch (e) {
     /* ignore */
   }
 }
 
+let ripsRequest = 0;
 async function refreshRips() {
+  const request = ++ripsRequest;
   try {
-    state.rips = (await go()?.GetRippedMovies()) || [];
+    const rips = (await go()?.GetRippedMovies()) || [];
+    if (request !== ripsRequest) return; // a newer answer is coming
+    state.rips = rips;
     renderRips();
   } catch (e) {
     appendLog('Could not load rip history: ' + e);
@@ -2616,6 +3055,7 @@ function setupControls() {
     b.addEventListener('click', () => {
       view.mode = b.dataset.mode;
       saveView();
+      if (view.mode === 'archive') refreshArchiveMovies();
       renderBoard();
     })
   );
@@ -2720,8 +3160,11 @@ function setupControls() {
         return;
       }
       try {
-        const save =
-          target.kind === 'drive' ? go()?.SetDriveMovie : go()?.SetRipMovie;
+        const save = {
+          drive: go()?.SetDriveMovie,
+          rip: go()?.SetRipMovie,
+          archive: go()?.SetArchiveMovie
+        }[target.kind];
         await save(
           target.id,
           target.movieID,
@@ -2733,6 +3176,7 @@ function setupControls() {
         hideModal();
         refreshRips();
         refreshQueue();
+        if (target.kind === 'archive') refreshArchiveMovies();
       } catch (e) {
         alert('Could not save the movie and artwork: ' + e);
       }
@@ -3150,6 +3594,11 @@ async function init() {
     setInterval(refreshWorkers, 15000);
     refreshStorage();
     setInterval(refreshStorage, 30000);
+    refreshStats();
+    setInterval(refreshStats, 2000);
+    await refreshArchiveStatus();
+    setInterval(refreshArchiveStatus, 30000);
+    if (view.mode === 'archive') refreshArchiveMovies();
     showWhenDone(await go()?.GetWhenDone());
     // Updates are optional: a failed check must not stop the page loading.
     go()

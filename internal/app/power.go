@@ -63,7 +63,7 @@ func (a *App) workPending() bool {
 	a.activeDrivesMu.Lock()
 	drives := len(a.activeDrives)
 	a.activeDrivesMu.Unlock()
-	if drives > 0 {
+	if drives > 0 || a.tasksPending() {
 		return true
 	}
 	for _, item := range a.queue.GetAll() {

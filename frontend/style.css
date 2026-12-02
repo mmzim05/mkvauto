@@ -274,7 +274,7 @@ header h1 {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding-bottom: 70px;
+  padding-bottom: 16px;
 }
 
 @media (max-width: 900px) {
@@ -289,13 +289,86 @@ header h1 {
   }
 }
 
-/* Storage indicator, kept at the bottom of the Workers panel */
-#storage {
+/* The bottom of the Workers panel: Pause all and the power choice, this
+   machine's load, the network storage card and the local disks. */
+#sidebar-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   margin-top: auto;
   padding-top: 12px;
 }
 
-.storage-row + .storage-row {
+.side-card {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg3);
+}
+
+.side-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+}
+
+.side-card-line {
+  margin-bottom: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.side-card-line.dim {
+  color: var(--text-dim);
+}
+
+.side-card-line.error {
+  color: var(--error);
+}
+
+.net-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.net-settings[hidden] {
+  display: none;
+}
+
+.net-settings input[type='text'] {
+  width: 100%;
+}
+
+.net-settings label.inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.net-task + .net-task {
+  margin-top: 6px;
+}
+
+.stat-row + .stat-row {
+  margin-top: 6px;
+}
+
+#storage:empty,
+#system-stats:empty {
+  display: none;
+}
+
+.storage-row + .storage-row,
+.side-card + .storage-row {
   margin-top: 8px;
 }
 
@@ -1350,22 +1423,17 @@ a {
   overflow-wrap: anywhere;
 }
 
-/* Pause all, bottom-right */
-/* Pause all and the power choice, at the bottom right of the window */
-.fab-row {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 50;
+/* Pause all and the power choice, at the bottom of the Workers panel */
+#side-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
 .fab {
-  padding: 10px 16px;
+  padding: 8px 14px;
   border-radius: 20px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
 }
 .fab.paused {
   background: var(--warn);
@@ -1411,7 +1479,8 @@ a {
 /* The open list is roomier than the bubble it opens from. */
 #when-done-menu {
   position: absolute;
-  right: 0;
+  left: 0;
+  z-index: 50;
   bottom: calc(100% + 8px);
   min-width: 200px;
   padding: 6px;
@@ -1803,4 +1872,61 @@ button.legend-chip:hover {
   font-size: 13px;
   font-weight: 700;
   color: var(--accent2);
+}
+
+/* Kanban: one column per stage, in process order. */
+.board-kanban {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.kanban-col {
+  flex: 0 0 260px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg2);
+}
+
+.kanban-col-head {
+  display: flex;
+  justify-content: space-between;
+  margin: 2px 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+}
+
+.kanban-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 22px; /* room for the stage tab above each card */
+  min-height: 40px;
+  padding-top: 18px;
+}
+
+/* Archive cards have no stage tab. */
+.board-archive {
+  row-gap: 8px;
+}
+
+.kanban-cards .drive-card {
+  width: 100%;
+}
+
+.board-kanban .drop-before {
+  box-shadow: 0 -3px 0 var(--accent);
+}
+
+.board-kanban .drop-after {
+  box-shadow: 0 3px 0 var(--accent);
+}
+
+.board-empty {
+  padding: 24px 4px;
+  color: var(--text-dim);
 }

@@ -80,7 +80,7 @@ func (a *App) DeleteMovie(id string) error {
 		return fmt.Errorf("%s is encoding right now; stop it first", movie.ID)
 	}
 	for _, item := range a.queue.GetAll() {
-		if item.SourcePath == movie.Path {
+		if movie.Path != "" && item.SourcePath == movie.Path {
 			if err := a.queue.Remove(item.ID); err != nil {
 				return err
 			}

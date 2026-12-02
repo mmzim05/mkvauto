@@ -46,6 +46,9 @@ type Info struct {
 	MovieTitle string        `json:"movie_title,omitempty"`
 	TMDBID     int           `json:"tmdb_id,omitempty"`
 	RippedAt   time.Time     `json:"ripped_at"`
+	// ArchivedTo is the movie's folder on the network storage once it was
+	// sent there (Send); the raw rip may still be here.
+	ArchivedTo string `json:"archived_to,omitempty"`
 }
 
 // Movie is one movie folder in the library.
@@ -53,7 +56,8 @@ type Movie struct {
 	Info
 	// ID is the folder name, which is also the Jellyfin name.
 	ID string `json:"id"`
-	// Path is the raw rip; EncodedPath is the encode, "" if there is none.
+	// Path is the raw rip, "" once it was deleted after a checked encode;
+	// EncodedPath is the encode, "" if there is none (or it was sent).
 	Path        string `json:"path"`
 	EncodedPath string `json:"encoded_path,omitempty"`
 	// Artwork is the folder name when a poster or backdrop is saved.
@@ -203,18 +207,23 @@ func (l *Library) Get(name string) (Movie, error) {
 			movie.Artwork = name
 		}
 	}
-	if movie.Path == "" {
-		return Movie{}, fmt.Errorf("%s has no raw rip", name)
+	if movie.Path == "" && movie.EncodedPath == "" {
+		return Movie{}, fmt.Errorf("%s has no raw rip or encode", name)
 	}
 	if movie.RippedAt.IsZero() {
-		if info, err := os.Stat(movie.Path); err == nil {
+		file := movie.Path
+		if file == "" {
+			file = movie.EncodedPath
+		}
+		if info, err := os.Stat(file); err == nil {
 			movie.RippedAt = info.ModTime()
 		}
 	}
 	return movie, nil
 }
 
-// Movies lists every movie folder that holds a raw rip, oldest first.
+// Movies lists every movie folder that holds a raw rip or an encode,
+// oldest first.
 func (l *Library) Movies() ([]Movie, error) {
 	entries, err := os.ReadDir(filepath.Join(l.root, moviesDir))
 	if errors.Is(err, os.ErrNotExist) {

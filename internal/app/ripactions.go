@@ -128,7 +128,7 @@ func (a *App) EncodeRip(id string) error {
 	if err != nil {
 		return err
 	}
-	if movie.EncodedPath != "" {
+	if movie.EncodedPath != "" || movie.ArchivedTo != "" {
 		return fmt.Errorf("%s is already encoded", movie.ID)
 	}
 	if a.queue.HasActiveSource(movie.Path) {
@@ -267,7 +267,8 @@ func (a *App) moviesMissingEncodes() ([]library.Movie, error) {
 	}
 	missing := []library.Movie{}
 	for _, movie := range movies {
-		if movie.EncodedPath == "" && !a.queue.HasSourcePath(movie.Path) {
+		if movie.EncodedPath == "" && movie.ArchivedTo == "" && movie.Path != "" &&
+			!a.queue.HasSourcePath(movie.Path) {
 			if _, err := os.Stat(movie.Path); err == nil {
 				missing = append(missing, movie)
 			}

@@ -23,6 +23,7 @@ type Config struct {
 	Transcode      TranscodePromptConfig `mapstructure:"transcode"`
 	Mounts         []network.MountConfig `mapstructure:"mounts"`
 	Subtitles      SubtitlesConfig       `mapstructure:"subtitles"`
+	Archive        ArchiveConfig         `mapstructure:"archive"`
 	// WorkerListen is where encode workers connect (default ":8081",
 	// "off" to turn the worker API off).
 	WorkerListen string `mapstructure:"worker_listen"`
@@ -31,6 +32,20 @@ type Config struct {
 	// too, so the window and every browser show the same app and workers.
 	// MKVAUTO_LISTEN wins over it.
 	WebListen string `mapstructure:"web_listen"`
+}
+
+// ArchiveConfig is what happens to a movie once it is encoded: its raw
+// rip deleted after the encode checks out, and the movie moved to network
+// storage (set in the network storage card).
+type ArchiveConfig struct {
+	// Dir is the folder that holds the movie folders on the network
+	// storage, e.g. a Jellyfin movie library: a mounted path or smb://.
+	Dir string `mapstructure:"dir" json:"dir"`
+	// AutoSend sends each movie there once it is encoded.
+	AutoSend bool `mapstructure:"auto_send" json:"auto_send"`
+	// DeleteRaw deletes the raw rip after encoding, once the encode has
+	// the raw's length and decodes cleanly from start to end.
+	DeleteRaw bool `mapstructure:"delete_raw" json:"delete_raw"`
 }
 
 // SubtitlesConfig says how picture subtitles are read into text tracks
@@ -145,6 +160,7 @@ func Load(configPath string) (*Config, error) {
 	// Expand ~ in directory paths
 	cfg.RawDir = expandHome(cfg.RawDir)
 	cfg.EncodedDir = expandHome(cfg.EncodedDir)
+	cfg.Archive.Dir = expandHome(cfg.Archive.Dir)
 	for i := range cfg.Mounts {
 		cfg.Mounts[i].MountPoint = expandHome(cfg.Mounts[i].MountPoint)
 	}
@@ -284,6 +300,18 @@ type AllSettings struct {
 	VisionURL      string   `json:"visionURL"`
 	VisionModel    string   `json:"visionModel"`
 	VisionAPIKey   string   `json:"visionAPIKey"`
+}
+
+// WriteArchive saves the network storage settings (archive.*).
+func WriteArchive(configPath string, archive ArchiveConfig) error {
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
+	v.Set("archive.dir", archive.Dir)
+	v.Set("archive.auto_send", archive.AutoSend)
+	v.Set("archive.delete_raw", archive.DeleteRaw)
+	return v.WriteConfig()
 }
 
 // WriteLocalCores saves how many cores this machine's encoder uses

@@ -1000,7 +1000,7 @@ func (a *App) handleComplete(w http.ResponseWriter, r *http.Request, worker *wor
 		item.ID, worker.Name, filepath.Base(item.DestPath), size>>20))
 	a.notifier.SendEncodeComplete(item.TitleName, item.DiscType.String())
 	a.emit("queue:update", map[string]interface{}{})
-	a.emit("rips:update", map[string]interface{}{})
+	a.encodeFinished(item.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -1,0 +1,435 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/model"
+	"github.com/mmzim/mkvauto/internal/network"
+)
+
+// After a movie is encoded: its raw rip is deleted once the encode checks
+// out (archive.delete_raw, or the Clean raw button), and the movie is
+// moved to the network storage (archive.auto_send, or the Send button).
+// These jobs run one at a time, in the order they were asked for, so only
+// one upload ever runs.
+
+// Kinds of movie task.
+const (
+	taskFinish = "finish" // after an encode: delete_raw, then auto_send
+	taskClean  = "clean"  // check the encode, then delete the raw rip
+	taskSend   = "send"   // move the movie to the network storage
+)
+
+// sendSpareSpace is kept free on the network storage beyond what a movie
+// needs, so a send never fills it up.
+const sendSpareSpace = 1 << 30 // 1 GiB
+
+// MovieTask is a job on one library movie, shown on its card.
+type MovieTask struct {
+	ID       string  `json:"id"` // library movie id (folder name)
+	Kind     string  `json:"kind"`
+	Step     string  `json:"step"`
+	Progress float64 `json:"progress"`
+	Running  bool    `json:"running"`
+}
+
+// archiveRunner holds the movie tasks; the first one runs.
+type archiveRunner struct {
+	mu    sync.Mutex
+	tasks []*MovieTask
+	wake  chan struct{}
+	// emitted is when progress was last sent to the page.
+	emitted time.Time
+}
+
+// ArchiveStatus is what the network storage card shows.
+type ArchiveStatus struct {
+	config.ArchiveConfig
+	Online bool        `json:"online"`
+	Error  string      `json:"error,omitempty"`
+	Total  uint64      `json:"total"`
+	Free   uint64      `json:"free"`
+	Tasks  []MovieTask `json:"tasks"`
+}
+
+// archiveRoot is the local path of the network storage folder; an smb://
+// address is mounted first (GVFS).
+func (a *App) archiveRoot() (string, error) {
+	dir := a.config.Archive.Dir
+	if dir == "" {
+		return "", errors.New("no network storage is set")
+	}
+	if network.IsSMBPath(dir) {
+		return network.ResolveSMBPath(dir)
+	}
+	return dir, nil
+}
+
+func (a *App) archive() (*library.Archive, error) {
+	root, err := a.archiveRoot()
+	if err != nil {
+		return nil, err
+	}
+	return library.NewArchive(root), nil
+}
+
+// GetArchiveStatus reports the network storage settings, its space and the
+// movie tasks.
+func (a *App) GetArchiveStatus() ArchiveStatus {
+	status := ArchiveStatus{ArchiveConfig: a.config.Archive, Tasks: a.movieTasks()}
+	if status.Dir == "" {
+		return status
+	}
+	root, err := a.archiveRoot()
+	if err != nil {
+		status.Error = err.Error()
+		return status
+	}
+	stat := statDisk(root)
+	if !stat.ok {
+		status.Error = "cannot reach " + status.Dir
+		return status
+	}
+	status.Online, status.Total, status.Free = true, stat.total, stat.free
+	return status
+}
+
+// UpdateArchive saves the network storage settings.
+func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
+	settings.Dir = strings.TrimSpace(settings.Dir)
+	if err := config.WriteArchive(a.configPath, settings); err != nil {
+		return err
+	}
+	a.config.Archive = settings
+	a.emitArchive()
+	return nil
+}
+
+// GetArchive lists the movies on the network storage.
+func (a *App) GetArchive() ([]library.ArchiveMovie, error) {
+	archive, err := a.archive()
+	if err != nil {
+		return nil, err
+	}
+	return archive.Movies()
+}
+
+// SetArchiveMovie names a movie on the network storage after a TMDB movie
+// and saves its artwork, as SetRipMovie does for the library.
+func (a *App) SetArchiveMovie(id string, movieID int,
+	choice model.ArtworkChoice) error {
+	client := a.tmdbClient
+	if client == nil {
+		return fmt.Errorf("TMDB is not enabled")
+	}
+	archive, err := a.archive()
+	if err != nil {
+		return err
+	}
+	a.renameMu.Lock()
+	defer a.renameMu.Unlock()
+	current, err := archive.Get(id)
+	if err != nil {
+		return err
+	}
+	info, cover, backdrop, err := a.resolveArtwork(client, movieID, choice)
+	if err != nil {
+		return err
+	}
+	meta := current.Info
+	meta.MovieTitle = movieTitle(info.Title, info.Year)
+	meta.TMDBID = info.ID
+	renamed, err := archive.Rename(current.ID,
+		library.FolderName(info.Title, info.Year, info.ID), meta)
+	if err != nil {
+		return err
+	}
+	if _, err := client.DownloadArtwork(info, archive.Dir(renamed.ID), cover,
+		backdrop); err != nil {
+		a.recordLog(fmt.Sprintf("Some artwork for %s failed: %v", renamed.ID, err))
+	}
+	a.emit("archive:changed", map[string]interface{}{})
+	return nil
+}
+
+// SendMovie queues a Done movie to be moved to the network storage.
+func (a *App) SendMovie(id string) error {
+	if a.config.Archive.Dir == "" {
+		return errors.New("set the network storage first")
+	}
+	movie, err := a.lib().Get(id)
+	if err != nil {
+		return err
+	}
+	if movie.EncodedPath == "" {
+		return fmt.Errorf("%s has no encode to send", id)
+	}
+	a.addMovieTask(id, taskSend)
+	return nil
+}
+
+// CleanRaw queues deleting a Done movie's raw rip, after its encode is
+// checked.
+func (a *App) CleanRaw(id string) error {
+	movie, err := a.lib().Get(id)
+	if err != nil {
+		return err
+	}
+	if movie.Path == "" {
+		return fmt.Errorf("%s has no raw rip", id)
+	}
+	if movie.EncodedPath == "" && movie.ArchivedTo == "" {
+		return fmt.Errorf("%s is not encoded yet", id)
+	}
+	a.addMovieTask(id, taskClean)
+	return nil
+}
+
+// encodeFinished runs after an encode was put in place, here or by a
+// worker: it queues the after-encode job when one is set.
+func (a *App) encodeFinished(itemID string) {
+	a.emit("rips:update", map[string]interface{}{})
+	if !a.config.Archive.DeleteRaw &&
+		!(a.config.Archive.AutoSend && a.config.Archive.Dir != "") {
+		return
+	}
+	for _, item := range a.queue.GetAll() {
+		if item.ID != itemID {
+			continue
+		}
+		if movie, ok := a.movieOfSource(item.SourcePath); ok {
+			a.addMovieTask(movie.ID, taskFinish)
+		}
+	}
+}
+
+// movieOfSource finds the library movie whose raw rip is source.
+func (a *App) movieOfSource(source string) (library.Movie, bool) {
+	movies, err := a.lib().Movies()
+	if err != nil {
+		return library.Movie{}, false
+	}
+	for _, movie := range movies {
+		if movie.Path == source {
+			return movie, true
+		}
+	}
+	return library.Movie{}, false
+}
+
+func (a *App) addMovieTask(id, kind string) {
+	r := &a.archiveTasks
+	r.mu.Lock()
+	for _, task := range r.tasks {
+		if task.ID == id && task.Kind == kind {
+			r.mu.Unlock()
+			return
+		}
+	}
+	r.tasks = append(r.tasks, &MovieTask{ID: id, Kind: kind, Step: "Waiting"})
+	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+	a.emitArchive()
+}
+
+func (a *App) movieTasks() []MovieTask {
+	r := &a.archiveTasks
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tasks := make([]MovieTask, len(r.tasks))
+	for i, task := range r.tasks {
+		tasks[i] = *task
+	}
+	return tasks
+}
+
+// tasksPending reports whether a movie task waits or runs.
+func (a *App) tasksPending() bool {
+	r := &a.archiveTasks
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.tasks) > 0
+}
+
+func (a *App) emitArchive() {
+	a.emit("archive:update", a.GetArchiveStatus())
+}
+
+// setTaskStep records how far the running task is; progress reaches the
+// page at most twice a second.
+func (a *App) setTaskStep(task *MovieTask, step string, progress float64) {
+	r := &a.archiveTasks
+	r.mu.Lock()
+	changed := task.Step != step
+	task.Step, task.Progress = step, progress
+	due := changed || time.Since(r.emitted) > 500*time.Millisecond
+	if due {
+		r.emitted = time.Now()
+	}
+	r.mu.Unlock()
+	if due {
+		a.emitArchive()
+	}
+}
+
+// runMovieTasks runs the movie tasks one at a time until ctx ends.
+func (a *App) runMovieTasks(ctx context.Context) {
+	r := &a.archiveTasks
+	for {
+		r.mu.Lock()
+		var task *MovieTask
+		if len(r.tasks) > 0 {
+			task = r.tasks[0]
+			task.Running = true
+		}
+		r.mu.Unlock()
+		if task == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.wake:
+				continue
+			}
+		}
+		a.emitArchive()
+		if err := a.runMovieTask(ctx, task); err != nil {
+			a.recordLog(fmt.Sprintf("%s: %v", task.ID, err))
+			a.notifier.SendError("After encode", fmt.Sprintf("%s: %v", task.ID, err))
+		}
+		r.mu.Lock()
+		r.tasks = r.tasks[1:]
+		r.mu.Unlock()
+		a.emitArchive()
+		a.emit("rips:update", map[string]interface{}{})
+		a.emit("queue:update", map[string]interface{}{})
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+func (a *App) runMovieTask(ctx context.Context, task *MovieTask) error {
+	switch task.Kind {
+	case taskFinish:
+		if a.config.Archive.DeleteRaw {
+			if err := a.cleanRaw(ctx, task); err != nil {
+				return fmt.Errorf("raw rip kept, movie not sent: %w", err)
+			}
+		}
+		if a.config.Archive.AutoSend && a.config.Archive.Dir != "" {
+			return a.send(task)
+		}
+		return nil
+	case taskClean:
+		return a.cleanRaw(ctx, task)
+	case taskSend:
+		return a.send(task)
+	default:
+		return fmt.Errorf("unknown task %q", task.Kind)
+	}
+}
+
+// cleanRaw checks the movie's encode against its raw rip, then deletes the
+// raw rip. A movie already sent is checked on the network storage.
+func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
+	movie, err := a.lib().Get(task.ID)
+	if err != nil {
+		return err
+	}
+	if movie.Path == "" {
+		return nil // already gone
+	}
+	encoded := movie.EncodedPath
+	if encoded == "" && movie.ArchivedTo != "" {
+		archive, err := a.archive()
+		if err != nil {
+			return err
+		}
+		sent, err := archive.Get(movie.ID)
+		if err != nil {
+			return fmt.Errorf("read the sent copy: %w", err)
+		}
+		encoded = sent.Path
+	}
+	if encoded == "" {
+		return errors.New("no encode to check the raw rip against")
+	}
+	if a.queue.IsEncoding(movie.Path) {
+		return errors.New("it is encoding again")
+	}
+	err = encode.VerifyEncode(ctx, movie.Path, encoded,
+		func(step string, progress float64) { a.setTaskStep(task, step, progress) })
+	if err != nil {
+		return fmt.Errorf("the encode did not check out: %w", err)
+	}
+	removed, err := a.lib().RemoveRaw(movie.ID)
+	if err != nil {
+		return err
+	}
+	a.queue.RemoveFinished(movie.Path)
+	a.recordLog(fmt.Sprintf("Deleted the raw rip of %s (encode checked)", movie.ID))
+	if removed {
+		a.recordLog(fmt.Sprintf("%s is now only on the network storage", movie.ID))
+	}
+	return nil
+}
+
+// send moves the movie to the network storage.
+func (a *App) send(task *MovieTask) error {
+	archive, err := a.archive()
+	if err != nil {
+		return err
+	}
+	movie, err := a.lib().Get(task.ID)
+	if err != nil {
+		return err
+	}
+	if movie.EncodedPath == "" {
+		return nil // already sent
+	}
+	a.setTaskStep(task, "Checking space", 0)
+	size, err := a.lib().SendSize(movie.ID)
+	if err != nil {
+		return err
+	}
+	root, err := a.archiveRoot()
+	if err != nil {
+		return err
+	}
+	stat := statDisk(root)
+	if !stat.ok {
+		return fmt.Errorf("cannot reach %s", a.config.Archive.Dir)
+	}
+	if need := uint64(size) + sendSpareSpace; stat.free < need {
+		return fmt.Errorf("not enough space on %s: %s needs %.1f GB, %.1f GB free",
+			a.config.Archive.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
+	}
+	a.setTaskStep(task, "Sending", 0)
+	removed, err := a.lib().Send(movie.ID, archive, func(done, total int64) {
+		progress := 100.0
+		if total > 0 {
+			progress = 100 * float64(done) / float64(total)
+		}
+		a.setTaskStep(task, "Sending", progress)
+	})
+	if err != nil {
+		return fmt.Errorf("send to network storage: %w", err)
+	}
+	if removed {
+		a.queue.RemoveFinished(movie.Path)
+	}
+	a.recordLog(fmt.Sprintf("Sent %s to %s", movie.ID, a.config.Archive.Dir))
+	a.emit("archive:changed", map[string]interface{}{})
+	return nil
+}

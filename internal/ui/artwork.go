@@ -16,7 +16,11 @@ func ArtworkHandler(w *WailsApp) http.Handler {
 			http.NotFound(rw, r)
 			return
 		}
-		path, err := w.backend.ArtworkFile(folder, kind)
+		find := w.backend.ArtworkFile
+		if r.URL.Query().Get("archive") == "1" {
+			find = w.backend.ArchiveArtworkFile
+		}
+		path, err := find(folder, kind)
 		if err != nil {
 			http.NotFound(rw, r)
 			return

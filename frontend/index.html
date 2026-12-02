@@ -65,7 +65,53 @@
             </button>
           </div>
           <div id="workers-list"></div>
-          <div id="storage" aria-label="Storage"></div>
+          <div id="sidebar-bottom">
+            <div id="side-actions">
+              <span id="power-pending" role="status" hidden></span>
+              <button id="btn-power-cancel" hidden>Cancel</button>
+              <div
+                class="fab when-done"
+                title="What this computer does once all rips and encodes are done"
+              >
+                When all done
+                <button
+                  id="when-done"
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  aria-controls="when-done-menu"
+                >
+                  Do Nothing
+                </button>
+                <div
+                  id="when-done-menu"
+                  role="listbox"
+                  aria-label="When all done"
+                  hidden
+                >
+                  <button type="button" role="option" data-value="">
+                    Do Nothing
+                  </button>
+                  <button type="button" role="option" data-value="suspend">
+                    Suspend
+                  </button>
+                  <button type="button" role="option" data-value="poweroff">
+                    Shut Down
+                  </button>
+                </div>
+              </div>
+              <button
+                id="btn-pause-all"
+                class="fab"
+                title="Pause every rip and encode"
+              >
+                Pause all
+              </button>
+            </div>
+            <div id="system-stats" aria-label="This machine"></div>
+            <div id="network-card" aria-label="Network storage"></div>
+            <div id="storage" aria-label="Storage"></div>
+          </div>
         </aside>
 
         <main id="content">
@@ -95,6 +141,9 @@
                   <button type="button" data-mode="cards">Cards</button>
                   <button type="button" data-mode="list">List</button>
                   <button type="button" data-mode="details">Details</button>
+                  <button type="button" data-mode="kanban">Kanban</button>
+                  <button type="button" data-mode="archive"
+                    title="Movies on the network storage">Archive</button>
                 </div>
                 <div
                   id="board-sizes"
@@ -117,49 +166,6 @@
             <div id="board" class="card-grid"></div>
           </section>
         </main>
-      </div>
-
-      <div class="fab-row">
-        <span id="power-pending" role="status" hidden></span>
-        <button id="btn-power-cancel" hidden>Cancel</button>
-        <div
-          class="fab when-done"
-          title="What this computer does once all rips and encodes are done"
-        >
-          When all done
-          <button
-            id="when-done"
-            type="button"
-            aria-haspopup="listbox"
-            aria-expanded="false"
-            aria-controls="when-done-menu"
-          >
-            Do Nothing
-          </button>
-          <div
-            id="when-done-menu"
-            role="listbox"
-            aria-label="When all done"
-            hidden
-          >
-            <button type="button" role="option" data-value="">
-              Do Nothing
-            </button>
-            <button type="button" role="option" data-value="suspend">
-              Suspend
-            </button>
-            <button type="button" role="option" data-value="poweroff">
-              Shut Down
-            </button>
-          </div>
-        </div>
-        <button
-          id="btn-pause-all"
-          class="fab"
-          title="Pause every rip and encode"
-        >
-          Pause all
-        </button>
       </div>
     </div>
 

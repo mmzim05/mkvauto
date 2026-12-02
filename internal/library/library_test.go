@@ -168,3 +168,67 @@ func TestRemoveArtworkOnlyKeepsRealMovies(t *testing.T) {
 		t.Errorf("missing folder: %v", err)
 	}
 }
+
+func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
+	lib := New(t.TempDir())
+	archive := NewArchive(t.TempDir())
+	staging := t.TempDir()
+	const name = "Heat (1995) [tmdbid-949]"
+	if _, err := lib.AddRaw(name, writeTemp(t, staging, "t.mkv"), Info{TMDBID: 949}, false); err != nil {
+		t.Fatal(err)
+	}
+	dir := lib.Dir(name)
+	writeTemp(t, dir, name+" - Encoded.mkv")
+	writeTemp(t, dir, "poster.jpg")
+	os.MkdirAll(filepath.Join(dir, "extras"), 0755)
+	writeTemp(t, filepath.Join(dir, "extras"), "t01.mkv")
+
+	removed, err := lib.Send(name, archive, func(int64, int64) {})
+	if err != nil || removed {
+		t.Fatalf("Send = %v, %v; want kept folder (raw stays)", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "poster.jpg")); err != nil {
+		t.Errorf("artwork left with the raw rip: %v", err)
+	}
+	for _, file := range []string{name + ".mkv", "poster.jpg", "extras/t01.mkv", ".mkvauto.json"} {
+		if _, err := os.Stat(filepath.Join(archive.Dir(name), file)); err != nil {
+			t.Errorf("archive lacks %s: %v", file, err)
+		}
+	}
+	movie, err := lib.Get(name)
+	if err != nil || movie.EncodedPath != "" || movie.Path == "" || movie.ArchivedTo == "" {
+		t.Fatalf("local movie after send = %+v, %v; want raw only, archived", movie, err)
+	}
+	removed, err = lib.RemoveRaw(name)
+	if err != nil || !removed {
+		t.Fatalf("RemoveRaw = %v, %v; want the folder gone", removed, err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("local folder still there: %v", err)
+	}
+
+	renamed, err := archive.Rename(name, "Heat (1995)", Info{MovieTitle: "Heat (1995)"})
+	if err != nil || renamed.Path != filepath.Join(archive.Dir("Heat (1995)"), "Heat (1995).mkv") {
+		t.Fatalf("archive rename = %+v, %v", renamed, err)
+	}
+	movies, err := archive.Movies()
+	if err != nil || len(movies) != 1 || movies[0].Artwork != "Heat (1995)" {
+		t.Fatalf("archive movies = %+v, %v", movies, err)
+	}
+}
+
+func TestRemoveRawKeepsUnsentEncode(t *testing.T) {
+	lib := New(t.TempDir())
+	staging := t.TempDir()
+	if _, err := lib.AddRaw("Up", writeTemp(t, staging, "t.mkv"), Info{}, false); err != nil {
+		t.Fatal(err)
+	}
+	writeTemp(t, lib.Dir("Up"), "Up - Encoded.mkv")
+	if removed, err := lib.RemoveRaw("Up"); err != nil || removed {
+		t.Fatalf("RemoveRaw = %v, %v; want folder kept", removed, err)
+	}
+	movie, err := lib.Get("Up")
+	if err != nil || movie.Path != "" || movie.EncodedPath == "" {
+		t.Fatalf("after RemoveRaw = %+v, %v; want encode only", movie, err)
+	}
+}
