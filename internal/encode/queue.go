@@ -433,6 +433,26 @@ func (q *Queue) heldBy(id, worker string) *QueueItem {
 	return nil
 }
 
+// Stop puts an encode the user stopped back in the queue, held so that no
+// worker starts it again until the user releases it. A remote worker
+// holding it learns on its next heartbeat that the job was taken back.
+func (q *Queue) Stop(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.ID != id {
+			continue
+		}
+		if item.Status != StatusEncoding && item.Status != StatusPaused {
+			return errors.New("only a running encode can be stopped")
+		}
+		item.requeue()
+		item.Held = true
+		return q.persistence.Save(q.items)
+	}
+	return fmt.Errorf("no queue item %s", id)
+}
+
 // requeue makes item wait in the queue again from the start.
 func (item *QueueItem) requeue() {
 	item.Status = StatusQueued

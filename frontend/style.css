@@ -1769,3 +1769,38 @@ button.legend-chip:hover {
 .board-details .drop-after td {
   box-shadow: inset 0 -3px 0 var(--accent);
 }
+
+/* The update card, left of Settings: what to do, and the next version. */
+#btn-update {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 4px 12px;
+  border: 1px solid var(--accent2);
+  border-radius: 6px;
+  background: rgba(129, 199, 132, 0.12);
+  color: var(--text);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+#btn-update[hidden] {
+  display: none;
+}
+
+#btn-update:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+#btn-update .update-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+#btn-update .update-version {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent2);
+}

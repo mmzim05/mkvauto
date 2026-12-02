@@ -196,10 +196,12 @@ handleResult:
 				w.shouldDeleteCurrent = false
 				return
 			} else {
-				// Mark as failed (can be retried)
-				w.queue.Fail(item.ID, fmt.Errorf("cancelled by user"))
+				// Back to Queued, on hold until the user releases it.
+				if err := w.queue.Stop(item.ID); err != nil && w.logCh != nil {
+					w.logCh <- fmt.Sprintf("[encode:%s] Requeue stopped encode: %v", item.ID, err)
+				}
 				if w.logCh != nil {
-					w.logCh <- fmt.Sprintf("[encode:%s] Encoding cancelled: %s", item.ID, item.TitleName)
+					w.logCh <- fmt.Sprintf("[encode:%s] Encoding stopped, queued on hold: %s", item.ID, item.TitleName)
 				}
 				return
 			}

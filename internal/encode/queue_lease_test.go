@@ -208,3 +208,20 @@ func TestRetryRequeuesFailedItem(t *testing.T) {
 		t.Fatalf("claim after retry = %+v, want a, no error", item)
 	}
 }
+
+func TestStopRequeuesHeld(t *testing.T) {
+	q := leaseQueue(t, "a", "b")
+	q.Claim("w", "shire", time.Minute)
+	if err := q.Stop("a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Heartbeat("a", "w", "encoding", 50, time.Minute); !errors.Is(err, ErrNotYours) {
+		t.Fatalf("heartbeat after stop = %v, want ErrNotYours", err)
+	}
+	if item := q.Claim("w", "shire", time.Minute); item == nil || item.ID != "b" {
+		t.Fatalf("claim after stop = %+v, want b (a is held)", item)
+	}
+	if err := q.Stop("a"); err == nil {
+		t.Fatal("stopped an item that is not running")
+	}
+}

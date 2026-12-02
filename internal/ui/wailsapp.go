@@ -361,6 +361,12 @@ func (w *WailsApp) ClearCompleted() error {
 	return w.backend.ClearCompleted()
 }
 
+// StopQueueItem stops a running encode, here or on a worker, and puts it
+// back in the queue on hold.
+func (w *WailsApp) StopQueueItem(id string) error {
+	return w.backend.StopQueueItem(id)
+}
+
 // RetryQueueItem puts a failed or stopped encode back in the queue.
 func (w *WailsApp) RetryQueueItem(id string) error {
 	return w.backend.RetryQueueItem(id)

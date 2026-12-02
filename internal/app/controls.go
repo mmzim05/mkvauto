@@ -124,6 +124,30 @@ func (a *App) SetQueueItemHeld(id string, held bool) error {
 	return nil
 }
 
+// StopQueueItem stops a running encode and puts it back in the queue on
+// hold. This machine's encode is cancelled through its encoder, which then
+// requeues it; a remote worker's job is taken back at once (the worker
+// stops at its next heartbeat).
+func (a *App) StopQueueItem(id string) error {
+	for _, item := range a.queue.GetAll() {
+		if item.ID != id {
+			continue
+		}
+		if item.Worker == "" {
+			a.SendWorkerControl(encode.WorkerStop)
+			return nil
+		}
+		if err := a.queue.Stop(id); err != nil {
+			return err
+		}
+		a.recordLog(fmt.Sprintf("[encode:%s] Stopped on %s, queued on hold",
+			id, item.WorkerName))
+		a.emit("queue:update", map[string]interface{}{})
+		return nil
+	}
+	return fmt.Errorf("no queue item %s", id)
+}
+
 // RetryQueueItem puts a failed or stopped encode back in the queue.
 func (a *App) RetryQueueItem(id string) error {
 	if err := a.queue.Retry(id); err != nil {

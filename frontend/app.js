@@ -391,7 +391,7 @@ function renderQueueCard(item) {
         ? { name: 'resume', title: 'Resume encoding' }
         : { name: 'pause', title: 'Pause encoding' }
     );
-    actions.push({ name: 'stop', title: 'Stop encoding' });
+    actions.push({ name: 'stop', title: 'Stop: back to the queue, on hold' });
   }
   if (status === 'queued' && !item.worker) {
     actions.push({
@@ -822,8 +822,8 @@ function formatBytes(bytes) {
   return `${value.toFixed(value < 10 && unit > 0 ? 1 : 0)} ${units[unit]}`;
 }
 
-// The update button in the header: offer, download, then restart once the
-// running work is done. A system package or a source checkout only says a
+// The update card in the header, left of Settings: names the next version
+// and offers to download it, then restarts once the running work is done. A system package or a source checkout only says a
 // release is out and opens its page.
 let updateState = {};
 
@@ -837,12 +837,9 @@ function renderUpdate(update = {}) {
       : 'Pull and rebuild to update.';
   const looks = {
     available: self
-      ? [
-          `Update to ${update.version}`,
-          'Download it now: running rips and encodes go on'
-        ]
-      : [`${update.version} is out`, how],
-    downloading: [`Downloading ${update.version}\u2026`, ''],
+      ? ['Update available', 'Download it now: running rips and encodes go on']
+      : ['Update available', how],
+    downloading: ['Downloading\u2026', ''],
     installed: update.restarting
       ? [
           'Restarting after current work\u2026',
@@ -857,7 +854,8 @@ function renderUpdate(update = {}) {
   const look = looks[update.status];
   button.hidden = !look;
   if (!look) return;
-  button.textContent = look[0];
+  button.innerHTML = `<span class="update-label">${escapeHTML(look[0])}</span>
+    <span class="update-version">v${escapeHTML(update.version || '')}</span>`;
   button.title = look[1];
   button.disabled = update.status === 'downloading' || !!update.restarting;
 }
@@ -1813,7 +1811,7 @@ async function cardAction(kind, id, action) {
     } else if (kind === 'encode') {
       if (action === 'pause') await go()?.PauseEncode();
       if (action === 'resume') await go()?.ResumeEncode();
-      if (action === 'stop') await go()?.StopEncode();
+      if (action === 'stop') await go()?.StopQueueItem(id);
       if (action === 'delete') await go()?.RemoveQueueItem(id);
       if (action === 'retry') await go()?.RetryQueueItem(id);
       if (action === 'hold') await go()?.SetQueueItemHeld(id, true);
