@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
@@ -23,7 +24,8 @@ import (
 //     an extra track holding only the captions the disc flags as forced,
 //     made default and forced, so the translations show by themselves;
 //   - a film whose disc has a short forced-only track without forced flags
-//     shows that track;
+//     (its captions repeat lines of the full track, at the same moments;
+//     a trivia track's do not) shows that track;
 //   - a track that only describes sounds is never shown by default: its
 //     film's dialogue is subtitled in the picture (Passion's English track
 //     is "[sharp thud]" and the like).
@@ -36,8 +38,14 @@ import (
 const (
 	subtitleLanguage = "eng"
 	// forcedTrackShare: a subtitleLanguage track with at most this share of
-	// the fullest one's captions is a forced-only track.
+	// the fullest one's captions is a forced-only track, if at least
+	// repeatShare of its captions start within repeatWindow of one of the
+	// fullest track (a forced-only track repeats its foreign-dialogue
+	// lines). Measured: Avatar's unflagged fra/spa forced tracks 95% and
+	// 100%; Flyboys' pop-up trivia track, which must not show, 13%.
 	forcedTrackShare = 0.2
+	repeatShare      = 0.8
+	repeatWindow     = 500 * time.Millisecond
 	subtitleTimeout  = 30 * time.Minute
 )
 
@@ -81,6 +89,8 @@ type SubtitleTrack struct {
 	Codec    string `json:"codec"`
 	Captions int    `json:"captions"` // counted for PGS tracks only
 	Forced   int    `json:"forced"`   // captions flagged forced
+	// Starts is when each counted caption starts.
+	Starts []time.Duration `json:"-"`
 	// SoundOnly: its captions only describe sounds (known from OCR).
 	SoundOnly bool `json:"sound_only,omitempty"`
 	// OCR says how the track was read into Text (all captions) and
@@ -181,6 +191,7 @@ func readTrack(ctx context.Context, sup string, ocr *subtitle.Options,
 		result, err := subtitle.Convert(ctx, file, *ocr, progress)
 		if err == nil {
 			track.Captions, track.Forced = result.Captions, result.Forced
+			track.Starts = result.Starts
 			track.SoundOnly = result.SoundOnly
 			track.Text, track.ForcedText = result.ASS, result.ForcedASS
 			track.OCR = result.Describe()
@@ -200,6 +211,7 @@ func readTrack(ctx context.Context, sup string, ocr *subtitle.Options,
 	}
 	track.Captions = len(captions)
 	for _, caption := range captions {
+		track.Starts = append(track.Starts, caption.Start)
 		if caption.Forced {
 			track.Forced++
 		}
@@ -254,7 +266,8 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 		for index, track := range a.Subtitles {
 			if index != fullest && track.Language == subtitleLanguage &&
 				track.Captions > 0 && !track.SoundOnly &&
-				float64(track.Captions) <= forcedTrackShare*float64(a.Subtitles[fullest].Captions) {
+				float64(track.Captions) <= forcedTrackShare*float64(a.Subtitles[fullest].Captions) &&
+				repeats(track, a.Subtitles[fullest]) {
 				s.SubtitleDefault = index + 1
 				s.Reasons = append(s.Reasons, fmt.Sprintf(
 					"English track %d has %d captions against %d: a forced-only track, shown by default",
@@ -266,6 +279,25 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 		s.Reasons = append(s.Reasons, "no forced English captions: all subtitle tracks kept, none shown by default")
 	}
 	addTextSubtitles(a, s)
+}
+
+// repeats reports whether most captions of short start with one of full:
+// a forced-only track does, a trivia or commentary track does not.
+func repeats(short, full SubtitleTrack) bool {
+	if len(short.Starts) == 0 {
+		return false
+	}
+	matched := 0
+	for _, start := range short.Starts {
+		// full.Starts is in order: find the first at or after start-window.
+		i := sort.Search(len(full.Starts), func(i int) bool {
+			return full.Starts[i] >= start-repeatWindow
+		})
+		if i < len(full.Starts) && full.Starts[i] <= start+repeatWindow {
+			matched++
+		}
+	}
+	return float64(matched) >= repeatShare*float64(len(short.Starts))
 }
 
 // addTextSubtitles adds a text track for every subtitle track OCR read,

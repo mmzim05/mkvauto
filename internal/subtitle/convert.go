@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Options says how Convert reads subtitles.
@@ -32,6 +33,8 @@ type Result struct {
 	ForcedASS string
 	Captions  int
 	Forced    int
+	// Starts is when each caption starts.
+	Starts []time.Duration
 	// SoundOnly: the captions only describe sounds (see soundOnly).
 	SoundOnly bool
 	// Engines names what read the text; Notes says what was missing.
@@ -72,6 +75,7 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 	var lines []line
 	var owners []int // the caption of each line
 	for index, caption := range captions {
+		result.Starts = append(result.Starts, caption.Start)
 		if caption.Forced {
 			result.Forced++
 		}

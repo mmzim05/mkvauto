@@ -3,6 +3,7 @@ package profile
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChooseSubtitles(t *testing.T) {
@@ -11,6 +12,14 @@ func TestChooseSubtitles(t *testing.T) {
 			Captions: captions, Forced: forced}
 	}
 	french := SubtitleTrack{Language: "fra", Codec: "hdmv_pgs_subtitle"}
+	// timed gives a track captions every step, from first on.
+	timed := func(track SubtitleTrack, first, step time.Duration) SubtitleTrack {
+		for i := 0; i < track.Captions; i++ {
+			track.Starts = append(track.Starts, first+time.Duration(i)*step)
+		}
+		return track
+	}
+	full := timed(english(1500, 0), 0, 4*time.Second)
 	cases := []struct {
 		name                 string
 		audio                string
@@ -24,8 +33,11 @@ func TestChooseSubtitles(t *testing.T) {
 			[]SubtitleTrack{english(1900, 0), french, english(1950, 120)},
 			0, 3, "--subtitle 1,2,3,3 --subtitle-forced=4 --subtitle-default=4"},
 		{"short English track is forced-only", "eng",
-			[]SubtitleTrack{english(1500, 0), english(90, 0)},
+			[]SubtitleTrack{full, timed(english(90, 0), 100*time.Second, 40*time.Second)},
 			2, 0, "--subtitle 1,2 --subtitle-default=2"},
+		{"short track of other lines (trivia) is not forced-only", "eng",
+			[]SubtitleTrack{full, timed(english(63, 0), 33*time.Second+2*time.Second, 90*time.Second)},
+			0, 0, "--all-subtitles"},
 		{"English film, no foreign parts", "eng",
 			[]SubtitleTrack{english(1257, 0), english(807, 0)}, 0, 0, "--all-subtitles"},
 		{"no English subtitles", "eng", []SubtitleTrack{french}, 0, 0, "--all-subtitles"},
