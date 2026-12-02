@@ -2301,6 +2301,7 @@ function setupEvents() {
     refreshStorage();
   });
 
+  on('vision:update', refreshVisionModel);
   on('queue:update', () => {
     refreshQueue();
   });
@@ -2726,7 +2727,8 @@ function setupControls() {
         discordWebhook: document.getElementById('setting-discord').value.trim(),
         ntfyURL: document.getElementById('setting-ntfy-url').value.trim(),
         tmdbEnabled: document.getElementById('setting-tmdb-enabled').checked,
-        tmdbAPIKey: document.getElementById('setting-tmdb-key').value.trim()
+        tmdbAPIKey: document.getElementById('setting-tmdb-key').value.trim(),
+        ...visionForm()
       };
       try {
         await go()?.UpdateAllSettings(s);
@@ -2750,7 +2752,12 @@ function setupControls() {
           discordWebhook: s.discordWebhook,
           ntfyURL: s.ntfyURL,
           tmdbEnabled: s.tmdbEnabled,
-          tmdbAPIKey: s.tmdbAPIKey
+          tmdbAPIKey: s.tmdbAPIKey,
+          subtitleOCR: s.subtitleOCR,
+          vision: s.vision,
+          visionURL: s.visionURL,
+          visionModel: s.visionModel,
+          visionAPIKey: s.visionAPIKey
         };
         hideModal();
         appendLog('Settings saved.');
@@ -2761,6 +2768,8 @@ function setupControls() {
   document
     .getElementById('btn-cancel-settings')
     .addEventListener('click', hideModal);
+  setupVisionControls();
+  setupSettingsTabs();
 
   // Preset manager
   document
@@ -2833,7 +2842,169 @@ function openSettingsModal() {
   document.getElementById('setting-tmdb-enabled').checked =
     c.tmdbEnabled || false;
   document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || '';
+  document.getElementById('setting-subtitle-ocr').checked =
+    c.subtitleOCR ?? true;
+  document.getElementById('setting-vision').value = c.vision || 'off';
+  document.getElementById('setting-vision-url').value = c.visionURL || '';
+  document.getElementById('setting-vision-model').value = c.visionModel || '';
+  document.getElementById('setting-vision-key').value = c.visionAPIKey || '';
+  document.getElementById('vision-test-result').textContent = '';
+  showVisionFields();
+  refreshVisionModel();
+  selectSettingsTab(state.settingsTab || 'library');
   showModal('modal-settings');
+}
+
+// ---- Settings tabs ----
+
+// selectSettingsTab shows the sections of one settings tab.
+function selectSettingsTab(name) {
+  state.settingsTab = name;
+  document.querySelectorAll('.settings-tabs [role="tab"]').forEach(tab => {
+    const selected = tab.dataset.tab === name;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  });
+  document.querySelectorAll('.settings-section[data-tab]').forEach(panel => {
+    panel.hidden = panel.dataset.tab !== name;
+  });
+  document.querySelector('#modal-settings .settings-body').scrollTop = 0;
+}
+
+// setupSettingsTabs switches tabs on click, and with the arrow keys as
+// tab lists do.
+function setupSettingsTabs() {
+  const tabs = [...document.querySelectorAll('.settings-tabs [role="tab"]')];
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => selectSettingsTab(tab.dataset.tab));
+    tab.addEventListener('keydown', event => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const next = tabs[(index + step + tabs.length) % tabs.length];
+      selectSettingsTab(next.dataset.tab);
+      next.focus();
+    });
+  });
+}
+
+// ---- Vision model (Settings > Subtitles) ----
+
+// visionForm reads the subtitle settings from the form.
+function visionForm() {
+  return {
+    subtitleOCR: document.getElementById('setting-subtitle-ocr').checked,
+    vision: document.getElementById('setting-vision').value,
+    visionURL: document.getElementById('setting-vision-url').value.trim(),
+    visionModel: document.getElementById('setting-vision-model').value.trim(),
+    visionAPIKey: document.getElementById('setting-vision-key').value.trim()
+  };
+}
+
+// showVisionFields shows the fields of the chosen vision model.
+function showVisionFields() {
+  const mode = document.getElementById('setting-vision').value;
+  document
+    .getElementById('vision-local')
+    .classList.toggle('hidden', mode !== 'local');
+  document
+    .getElementById('vision-server')
+    .classList.toggle('hidden', mode !== 'server');
+  document
+    .getElementById('vision-test-row')
+    .classList.toggle('hidden', mode === 'off');
+}
+
+// gigabytes formats a size in bytes for the download text.
+function gigabytes(bytes) {
+  return (bytes / 1e9).toFixed(1) + ' GB';
+}
+
+// refreshVisionModel shows whether the local model is downloaded, and
+// how far a download is.
+async function refreshVisionModel() {
+  let model;
+  try {
+    model = await go()?.GetVisionModel();
+  } catch (e) {
+    document.getElementById('vision-local-status').textContent = String(e);
+    return;
+  }
+  if (!model) return;
+  const status = document.getElementById('vision-local-status');
+  const bar = document.getElementById('vision-progress');
+  if (model.downloading) {
+    status.textContent =
+      `Downloading GLM-OCR and llama.cpp: ${gigabytes(model.done)} of ` +
+      `${gigabytes(model.size)}`;
+  } else if (model.installed) {
+    status.textContent = `Downloaded (${gigabytes(model.size)}) in ${model.folder}`;
+  } else {
+    status.textContent =
+      `GLM-OCR (MIT licence) runs on llama.cpp: ${gigabytes(model.size)} ` +
+      'to download. It uses the graphics card when it can.';
+  }
+  if (model.error)
+    status.textContent += ` Last download failed: ${model.error}`;
+  bar.classList.toggle('hidden', !model.downloading);
+  bar.value = model.size ? model.done / model.size : 0;
+  document
+    .getElementById('btn-vision-download')
+    .classList.toggle('hidden', model.downloading || model.installed);
+  document
+    .getElementById('btn-vision-cancel')
+    .classList.toggle('hidden', !model.downloading);
+  document
+    .getElementById('btn-vision-remove')
+    .classList.toggle('hidden', model.downloading || !model.installed);
+}
+
+// setupVisionControls wires the vision model's buttons.
+function setupVisionControls() {
+  const run = action => async () => {
+    try {
+      await action();
+    } catch (e) {
+      appendLog('Vision model: ' + e);
+    }
+    refreshVisionModel();
+  };
+  document
+    .getElementById('setting-vision')
+    .addEventListener('change', showVisionFields);
+  document.getElementById('btn-vision-download').addEventListener(
+    'click',
+    run(() => go()?.DownloadVisionModel())
+  );
+  document.getElementById('btn-vision-cancel').addEventListener(
+    'click',
+    run(() => go()?.CancelVisionDownload())
+  );
+  document.getElementById('btn-vision-remove').addEventListener(
+    'click',
+    run(() => go()?.RemoveVisionModel())
+  );
+  document
+    .getElementById('btn-vision-test')
+    .addEventListener('click', async () => {
+      const result = document.getElementById('vision-test-result');
+      const form = visionForm();
+      result.textContent = 'Reading a sample line...';
+      try {
+        const test = await go()?.TestVision(
+          form.vision,
+          form.visionURL,
+          form.visionModel,
+          form.visionAPIKey
+        );
+        result.textContent =
+          test.read.trim() === test.want
+            ? `Works: it read "${test.read.trim()}".`
+            : `It read "${test.read.trim()}" (the line says "${test.want}").`;
+      } catch (e) {
+        result.textContent = 'Failed: ' + e;
+      }
+    });
 }
 
 // ---- Init ----

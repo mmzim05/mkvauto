@@ -60,6 +60,7 @@ type App struct {
 	activeDrivesMu sync.Mutex
 	power          powerPlan
 	update         updater
+	vision         visionModel
 	drivesMu       sync.Mutex
 	drives         map[string]bool // connected optical drives (watchDrives)
 	interactionMu  sync.Mutex
@@ -308,8 +309,29 @@ func (a *App) SendSettings(skipPrompt, defaultTranscode bool) {
 	}
 }
 
+// GetQueueItems returns the queue for the page. The settings' bulky parts
+// (text subtitles, grain table) stay behind: the page does not show them
+// and refetches the queue on every update.
 func (a *App) GetQueueItems() []*encode.QueueItem {
-	return a.queue.GetAll()
+	items := a.queue.GetAll()
+	for index, item := range items {
+		if item.Settings == nil ||
+			len(item.Settings.TextSubtitles) == 0 && item.Settings.GrainTable == "" {
+			continue
+		}
+		light := *item
+		settings := *item.Settings
+		settings.GrainTable = ""
+		settings.TextSubtitles = make([]profile.TextSubtitle,
+			len(item.Settings.TextSubtitles))
+		for track, text := range item.Settings.TextSubtitles {
+			text.ASS = ""
+			settings.TextSubtitles[track] = text
+		}
+		light.Settings = &settings
+		items[index] = &light
+	}
+	return items
 }
 
 // lib is the Jellyfin movie library under encoded_dir.
@@ -388,6 +410,9 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.TMDB.Enabled = s.TMDBEnabled
 	a.config.TMDB.APIKey = s.TMDBAPIKey
 	a.tmdbClient = newTMDBClient(a.config)
+	a.config.Subtitles = config.SubtitlesConfig{OCR: s.SubtitleOCR,
+		Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
+		VisionAPIKey: s.VisionAPIKey}
 }
 
 // newTMDBClient returns nil when TMDB lookups are off or have no key.

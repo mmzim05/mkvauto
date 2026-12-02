@@ -2,15 +2,15 @@ package profile
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/mmzim/mkvauto/internal/subtitle"
 )
 
 // Subtitles are chosen for a viewer who speaks and reads subtitleLanguage:
@@ -23,10 +23,16 @@ import (
 //     an extra track holding only the captions the disc flags as forced,
 //     made default and forced, so the translations show by themselves;
 //   - a film whose disc has a short forced-only track without forced flags
-//     shows that track.
+//     shows that track;
+//   - a track that only describes sounds is never shown by default: its
+//     film's dialogue is subtitled in the picture (Passion's English track
+//     is "[sharp thud]" and the like).
 //
 // Blu-ray subtitles (PGS) flag forced captions inside the stream, so the
-// captions are counted from the stream itself.
+// captions are counted from the stream itself. With OCR on, each English
+// PGS track is also read into a text track (internal/subtitle), which
+// takes the default over the picture track it was read from; the picture
+// tracks all stay.
 const (
 	subtitleLanguage = "eng"
 	// forcedTrackShare: a subtitleLanguage track with at most this share of
@@ -35,12 +41,53 @@ const (
 	subtitleTimeout  = 30 * time.Minute
 )
 
+// VisionLender lends a vision model for one conversion and returns how
+// to give it back (subtitle.Options.Vision).
+type VisionLender func(ctx context.Context) (subtitle.Vision, func() error, error)
+
+type visionKey struct{}
+
+// WithVision lends the subtitle reading of a detection a vision model
+// that only this machine has (the downloaded local model); a server for
+// every worker goes in Hints.Vision instead.
+func WithVision(ctx context.Context, lend VisionLender) context.Context {
+	return context.WithValue(ctx, visionKey{}, lend)
+}
+
+// ocrOptions says how a detection reads subtitles into text: nil when it
+// does not, else under the detection's core limit (see WithCores), with
+// the vision model of the hints or of ctx.
+func ocrOptions(ctx context.Context, hints Hints) *subtitle.Options {
+	if !hints.ReadSubtitles {
+		return nil
+	}
+	cores, _ := ctx.Value(coresKey{}).(int)
+	options := &subtitle.Options{Threads: cores}
+	if lend, ok := ctx.Value(visionKey{}).(VisionLender); ok {
+		options.Vision = lend
+	}
+	if hints.Vision != nil && hints.Vision.URL != "" {
+		server := *hints.Vision
+		options.Vision = func(context.Context) (subtitle.Vision, func() error, error) {
+			return server, func() error { return nil }, nil
+		}
+	}
+	return options
+}
+
 // SubtitleTrack is one subtitle track of a film, in the source's order.
 type SubtitleTrack struct {
 	Language string `json:"language"`
 	Codec    string `json:"codec"`
 	Captions int    `json:"captions"` // counted for PGS tracks only
 	Forced   int    `json:"forced"`   // captions flagged forced
+	// SoundOnly: its captions only describe sounds (known from OCR).
+	SoundOnly bool `json:"sound_only,omitempty"`
+	// OCR says how the track was read into Text (all captions) and
+	// ForcedText (only the forced ones), or why it was not.
+	OCR        string `json:"ocr,omitempty"`
+	Text       string `json:"-"`
+	ForcedText string `json:"-"`
 }
 
 type streamsOut struct {
@@ -59,8 +106,10 @@ type streamsOut struct {
 
 // analyzeTracks reads the film's audio language (its default track's, else
 // its first) and its subtitle tracks, counting the captions of the
-// subtitleLanguage PGS tracks in one pass over the file.
-func analyzeTracks(ctx context.Context, path string) (audioLanguage string,
+// subtitleLanguage PGS tracks in one pass over the file, and reads them
+// into text when ocr is set. progress reports the share read.
+func analyzeTracks(ctx context.Context, path string, ocr *subtitle.Options,
+	progress func(done float64)) (audioLanguage string,
 	tracks []SubtitleTrack, err error) {
 	out, err := run(ctx, 30*time.Second, "ffprobe", "-v", "error",
 		"-show_entries", "stream=index,codec_type,codec_name:stream_tags=language:"+
@@ -108,72 +157,72 @@ func analyzeTracks(ctx context.Context, path string) (audioLanguage string,
 		return "", nil, fmt.Errorf("extract subtitles: %w", err)
 	}
 	for position, at := range countedAt {
-		file, err := os.Open(filepath.Join(dir, fmt.Sprintf("%d.sup", position)))
-		if err != nil {
-			return "", nil, fmt.Errorf("read subtitles: %w", err)
+		sup := filepath.Join(dir, fmt.Sprintf("%d.sup", position))
+		share := func(done float64) {
+			progress((float64(position) + done) / float64(len(countedAt)))
 		}
-		tracks[at].Captions, tracks[at].Forced, err = countCaptions(file)
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return "", nil, fmt.Errorf("read subtitles: %w", err)
+		if err := readTrack(ctx, sup, ocr, &tracks[at], share); err != nil {
+			return "", nil, err
 		}
 	}
 	return audioLanguage, tracks, nil
 }
 
-// countCaptions counts the captions shown by a PGS (.sup) stream and how
-// many of them are forced. A caption is a presentation composition segment
-// with at least one object; an object's forced flag is bit 0x40 of its
-// flags byte.
-func countCaptions(sup io.Reader) (shown, forced int, err error) {
-	header := make([]byte, 13)
-	for {
-		if _, err := io.ReadFull(sup, header); err != nil {
-			if errors.Is(err, io.EOF) {
-				return shown, forced, nil
-			}
-			return shown, forced, fmt.Errorf("pgs segment header: %w", err)
+// readTrack counts the captions of a PGS file and, with ocr, reads them
+// into text. Failed OCR keeps the count and says why in track.OCR.
+func readTrack(ctx context.Context, sup string, ocr *subtitle.Options,
+	track *SubtitleTrack, progress func(done float64)) error {
+	file, err := os.Open(sup)
+	if err != nil {
+		return fmt.Errorf("read subtitles: %w", err)
+	}
+	defer file.Close()
+	if ocr != nil {
+		result, err := subtitle.Convert(ctx, file, *ocr, progress)
+		if err == nil {
+			track.Captions, track.Forced = result.Captions, result.Forced
+			track.SoundOnly = result.SoundOnly
+			track.Text, track.ForcedText = result.ASS, result.ForcedASS
+			track.OCR = result.Describe()
+			return nil
 		}
-		if header[0] != 'P' || header[1] != 'G' {
-			return shown, forced, errors.New("not a PGS stream")
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		body := make([]byte, binary.BigEndian.Uint16(header[11:13]))
-		if _, err := io.ReadFull(sup, body); err != nil {
-			return shown, forced, fmt.Errorf("pgs segment: %w", err)
-		}
-		const presentation = 0x16
-		if header[10] != presentation || len(body) < 11 || body[10] == 0 {
-			continue
-		}
-		shown++
-		offset := 11
-		for object := 0; object < int(body[10]) && offset+8 <= len(body); object++ {
-			flags := body[offset+3]
-			if flags&0x40 != 0 {
-				forced++
-				break
-			}
-			offset += 8
-			if flags&0x80 != 0 { // cropped: four more fields
-				offset += 8
-			}
+		track.OCR = "not read: " + err.Error()
+		if _, err := file.Seek(0, 0); err != nil {
+			return fmt.Errorf("read subtitles: %w", err)
 		}
 	}
+	captions, err := subtitle.ReadPGS(file)
+	if err != nil {
+		return fmt.Errorf("read subtitles: %w", err)
+	}
+	track.Captions = len(captions)
+	for _, caption := range captions {
+		if caption.Forced {
+			track.Forced++
+		}
+	}
+	return nil
 }
 
-// chooseSubtitles sets which subtitle track shows by default, and adds a
-// forced-only track when the disc flags forced captions (see above).
+// chooseSubtitles sets which subtitle track shows by default, adds a
+// forced-only track when the disc flags forced captions, and adds the
+// text tracks OCR read (see above).
 func chooseSubtitles(a *Analysis, s *Settings) {
 	s.AudioLanguage = a.AudioLanguage
 	s.SubtitleTracks = make([]string, len(a.Subtitles))
 	for index, track := range a.Subtitles {
 		s.SubtitleTracks[index] = track.Language
 	}
-	fullest, mostForced := -1, -1
+	fullest, mostForced, soundOnly := -1, -1, -1
 	for index, track := range a.Subtitles {
 		if track.Language != subtitleLanguage || track.Captions == 0 {
+			continue
+		}
+		if track.SoundOnly {
+			soundOnly = index
 			continue
 		}
 		if fullest < 0 || track.Captions > a.Subtitles[fullest].Captions {
@@ -185,6 +234,10 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 		}
 	}
 	switch {
+	case fullest < 0 && soundOnly >= 0:
+		s.Reasons = append(s.Reasons, fmt.Sprintf(
+			"English track %d only describes sounds (the dialogue is subtitled in the picture): all subtitle tracks kept, none shown by default",
+			soundOnly+1))
 	case fullest < 0:
 		s.Reasons = append(s.Reasons, "no English Blu-ray subtitles: all subtitle tracks kept, none shown by default")
 	case a.AudioLanguage != "" && a.AudioLanguage != subtitleLanguage:
@@ -200,15 +253,49 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 	default:
 		for index, track := range a.Subtitles {
 			if index != fullest && track.Language == subtitleLanguage &&
-				track.Captions > 0 &&
+				track.Captions > 0 && !track.SoundOnly &&
 				float64(track.Captions) <= forcedTrackShare*float64(a.Subtitles[fullest].Captions) {
 				s.SubtitleDefault = index + 1
 				s.Reasons = append(s.Reasons, fmt.Sprintf(
 					"English track %d has %d captions against %d: a forced-only track, shown by default",
 					index+1, track.Captions, a.Subtitles[fullest].Captions))
+				addTextSubtitles(a, s)
 				return
 			}
 		}
 		s.Reasons = append(s.Reasons, "no forced English captions: all subtitle tracks kept, none shown by default")
 	}
+	addTextSubtitles(a, s)
+}
+
+// addTextSubtitles adds a text track for every subtitle track OCR read,
+// and a forced-only one for the forced captions that get a track of
+// their own. The text track of the planned default takes the default
+// from its picture track.
+func addTextSubtitles(a *Analysis, s *Settings) {
+	for index, track := range a.Subtitles {
+		if track.OCR != "" {
+			s.Reasons = append(s.Reasons, fmt.Sprintf(
+				"subtitle track %d: %s", index+1, track.OCR))
+		}
+		if track.Text == "" {
+			continue
+		}
+		s.TextSubtitles = append(s.TextSubtitles, TextSubtitle{
+			Source: index + 1, Language: track.Language, ASS: track.Text})
+		if s.SubtitleDefault == index+1 {
+			s.SubtitleDefault, s.TextDefault = 0, len(s.TextSubtitles)
+		}
+	}
+	if s.SubtitleForcedFrom == 0 {
+		return
+	}
+	track := a.Subtitles[s.SubtitleForcedFrom-1]
+	if track.ForcedText == "" {
+		return
+	}
+	s.TextSubtitles = append(s.TextSubtitles, TextSubtitle{
+		Source: s.SubtitleForcedFrom, Language: track.Language, Forced: true,
+		ASS: track.ForcedText})
+	s.SubtitleForcedFrom, s.TextDefault = 0, len(s.TextSubtitles)
 }

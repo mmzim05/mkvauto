@@ -56,6 +56,7 @@ func RunChecks(opts CheckOptions) []Check {
 		programCheck("makemkv", "MakeMKV", opts.MakeMKV, distro, false),
 		programCheck("handbrake", "HandBrake", opts.HandBrake, distro, canFix),
 		ffmpegCheck(distro, canFix),
+		tesseractCheck(distro, canFix),
 		moduleCheck(canFix),
 	}
 	return append(checks, driveChecks(opts.Drives)...)
@@ -95,6 +96,27 @@ func ffmpegCheck(d distroInfo, canFix bool) Check {
 	c.Detail = "ffmpeg and ffprobe are needed to inspect movies"
 	c.Fix = d.installHint("ffmpeg")
 	c.CanFix = canFix && d.packageCommand("ffmpeg") != nil
+	return c
+}
+
+// tesseractCheck covers Tesseract and its English data, one of the two
+// OCR engines that read picture subtitles into text. Without it the other
+// engine (PP-OCR, downloaded on first use) reads them alone.
+func tesseractCheck(d distroInfo, canFix bool) Check {
+	c := Check{ID: "tesseract",
+		Name: "Tesseract (reads picture subtitles into text)"}
+	out, err := exec.Command("tesseract", "--list-langs").Output()
+	switch {
+	case err != nil:
+		c.Detail = "not installed: subtitles are read with one OCR engine instead of two"
+	case !regexp.MustCompile(`(?m)^eng$`).Match(out):
+		c.Detail = "the English language data is missing"
+	default:
+		c.OK, c.Detail = true, "found, with English"
+		return c
+	}
+	c.Fix = d.installHint("tesseract")
+	c.CanFix = canFix && d.packageCommand("tesseract") != nil
 	return c
 }
 
@@ -195,7 +217,7 @@ func FixCheck(id string, opts CheckOptions) error {
 	case id == "sg":
 		return pkexec("sh", "-c",
 			"modprobe sg && printf 'sg\\n' > "+sgConfPath)
-	case id == "handbrake" || id == "ffmpeg":
+	case id == "handbrake" || id == "ffmpeg" || id == "tesseract":
 		cmd := d.packageCommand(id)
 		if cmd == nil {
 			return fmt.Errorf("no automatic install for %s on this system", id)
@@ -311,24 +333,31 @@ func (d distroInfo) is(names ...string) bool {
 // the distribution's own repositories, or nil if there is none. MakeMKV is
 // not in them, so it is never installed this way.
 func (d distroInfo) packageCommand(id string) []string {
-	var arch, debian, fedora, suse string
+	var arch, debian, fedora, suse []string
 	switch id {
 	case "handbrake":
-		arch, debian, fedora, suse = "handbrake-cli", "handbrake-cli", "HandBrake-cli", "HandBrake-cli"
+		arch, debian = []string{"handbrake-cli"}, []string{"handbrake-cli"}
+		fedora, suse = []string{"HandBrake-cli"}, []string{"HandBrake-cli"}
 	case "ffmpeg":
-		arch, debian, fedora, suse = "ffmpeg", "ffmpeg", "ffmpeg-free", "ffmpeg"
+		arch, debian = []string{"ffmpeg"}, []string{"ffmpeg"}
+		fedora, suse = []string{"ffmpeg-free"}, []string{"ffmpeg"}
+	case "tesseract":
+		arch = []string{"tesseract", "tesseract-data-eng"}
+		debian = []string{"tesseract-ocr", "tesseract-ocr-eng"}
+		fedora = []string{"tesseract", "tesseract-langpack-eng"}
+		suse = []string{"tesseract-ocr", "tesseract-ocr-traineddata-english"}
 	default:
 		return nil
 	}
 	switch {
 	case d.is("arch"):
-		return []string{"pacman", "-S", "--needed", "--noconfirm", arch}
+		return append([]string{"pacman", "-S", "--needed", "--noconfirm"}, arch...)
 	case d.is("debian", "ubuntu"):
-		return []string{"apt-get", "install", "-y", debian}
+		return append([]string{"apt-get", "install", "-y"}, debian...)
 	case d.is("fedora", "rhel"):
-		return []string{"dnf", "install", "-y", fedora}
+		return append([]string{"dnf", "install", "-y"}, fedora...)
 	case d.is("suse", "opensuse"):
-		return []string{"zypper", "--non-interactive", "install", suse}
+		return append([]string{"zypper", "--non-interactive", "install"}, suse...)
 	}
 	return nil
 }

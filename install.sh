@@ -41,6 +41,8 @@ install_dependencies() {
     go             # builds mkvauto
     handbrake-cli  # encodes
     ffmpeg         # inspects movies to pick encoder settings
+    tesseract      # reads picture subtitles into text (with PP-OCR)
+    tesseract-data-eng
     git
     base-devel
     webkit2gtk-4.1 # the desktop window
@@ -113,7 +115,8 @@ pkgdesc="Automated MakeMKV ripping and HandBrake encoding"
 arch=('x86_64')
 url="https://github.com/mmzim05/mkvauto"
 license=('MIT')
-depends=('makemkv' 'handbrake-cli' 'ffmpeg' 'webkit2gtk-4.1')
+depends=('makemkv' 'handbrake-cli' 'ffmpeg' 'webkit2gtk-4.1'
+  'tesseract' 'tesseract-data-eng')
 makedepends=('go' 'cargo' 'clang' 'git')
 
 build() {

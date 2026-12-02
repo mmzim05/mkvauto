@@ -22,6 +22,7 @@ type Config struct {
 	SkipEncoding   SkipEncodingConfig    `mapstructure:"skip_encoding"`
 	Transcode      TranscodePromptConfig `mapstructure:"transcode"`
 	Mounts         []network.MountConfig `mapstructure:"mounts"`
+	Subtitles      SubtitlesConfig       `mapstructure:"subtitles"`
 	// WorkerListen is where encode workers connect (default ":8081",
 	// "off" to turn the worker API off).
 	WorkerListen string `mapstructure:"worker_listen"`
@@ -31,6 +32,27 @@ type Config struct {
 	// MKVAUTO_LISTEN wins over it.
 	WebListen string `mapstructure:"web_listen"`
 }
+
+// SubtitlesConfig says how picture subtitles are read into text tracks
+// (internal/subtitle).
+type SubtitlesConfig struct {
+	// OCR reads English picture subtitles into text tracks (default on).
+	OCR bool `mapstructure:"ocr"`
+	// Vision is the vision model that settles the lines the OCR engines
+	// read differently: VisionOff, VisionLocal (GLM-OCR, downloaded from
+	// the settings) or VisionServer (an OpenAI-compatible server).
+	Vision       string `mapstructure:"vision"`
+	VisionURL    string `mapstructure:"vision_url"`
+	VisionModel  string `mapstructure:"vision_model"`
+	VisionAPIKey string `mapstructure:"vision_api_key"`
+}
+
+// Vision model choices (SubtitlesConfig.Vision); empty means off.
+const (
+	VisionOff    = "off"
+	VisionLocal  = "local"
+	VisionServer = "server"
+)
 
 // TranscodePromptConfig controls whether the Y/N transcode question is shown.
 type TranscodePromptConfig struct {
@@ -109,6 +131,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("thresholds.main_feature_size_tolerance_gb", 0.1)
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
+	v.SetDefault("subtitles.ocr", true)
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("failed to read config: %w", err)
@@ -256,6 +279,11 @@ type AllSettings struct {
 	NtfyURL        string   `json:"ntfyURL"`
 	TMDBEnabled    bool     `json:"tmdbEnabled"`
 	TMDBAPIKey     string   `json:"tmdbAPIKey"`
+	SubtitleOCR    bool     `json:"subtitleOCR"`
+	Vision         string   `json:"vision"`
+	VisionURL      string   `json:"visionURL"`
+	VisionModel    string   `json:"visionModel"`
+	VisionAPIKey   string   `json:"visionAPIKey"`
 }
 
 // WriteLocalCores saves how many cores this machine's encoder uses
@@ -297,6 +325,11 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("ntfy_url", s.NtfyURL)
 	v.Set("tmdb.enabled", s.TMDBEnabled)
 	v.Set("tmdb.api_key", s.TMDBAPIKey)
+	v.Set("subtitles.ocr", s.SubtitleOCR)
+	v.Set("subtitles.vision", s.Vision)
+	v.Set("subtitles.vision_url", s.VisionURL)
+	v.Set("subtitles.vision_model", s.VisionModel)
+	v.Set("subtitles.vision_api_key", s.VisionAPIKey)
 
 	return v.WriteConfig()
 }

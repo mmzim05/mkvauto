@@ -71,6 +71,20 @@ handbrake:
     audio_languages: ["eng"]
     subtitle_languages: ["eng"]
 
+# Subtitles: English Blu-ray picture subtitles (PGS) are read into text
+# tracks with Tesseract and PP-OCR (downloaded on first use); the picture
+# tracks are kept.
+subtitles:
+  ocr: true
+  # vision checks the lines the two OCR engines read differently:
+  #   off, local (GLM-OCR, downloaded from the settings: 1.5 GB) or
+  #   server (an OpenAI-compatible server: Ollama, LM Studio, a cloud API;
+  #   it receives pictures of the subtitle lines).
+  vision: off
+  # vision_url: "http://localhost:11434/v1"
+  # vision_model: "qwen3-vl:2b"
+  # vision_api_key: ""
+
 # Skip encoding (rip-only mode) per disc type.
 # When true, ripped files are saved to raw_dir but NOT added to the
 # transcoding queue. Useful if you want to keep lossless MKV files.

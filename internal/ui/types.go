@@ -51,6 +51,13 @@ type ConfigInfo struct {
 	// Transcode prompt
 	SkipPrompt bool `json:"skipPrompt"`
 
+	// Subtitles read into text (OCR) and the vision model
+	SubtitleOCR  bool   `json:"subtitleOCR"`
+	Vision       string `json:"vision"`
+	VisionURL    string `json:"visionURL"`
+	VisionModel  string `json:"visionModel"`
+	VisionAPIKey string `json:"visionAPIKey"`
+
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`
 	NtfyURL        string `json:"ntfyURL"`

@@ -29,6 +29,7 @@ func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
 	ctx, cancel := context.WithTimeout(parent, profile.DetectTimeout)
 	defer cancel()
 	ctx = profile.WithCores(ctx, a.config.HandBrake.Threads)
+	ctx = a.visionContext(ctx)
 	step := func(text string, done float64) {
 		if a.queue.SetAnalysisStep(item.ID, text, done*100) {
 			a.recordLog(tag + text)
@@ -68,10 +69,12 @@ func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
 }
 
 // detectHints are the facts about a queued movie that come from outside
-// the file: its TMDB genres, and whether it is a loose clip.
+// the file: its TMDB genres, whether it is a loose clip, and how its
+// subtitles are read.
 func (a *App) detectHints(item encode.QueueItem) profile.Hints {
 	hints := a.profileHints(a.tmdbIDForSource(item.SourcePath))
 	hints.Clip = item.Clip
+	a.subtitleHints(&hints)
 	return hints
 }
 

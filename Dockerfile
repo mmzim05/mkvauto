@@ -18,7 +18,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=grav1synth /src/internal/tools/bin/grav1synth internal/tools/bin/
-RUN CGO_ENABLED=0 go build -tags headless -trimpath -ldflags="-s -w" -o /out/mkvauto .
+# cgo: PP-OCR (subtitle OCR) runs on ONNX Runtime, loaded at runtime.
+RUN CGO_ENABLED=1 go build -tags headless -trimpath -ldflags="-s -w" -o /out/mkvauto .
 
 # MakeMKV is not packaged by Debian: build makemkvcon from the official tarballs.
 FROM debian:trixie-slim AS makemkv
@@ -42,6 +43,7 @@ RUN cd makemkv-bin-$MAKEMKV_VERSION \
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         handbrake-cli ffmpeg eject ca-certificates libssl3t64 libexpat1 zlib1g libavcodec61 \
+        tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
 COPY --from=app /out/mkvauto /usr/local/bin/mkvauto

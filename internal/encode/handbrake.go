@@ -44,9 +44,18 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 			err = errors.Join(err, removeIfExists(partial))
 		}
 	}()
+	textFiles, err := writeTextSubtitles(item, partial)
+	defer func() {
+		for _, file := range textFiles {
+			err = errors.Join(err, removeIfExists(file))
+		}
+	}()
+	if err != nil {
+		return err
+	}
 	encoding := *item
 	encoding.DestPath = partial
-	name, args := hb.command(&encoding)
+	name, args := hb.command(&encoding, textFiles)
 
 	hb.pauseMu.Lock()
 	hb.cmd = exec.CommandContext(ctx, name, args...)
@@ -181,6 +190,24 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem, progressCh cha
 	return nil
 }
 
+// writeTextSubtitles writes the settings' text subtitles beside the
+// partial encode for HandBrake to add, named so that PartialPattern finds
+// any a killed process leaves behind.
+func writeTextSubtitles(item *QueueItem, partial string) ([]string, error) {
+	if item.Settings == nil {
+		return nil, nil
+	}
+	var files []string
+	for index, text := range item.Settings.TextSubtitles {
+		file := fmt.Sprintf("%s.sub%d.ass", partial, index+1)
+		if err := os.WriteFile(file, []byte(text.ASS), 0o644); err != nil {
+			return files, fmt.Errorf("write text subtitles: %w", err)
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
 // PartialPattern matches partial encodes (and their grain table temp
 // files) that a killed process left behind (filepath.Match).
 const PartialPattern = ".*.encoding.*"
@@ -204,8 +231,8 @@ func removeIfExists(path string) error {
 // command returns the program and arguments to run. When handbrake.threads is
 // set, HandBrakeCLI is pinned to that many CPU cores with taskset; taskset execs
 // HandBrakeCLI in place, so pause/resume signals still reach it.
-func (hb *HandBrake) command(item *QueueItem) (string, []string) {
-	args := hb.buildArgs(item)
+func (hb *HandBrake) command(item *QueueItem, textFiles []string) (string, []string) {
+	args := hb.buildArgs(item, textFiles)
 	cores := hb.config.HandBrake.Threads
 	if cores <= 0 {
 		return hb.config.HandBrake.BinaryPath, args
@@ -223,7 +250,8 @@ func (hb *HandBrake) command(item *QueueItem) (string, []string) {
 // buildArgs constructs HandBrake command-line arguments.
 // If item.PresetFile is set (user picked a preset at rip time), it is used directly.
 // Otherwise the disc-type profile from config is used as before.
-func (hb *HandBrake) buildArgs(item *QueueItem) []string {
+// textFiles hold the settings' text subtitles (writeTextSubtitles).
+func (hb *HandBrake) buildArgs(item *QueueItem, textFiles []string) []string {
 	args := []string{
 		"-i", item.SourcePath,
 		"-o", item.DestPath,
@@ -232,7 +260,7 @@ func (hb *HandBrake) buildArgs(item *QueueItem) []string {
 	if item.Settings != nil {
 		profile := hb.profileFor(item.DiscType)
 		args = append(args, item.Settings.Args(profile.AudioLanguages,
-			profile.SubtitleLanguages)...)
+			profile.SubtitleLanguages, textFiles)...)
 	} else if item.PresetFile != "" {
 		presetPath := item.PresetFile
 		if hb.config.HandBrake.PresetsDir != "" {

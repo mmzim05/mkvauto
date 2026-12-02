@@ -19,6 +19,11 @@ Linux only; the installer targets Arch.
   grain restored with a grain table, the source's exact frame (no
   cropping), and the right subtitles shown by default (translations of
   foreign dialogue, or the full track for a foreign-language film).
+- **Text subtitles**: Blu-ray picture subtitles are read with two OCR
+  engines (Tesseract and PP-OCR) into styled text tracks that keep italics
+  and position; the picture tracks stay. An optional vision model
+  (GLM-OCR, downloaded from the settings, or any OpenAI-compatible server)
+  checks the lines the engines read differently.
 - **Encode workers**: other machines join with a one-time code and take
   settings detections and encodes, one movie at a time.
 - **Board** of every movie by stage, with progress and time left, hold
@@ -36,7 +41,7 @@ cd mkvauto
 ```
 
 The installer adds the dependencies (MakeMKV from the AUR, HandBrake,
-ffmpeg), loads the `sg` kernel module MakeMKV needs, builds mkvauto and
+ffmpeg, Tesseract), loads the `sg` kernel module MakeMKV needs, builds mkvauto and
 installs it. On its first start mkvauto writes its config, finds the drives
 and asks for the MakeMKV key. `./uninstall.sh` removes it again and keeps
 your library.

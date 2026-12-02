@@ -71,7 +71,7 @@ func TestSelectAnimationIsNotRelaxed(t *testing.T) {
 
 func TestSelectInterlacedAndHDR(t *testing.T) {
 	s := settingsFor(Analysis{Width: 720, Height: 480, FPS: 29.97, Interlaced: true, Luma: 0.4})
-	if !s.Deinterlace || !strings.Contains(strings.Join(s.Args(nil, nil), " "), "--decomb") {
+	if !s.Deinterlace || !strings.Contains(strings.Join(s.Args(nil, nil, nil), " "), "--decomb") {
 		t.Errorf("interlaced DVD not deinterlaced: %+v", s)
 	}
 	dv := settingsFor(Analysis{Width: 3840, Height: 2160, Range: DolbyVision, Luma: 0.4})
@@ -87,7 +87,7 @@ func TestSelectInterlacedAndHDR(t *testing.T) {
 func TestArgs(t *testing.T) {
 	s := Settings{Encoder: "svt_av1_10bit", Quality: 20, EncoderPreset: "4",
 		Options: "film-grain=6", MaxWidth: 1920, MaxHeight: 1080}
-	got := strings.Join(s.Args([]string{"eng", "fra"}, []string{"eng"}), " ")
+	got := strings.Join(s.Args([]string{"eng", "fra"}, []string{"eng"}, nil), " ")
 	for _, want := range []string{"-e svt_av1_10bit", "-q 20", "--encoder-preset 4",
 		"--encopts film-grain=6", "--maxWidth 1920", "--aencoder copy",
 		"--audio-lang-list eng,fra", "--subtitle-lang-list eng"} {

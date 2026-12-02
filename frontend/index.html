@@ -339,8 +339,20 @@
       <!-- Settings -->
       <div id="modal-settings" class="modal modal-wide hidden">
         <h3>Settings</h3>
+        <div class="settings-tabs" role="tablist" aria-label="Settings">
+          <button type="button" role="tab" data-tab="library">Library</button>
+          <button type="button" role="tab" data-tab="ripping">Ripping</button>
+          <button type="button" role="tab" data-tab="encoding">Encoding</button>
+          <button type="button" role="tab" data-tab="subtitles">
+            Subtitles
+          </button>
+          <button type="button" role="tab" data-tab="notifications">
+            Notifications
+          </button>
+          <button type="button" role="tab" data-tab="tmdb">TMDB</button>
+        </div>
         <div class="settings-body">
-          <div class="settings-section">
+          <div class="settings-section" data-tab="library" role="tabpanel">
             <div class="settings-section-title">Directories</div>
             <div class="setting-row">
               <label class="setting-label">Rip staging directory</label>
@@ -378,7 +390,7 @@
             </div>
           </div>
 
-          <div class="settings-section">
+          <div class="settings-section" data-tab="encoding" role="tabpanel">
             <div class="settings-section-title">HandBrake</div>
             <div class="settings-row-2col">
               <div class="setting-row">
@@ -466,7 +478,100 @@
             </div>
           </div>
 
-          <div class="settings-section">
+          <div class="settings-section" data-tab="subtitles" role="tabpanel">
+            <div class="settings-section-title">Subtitles</div>
+            <div class="setting-checks" style="margin-bottom: 8px">
+              <label
+                ><input type="checkbox" id="setting-subtitle-ocr" /> Turn
+                picture subtitles into text</label
+              >
+            </div>
+            <p class="setting-desc">
+              Blu-ray subtitles are pictures. mkvauto reads the English ones
+              with two OCR engines (Tesseract and PP-OCR) and adds text tracks
+              that players can restyle. The picture tracks are kept.
+            </p>
+            <div class="setting-row">
+              <label class="setting-label" for="setting-vision"
+                >Vision model (optional)</label
+              >
+              <select id="setting-vision" class="setting-path">
+                <option value="off">Off</option>
+                <option value="local">GLM-OCR on this computer</option>
+                <option value="server">
+                  A server (Ollama, LM Studio or a cloud API)
+                </option>
+              </select>
+              <p class="setting-desc">
+                Checks the lines the two engines read differently.
+              </p>
+            </div>
+            <div id="vision-local" class="setting-row hidden">
+              <p class="setting-desc" id="vision-local-status"></p>
+              <progress
+                id="vision-progress"
+                class="vision-progress hidden"
+                max="1"
+                value="0"
+              ></progress>
+              <div class="btn-row vision-buttons">
+                <button type="button" id="btn-vision-download">Download</button>
+                <button type="button" id="btn-vision-cancel" class="hidden">
+                  Cancel
+                </button>
+                <button type="button" id="btn-vision-remove" class="hidden">
+                  Remove
+                </button>
+              </div>
+            </div>
+            <div id="vision-server" class="hidden">
+              <div class="setting-row">
+                <label class="setting-label" for="setting-vision-url"
+                  >Server address (OpenAI-compatible API)</label
+                >
+                <input
+                  type="text"
+                  id="setting-vision-url"
+                  class="setting-path"
+                  placeholder="http://localhost:11434/v1"
+                />
+              </div>
+              <div class="settings-row-3col">
+                <div class="setting-row">
+                  <label class="setting-label" for="setting-vision-model"
+                    >Model</label
+                  >
+                  <input
+                    type="text"
+                    id="setting-vision-model"
+                    class="setting-path"
+                    placeholder="qwen3-vl:2b"
+                  />
+                </div>
+                <div class="setting-row">
+                  <label class="setting-label" for="setting-vision-key"
+                    >API key (if needed)</label
+                  >
+                  <input
+                    type="password"
+                    id="setting-vision-key"
+                    class="setting-path"
+                    autocomplete="off"
+                  />
+                </div>
+              </div>
+              <p class="setting-desc">
+                The server receives pictures of the subtitle lines. A cloud
+                service charges its API key for them.
+              </p>
+            </div>
+            <div id="vision-test-row" class="setting-row hidden">
+              <button type="button" id="btn-vision-test">Test</button>
+              <p class="setting-desc" id="vision-test-result"></p>
+            </div>
+          </div>
+
+          <div class="settings-section" data-tab="ripping" role="tabpanel">
             <div class="settings-section-title">MakeMKV</div>
             <div class="setting-row">
               <label class="setting-label">Binary path</label>
@@ -486,7 +591,7 @@
             </div>
           </div>
 
-          <div class="settings-section">
+          <div class="settings-section" data-tab="ripping" role="tabpanel">
             <div class="settings-section-title">Thresholds</div>
             <div class="settings-row-3col">
               <div class="setting-row">
@@ -523,7 +628,11 @@
             </div>
           </div>
 
-          <div class="settings-section">
+          <div
+            class="settings-section"
+            data-tab="notifications"
+            role="tabpanel"
+          >
             <div class="settings-section-title">Notifications</div>
             <div class="setting-row">
               <label class="setting-label">Discord webhook URL</label>
@@ -548,7 +657,7 @@
             </div>
           </div>
 
-          <div class="settings-section">
+          <div class="settings-section" data-tab="tmdb" role="tabpanel">
             <div class="settings-section-title">TMDB</div>
             <div class="setting-checks" style="margin-bottom: 8px">
               <label

@@ -19,18 +19,18 @@ func TestCommandPinsCores(t *testing.T) {
 	cfg.HandBrake.BinaryPath = "HandBrakeCLI"
 	hb := NewHandBrake(cfg)
 
-	if name, _ := hb.command(item); name != "HandBrakeCLI" {
+	if name, _ := hb.command(item, nil); name != "HandBrakeCLI" {
 		t.Errorf("threads=0: ran %q, want HandBrakeCLI", name)
 	}
 
 	cfg.HandBrake.Threads = 1
-	name, args := hb.command(item)
+	name, args := hb.command(item, nil)
 	if want := []string{"-c", "0", "HandBrakeCLI"}; name != "taskset" || !reflect.DeepEqual(args[:3], want) {
 		t.Errorf("threads=1: %s %v, want taskset %v...", name, args, want)
 	}
 
 	cfg.HandBrake.Threads = runtime.NumCPU() + 10
-	name, args = hb.command(item)
+	name, args = hb.command(item, nil)
 	if want := []string{"-c", "0-" + strconv.Itoa(runtime.NumCPU()-1)}; name != "taskset" || !reflect.DeepEqual(args[:2], want) {
 		t.Errorf("threads>NumCPU: %s %v, want taskset %v...", name, args, want)
 	}

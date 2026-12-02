@@ -410,6 +410,32 @@ func (w *WailsApp) UpdateAllSettings(s config.AllSettings) error {
 	return nil
 }
 
+// GetVisionModel returns the state of the downloadable vision model.
+func (w *WailsApp) GetVisionModel() (app.VisionModelState, error) {
+	return w.backend.GetVisionModel()
+}
+
+// DownloadVisionModel starts downloading the vision model.
+func (w *WailsApp) DownloadVisionModel() error {
+	return w.backend.DownloadVisionModel()
+}
+
+// CancelVisionDownload stops a download of the vision model.
+func (w *WailsApp) CancelVisionDownload() error {
+	return w.backend.CancelVisionDownload()
+}
+
+// RemoveVisionModel deletes the downloaded vision model.
+func (w *WailsApp) RemoveVisionModel() error {
+	return w.backend.RemoveVisionModel()
+}
+
+// TestVision reads a sample line with the vision model the settings form
+// describes and returns what it read.
+func (w *WailsApp) TestVision(mode, url, model, key string) (app.VisionTest, error) {
+	return w.backend.TestVision(mode, url, model, key)
+}
+
 // SetAutoEncodeAll turns auto encode on or off for every encode worker.
 func (w *WailsApp) SetAutoEncodeAll(on bool) error {
 	return w.backend.SetAutoEncodeAll(on)
@@ -466,5 +492,10 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		NtfyURL:        cfg.NtfyURL,
 		TMDBEnabled:    cfg.TMDB.Enabled,
 		TMDBAPIKey:     cfg.TMDB.APIKey,
+		SubtitleOCR:    cfg.Subtitles.OCR,
+		Vision:         cfg.Subtitles.Vision,
+		VisionURL:      cfg.Subtitles.VisionURL,
+		VisionModel:    cfg.Subtitles.VisionModel,
+		VisionAPIKey:   cfg.Subtitles.VisionAPIKey,
 	}
 }

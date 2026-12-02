@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mmzim/mkvauto/internal/subtitle"
 )
 
 // Dynamic range of the video.
@@ -82,6 +84,11 @@ type Hints struct {
 	// Clip marks a loose recording (game capture, phone video) where saving
 	// space matters more than archival fidelity to film grain.
 	Clip bool
+	// ReadSubtitles reads the English picture subtitles into text tracks.
+	ReadSubtitles bool `json:"read_subtitles,omitempty"`
+	// Vision is a vision model server that settles the lines the OCR
+	// engines read differently (see also WithVision).
+	Vision *subtitle.Vision `json:"vision,omitempty"`
 }
 
 const (
@@ -113,9 +120,14 @@ func analyze(ctx context.Context, path string, hints Hints,
 		blocks int
 	}
 	var clips []clip
+	// Reading subtitles into text takes about as long as the samples.
+	samplesShare := 1.0
+	if hints.ReadSubtitles && !hints.Clip {
+		samplesShare = 0.5
+	}
 	points := samplePoints(a.Duration)
 	for index, at := range points {
-		measured(float64(index) / float64(len(points)))
+		measured(samplesShare * float64(index) / float64(len(points)))
 		s, err := measure(ctx, path, at, a)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -152,7 +164,12 @@ func analyze(ctx context.Context, path string, hints Hints,
 	a.Interlaced = combTotal > 0 && combed/combTotal > 0.3
 	if !hints.Clip {
 		var err error
-		if a.AudioLanguage, a.Subtitles, err = analyzeTracks(ctx, path); err != nil {
+		tracksRead := func(done float64) {
+			measured(samplesShare + (1-samplesShare)*done)
+		}
+		a.AudioLanguage, a.Subtitles, err = analyzeTracks(ctx, path,
+			ocrOptions(ctx, hints), tracksRead)
+		if err != nil {
 			a.SubtitleError = err.Error()
 		}
 	}

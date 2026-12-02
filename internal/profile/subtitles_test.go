@@ -1,48 +1,9 @@
 package profile
 
 import (
-	"bytes"
-	"encoding/binary"
 	"strings"
 	"testing"
 )
-
-// pgsSegment builds one PGS segment.
-func pgsSegment(kind byte, body []byte) []byte {
-	segment := []byte{'P', 'G', 0, 0, 0, 0, 0, 0, 0, 0, kind, 0, 0}
-	binary.BigEndian.PutUint16(segment[11:], uint16(len(body)))
-	return append(segment, body...)
-}
-
-// presentation builds a presentation composition with one object per flag.
-func presentation(flags ...byte) []byte {
-	body := make([]byte, 11)
-	body[10] = byte(len(flags))
-	for _, flag := range flags {
-		object := []byte{0, 1, 0, flag, 0, 0, 0, 0}
-		if flag&0x80 != 0 {
-			object = append(object, 0, 0, 0, 0, 0, 0, 0, 0)
-		}
-		body = append(body, object...)
-	}
-	return pgsSegment(0x16, body)
-}
-
-func TestCountCaptionsFindsForcedOnes(t *testing.T) {
-	var sup bytes.Buffer
-	sup.Write(presentation(0))    // a plain caption
-	sup.Write(presentation())     // clears the screen: not a caption
-	sup.Write(presentation(0x40)) // forced
-	sup.Write(pgsSegment(0x15, []byte{1, 2, 3}))
-	sup.Write(presentation(0x80, 0x40)) // cropped first object, forced second
-	shown, forced, err := countCaptions(&sup)
-	if err != nil || shown != 3 || forced != 2 {
-		t.Errorf("countCaptions = %d shown, %d forced, %v; want 3, 2", shown, forced, err)
-	}
-	if _, _, err := countCaptions(strings.NewReader("not a subtitle stream")); err == nil {
-		t.Error("junk counted")
-	}
-}
 
 func TestChooseSubtitles(t *testing.T) {
 	english := func(captions, forced int) SubtitleTrack {
@@ -68,6 +29,9 @@ func TestChooseSubtitles(t *testing.T) {
 		{"English film, no foreign parts", "eng",
 			[]SubtitleTrack{english(1257, 0), english(807, 0)}, 0, 0, "--all-subtitles"},
 		{"no English subtitles", "eng", []SubtitleTrack{french}, 0, 0, "--all-subtitles"},
+		{"sound descriptions are never the default", "arc",
+			[]SubtitleTrack{{Language: "eng", Codec: "hdmv_pgs_subtitle",
+				Captions: 639, SoundOnly: true}}, 0, 0, "--all-subtitles"},
 	}
 	for _, c := range cases {
 		settings := Settings{}
@@ -101,8 +65,38 @@ func TestChooseSubtitles(t *testing.T) {
 		t.Errorf("forced with a language list: %q", got)
 	}
 	aramaic := Settings{AudioLanguage: "arc"}
-	if got := strings.Join(aramaic.Args([]string{"eng"}, nil), " "); !strings.Contains(got,
+	if got := strings.Join(aramaic.Args([]string{"eng"}, nil, nil), " "); !strings.Contains(got,
 		"--audio-lang-list eng,arc") {
 		t.Errorf("film's own audio dropped: %q", got)
+	}
+}
+
+func TestTextSubtitlesTakeTheDefault(t *testing.T) {
+	read := SubtitleTrack{Language: "eng", Codec: "hdmv_pgs_subtitle",
+		Captions: 2131, Forced: 40, OCR: "read", Text: "all",
+		ForcedText: "forced"}
+	other := SubtitleTrack{Language: "fra", Codec: "hdmv_pgs_subtitle"}
+	settings := Settings{}
+	chooseSubtitles(&Analysis{AudioLanguage: "eng",
+		Subtitles: []SubtitleTrack{read, other}}, &settings)
+	if settings.SubtitleForcedFrom != 0 || settings.TextDefault != 2 ||
+		len(settings.TextSubtitles) != 2 || !settings.TextSubtitles[1].Forced {
+		t.Fatalf("forced text track not the default: %+v", settings)
+	}
+	got := strings.Join(settings.Args(nil, nil, []string{"a.ass", "b.ass"}), " ")
+	if !strings.Contains(got, "--all-subtitles --ssa-file a.ass,b.ass "+
+		"--ssa-lang eng,eng --ssa-default=2") {
+		t.Errorf("args %q", got)
+	}
+
+	foreign := Settings{}
+	read.Forced, read.ForcedText = 0, ""
+	chooseSubtitles(&Analysis{AudioLanguage: "arc",
+		Subtitles: []SubtitleTrack{read}}, &foreign)
+	if foreign.SubtitleDefault != 0 || foreign.TextDefault != 1 {
+		t.Errorf("full text track not the default: %+v", foreign)
+	}
+	if got := strings.Join(foreign.Args(nil, nil, nil), " "); strings.Contains(got, "--ssa") {
+		t.Errorf("text tracks added without files: %q", got)
 	}
 }

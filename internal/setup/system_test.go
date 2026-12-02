@@ -81,6 +81,9 @@ func TestPackageCommands(t *testing.T) {
 	if got := ubuntu.installHint("ffmpeg"); got != "sudo apt-get install -y ffmpeg" {
 		t.Errorf("ubuntu ffmpeg hint: %q", got)
 	}
+	if got := ubuntu.installHint("tesseract"); got != "sudo apt-get install -y tesseract-ocr tesseract-ocr-eng" {
+		t.Errorf("ubuntu tesseract hint: %q", got)
+	}
 	if !strings.Contains(arch.installHint("makemkv"), "yay") {
 		t.Error("arch makemkv hint should name the AUR")
 	}

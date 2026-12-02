@@ -15,12 +15,13 @@ import (
 // runAnalyze runs "mkvauto analyze FILE...": classify each movie and show
 // the encoder settings the profile selector would choose, including the
 // grain synthesis level matched by trial encodes. Set MKVAUTO_GENRES (e.g.
-// "Animation,Family") to add what TMDB would know, and MKVAUTO_HANDBRAKE
-// for a HandBrakeCLI that is not on the PATH.
+// "Animation,Family") to add what TMDB would know, MKVAUTO_HANDBRAKE
+// for a HandBrakeCLI that is not on the PATH, and MKVAUTO_NO_OCR=1 to
+// skip reading the subtitles into text.
 func runAnalyze(files []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	hints := profile.Hints{}
+	hints := profile.Hints{ReadSubtitles: os.Getenv("MKVAUTO_NO_OCR") == ""}
 	if g := os.Getenv("MKVAUTO_GENRES"); g != "" {
 		hints.Genres = strings.Split(g, ",")
 	}
@@ -43,7 +44,7 @@ func runAnalyze(files []string) error {
 		}
 		fmt.Printf("%s\n  class: %s  (%.0fs)\n", file, s.Class, time.Since(start).Seconds())
 		data, _ := json.MarshalIndent(a, "  ", "  ")
-		fmt.Printf("  measured: %s\n  HandBrake: %s\n", data, strings.Join(s.Args(nil, nil), " "))
+		fmt.Printf("  measured: %s\n  HandBrake: %s\n", data, strings.Join(s.Args(nil, nil, nil), " "))
 		for _, reason := range s.Reasons {
 			fmt.Printf("  - %s\n", reason)
 		}

@@ -28,12 +28,25 @@ type Settings struct {
 	SubtitleTracks     []string `json:"subtitle_tracks,omitempty"`
 	SubtitleDefault    int      `json:"subtitle_default,omitempty"`
 	SubtitleForcedFrom int      `json:"subtitle_forced_from,omitempty"`
+	// TextSubtitles are subtitle tracks OCR read into text, added after
+	// the source's; TextDefault (1-based) is the one shown by default.
+	TextSubtitles []TextSubtitle `json:"text_subtitles,omitempty"`
+	TextDefault   int            `json:"text_default,omitempty"`
 	// GrainTable is a film grain table (MatchGrain) that grav1synth writes
 	// into the finished encode (ApplyGrainTable); empty when the encoder's
 	// own grain settings stay.
 	GrainTable string   `json:"grain_table,omitempty"`
 	Class      string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
 	Reasons    []string `json:"reasons"` // why each choice was made
+}
+
+// TextSubtitle is a subtitle track read into text: an Advanced SubStation
+// Alpha script, written beside the encode for HandBrake to add.
+type TextSubtitle struct {
+	Source   int    `json:"source"` // the 1-based subtitle track it was read from
+	Language string `json:"language"`
+	Forced   bool   `json:"forced,omitempty"` // only the forced captions
+	ASS      string `json:"ass"`
 }
 
 // The numbers below are the tuning surface. They start from community
@@ -242,8 +255,9 @@ func className(a *Analysis, size string) string {
 
 // Args returns the HandBrakeCLI arguments for these settings. Audio and
 // subtitles are copied through (limited to the given languages when set),
-// because the goal is an encode true to the original.
-func (s Settings) Args(audioLangs, subtitleLangs []string) []string {
+// because the goal is an encode true to the original. textFiles are where
+// the TextSubtitles were written, in their order.
+func (s Settings) Args(audioLangs, subtitleLangs, textFiles []string) []string {
 	args := []string{
 		"-f", "av_mkv",
 		"-e", s.Encoder,
@@ -272,7 +286,25 @@ func (s Settings) Args(audioLangs, subtitleLangs []string) []string {
 		}
 		args = append(args, "--audio-lang-list", strings.Join(audioLangs, ","))
 	}
-	return append(args, s.subtitleArgs(subtitleLangs)...)
+	args = append(args, s.subtitleArgs(subtitleLangs)...)
+	return append(args, s.textArgs(textFiles)...)
+}
+
+// textArgs adds the text subtitle files after the source's tracks.
+func (s Settings) textArgs(textFiles []string) []string {
+	if len(textFiles) == 0 || len(textFiles) != len(s.TextSubtitles) {
+		return nil
+	}
+	languages := make([]string, len(s.TextSubtitles))
+	for index, text := range s.TextSubtitles {
+		languages[index] = text.Language
+	}
+	args := []string{"--ssa-file", strings.Join(textFiles, ","),
+		"--ssa-lang", strings.Join(languages, ",")}
+	if s.TextDefault > 0 {
+		args = append(args, "--ssa-default="+strconv.Itoa(s.TextDefault))
+	}
+	return args
 }
 
 // subtitleArgs keeps every subtitle track (or those in subtitleLangs, when
