@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,10 +16,13 @@ import (
 	"github.com/mmzim/mkvauto/internal/update"
 )
 
-// updateEvery is how often GitHub is asked for a newer release;
+// updateEvery is how often GitHub is asked for a newer release, so the
+// update card and a desktop notification show within a minute of a
+// release (one request for where releases/latest redirects, not the
+// rate-limited API);
 // restartPoll how often a pending restart checks whether work is done.
 const (
-	updateEvery = 6 * time.Hour
+	updateEvery = time.Minute
 	restartPoll = 2 * time.Second
 )
 
@@ -112,6 +116,7 @@ func (a *App) checkUpdate(ctx context.Context) {
 		return
 	}
 	latest, err := update.Latest(ctx)
+	found := false
 	a.setUpdate(func(s *UpdateState) {
 		switch {
 		case err != nil:
@@ -120,11 +125,29 @@ func (a *App) checkUpdate(ctx context.Context) {
 				s.Status = "current"
 			}
 		case update.IsNewer(latest, update.Version):
+			found = s.Version != latest
 			s.Status, s.Version, s.Error = "available", latest, ""
 		default:
 			s.Status, s.Version, s.Error = "current", "", ""
 		}
 	})
+	if found {
+		desktopNotify("mkvauto "+latest+" is available",
+			"Install it from the update card beside Settings.")
+	}
+}
+
+// desktopNotify shows a desktop notification (notify-send), when this
+// machine has a desktop to show it on.
+func desktopNotify(title, body string) {
+	if _, err := exec.LookPath("notify-send"); err != nil {
+		return
+	}
+	cmd := exec.Command("notify-send", "--app-name=mkvauto",
+		"--icon=mkvauto", title, body)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("desktop notification: %v: %s", err, out)
+	}
 }
 
 // InstallUpdate downloads the newer release and puts it in place in the
