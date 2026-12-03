@@ -25,6 +25,15 @@ import (
 //     (-35%) for keeping the real grain, with grain 4.91/3.58 (fine/coarse)
 //     against the source's 5.17/3.96. SVT-AV1's own table on the same
 //     denoised encode gave 5.14/3.04: too fine, hence grav1synth.
+//     Denoising also takes fine detail the grain cannot bring back, so a
+//     denoise strength is used only if the picture under the grain stays
+//     close to the kept-grain encode's (grainDetailLoss: SSIM error of
+//     both against the source, grain smoothed away with hqdn3d). Measured
+//     2026-12-02 on two Flyboys clips against the kept-grain encode:
+//     film-grain-denoise at film-grain=17 lost 20-24% more structure
+//     (softer brick and faces, seen on the finished film), 8 lost 4-8%
+//     and 4 under 1%; they saved 23-45%, 14-35% and 7-17%. Weaker
+//     strengths are tried in turn (denoiseLevels).
 //  2. Real grain plus synthesis (the fallback when no grav1synth runs or
 //     its table does not match): the encoder keeps what grain it can and
 //     film-grain tops it up. The level whose encode carries as much grain
@@ -44,6 +53,7 @@ const (
 	grainTableFine    = 0.2  // largest fine grain error a table may have
 	grainTableCoarse  = 0.25 // largest coarse grain (grain size) error
 	grainDenoiseMin   = 4    // weakest denoising used for a grain table
+	grainDetailLoss   = 0.10 // largest extra structure error denoising may add
 	grainMatchSeconds = 4    // length of each trial clip
 	grainMatchPreset  = "8"  // trial encodes only measure grain; speed is free
 	grainMatchTimeout = 20 * time.Minute
@@ -116,7 +126,9 @@ func MatchGrain(ctx context.Context, handbrake, path string, analysis *Analysis,
 	if len(trial.clips) == 0 {
 		return nil
 	}
-	trial.total = trial.done + 4*len(trial.clips)
+	// Per clip: a kept-grain encode, a measure and a check; each denoise
+	// strength tried adds an encode.
+	trial.total = trial.done + 3*len(trial.clips)
 
 	grav1synth, findErr := tools.Grav1synth()
 	if findErr == nil {
@@ -159,29 +171,73 @@ func (trial *grainTrial) cut(ctx context.Context, path string, at float64,
 // sets the table mode and returns true when it does.
 func (trial *grainTrial) tryGrainTable(ctx context.Context,
 	grav1synth string) (bool, error) {
-	denoise := max(estimateGrainLevel(trial.clips[0].grain.Fine), grainDenoiseMin)
-	options := joinOptions(trial.base, grainOptions(denoise, true))
-	var entries []grainEntry
-	denoised := make([]string, len(trial.clips))
-	var denoisedKbps, keptKbps float64
+	levels := denoiseLevels(estimateGrainLevel(trial.clips[0].grain.Fine))
+	// The clips with the real grain kept: the detail to hold and the size
+	// to compare with.
+	var keptKbps, keptErr float64
 	for index, clip := range trial.clips {
-		step := fmt.Sprintf("%d of %d", index+1, len(trial.clips))
-		trial.at("Grain table: denoised trial encode "+step, 2)
-		denoised[index] = filepath.Join(trial.dir, fmt.Sprintf("denoised-%d.mkv", index))
-		kbps, err := trial.encode(ctx, clip.path, denoised[index], options)
-		if err != nil {
-			return false, err
-		}
-		denoisedKbps += kbps
-		// The same clip with the real grain kept, to report the saving.
+		trial.at(fmt.Sprintf("Grain table: kept-grain trial encode %d of %d",
+			index+1, len(trial.clips)), 1)
 		kept := filepath.Join(trial.dir, fmt.Sprintf("kept-%d.mkv", index))
-		kbps, err = trial.encode(ctx, clip.path, kept,
-			joinOptions(trial.base, grainOptions(denoise, false)))
+		kbps, err := trial.encode(ctx, clip.path, kept,
+			joinOptions(trial.base, grainOptions(levels[0], false)))
 		if err != nil {
 			return false, err
 		}
 		keptKbps += kbps
+		loss, err := structureError(ctx, kept, clip.path)
+		if err != nil {
+			return false, err
+		}
+		keptErr += loss
+	}
 
+	// The strongest denoising that keeps the detail.
+	denoise := 0
+	options := ""
+	denoised := make([]string, len(trial.clips))
+	var denoisedKbps float64
+	var tried []string
+	for _, level := range levels {
+		trial.total += len(trial.clips)
+		options = joinOptions(trial.base, grainOptions(level, true))
+		denoisedKbps = 0
+		denoisedErr := 0.0
+		for index, clip := range trial.clips {
+			trial.at(fmt.Sprintf("Grain table: denoised trial encode %d of %d (film-grain %d)",
+				index+1, len(trial.clips), level), 1)
+			denoised[index] = filepath.Join(trial.dir, fmt.Sprintf("denoised-%d-%d.mkv", level, index))
+			kbps, err := trial.encode(ctx, clip.path, denoised[index], options)
+			if err != nil {
+				return false, err
+			}
+			denoisedKbps += kbps
+			loss, err := structureError(ctx, denoised[index], clip.path)
+			if err != nil {
+				return false, err
+			}
+			denoisedErr += loss
+		}
+		extra := 0.0
+		if keptErr > 0 {
+			extra = denoisedErr/keptErr - 1
+		}
+		tried = append(tried, fmt.Sprintf("film-grain %d loses %.0f%%", level, max(extra, 0)*100))
+		if extra <= grainDetailLoss {
+			denoise = level
+			break
+		}
+	}
+	if denoise == 0 {
+		trial.settings.Reasons = append(trial.settings.Reasons, fmt.Sprintf(
+			"grain table: denoising blurs the picture (detail against keeping the grain: %s): keeping the real grain",
+			strings.Join(tried, ", ")))
+		return false, nil
+	}
+
+	var entries []grainEntry
+	for index, clip := range trial.clips {
+		step := fmt.Sprintf("%d of %d", index+1, len(trial.clips))
 		trial.at("Grain table: measuring the film's grain "+step, 1)
 		clean := filepath.Join(trial.dir, fmt.Sprintf("clean-%d.mkv", index))
 		if _, err := run(ctx, grainMatchTimeout, grav1synth, "remove",
@@ -240,8 +296,8 @@ func (trial *grainTrial) tryGrainTable(ctx context.Context,
 	trial.settings.Options = options
 	trial.settings.GrainTable = table
 	trial.settings.Reasons = append(trial.settings.Reasons, fmt.Sprintf(
-		"grain table: the encoder denoises (film-grain=%d) and grav1synth writes the film's own grain into the encode (%s)",
-		denoise, measured))
+		"grain table: the encoder denoises (film-grain=%d; detail against keeping the grain: %s) and grav1synth writes the film's own grain into the encode (%s)",
+		denoise, strings.Join(tried, ", "), measured))
 	return true, nil
 }
 
@@ -400,6 +456,51 @@ func removeIfExists(path string) error {
 		return err
 	}
 	return nil
+}
+
+// denoiseLevels are the denoise strengths tried for a grain table,
+// strongest first: the film's estimated grain level, half of it, then
+// grainDenoiseMin.
+func denoiseLevels(estimate int) []int {
+	levels := []int{}
+	for _, level := range []int{estimate, estimate / 2, grainDenoiseMin} {
+		level = max(level, grainDenoiseMin)
+		if len(levels) == 0 || level < levels[len(levels)-1] {
+			levels = append(levels, level)
+		}
+	}
+	return levels
+}
+
+// structureError is how far an encode's picture is from the source's under
+// the grain: 1 - SSIM after hqdn3d smooths the grain away in both. The
+// encode's grain synthesis is not drawn (film grain side data is exported,
+// not applied).
+func structureError(ctx context.Context, encode, source string) (float64, error) {
+	out, err := run(ctx, grainMatchTimeout, "ffmpeg", "-v", "error",
+		"-export_side_data", "film_grain", "-i", encode, "-i", source,
+		"-lavfi", "[0:v]format=yuv420p,hqdn3d=6:4:6:4[e];"+
+			"[1:v]format=yuv420p,hqdn3d=6:4:6:4[s];[e][s]ssim=stats_file=-",
+		"-f", "null", "-")
+	if err != nil {
+		return 0, fmt.Errorf("measure detail: %w", err)
+	}
+	var values []float64
+	for _, line := range strings.Split(string(out), "\n") {
+		_, rest, ok := strings.Cut(line, "All:")
+		fields := strings.Fields(rest)
+		if !ok || len(fields) == 0 {
+			continue
+		}
+		value, err := strconv.ParseFloat(fields[0], 64)
+		if err == nil {
+			values = append(values, value)
+		}
+	}
+	if len(values) == 0 {
+		return 0, errors.New("measure detail: ffmpeg gave no SSIM")
+	}
+	return 1 - mean(values), nil
 }
 
 // grainOptions are the SVT-AV1 options for a film-grain level; denoise

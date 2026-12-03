@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -141,5 +142,53 @@ func TestApplyGrainTableWritesTheTableIntoTheEncode(t *testing.T) {
 	matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*grain*"))
 	if err != nil || len(matches) > 0 {
 		t.Errorf("left temporary files: %v", matches)
+	}
+}
+
+func TestDenoiseLevels(t *testing.T) {
+	cases := []struct {
+		estimate int
+		want     []int
+	}{
+		{17, []int{17, 8, 4}},
+		{8, []int{8, 4}},
+		{6, []int{6, 4}},
+		{4, []int{4}},
+		{0, []int{4}},
+	}
+	for _, c := range cases {
+		if got := denoiseLevels(c.estimate); !slices.Equal(got, c.want) {
+			t.Errorf("denoiseLevels(%d) = %v, want %v", c.estimate, got, c.want)
+		}
+	}
+}
+
+// A blurred encode has more structure error than the source against
+// itself.
+func TestStructureError(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.mkv")
+	blurred := filepath.Join(dir, "blurred.mkv")
+	for path, filter := range map[string]string{source: "null", blurred: "gblur=sigma=2"} {
+		out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi",
+			"-i", "testsrc2=size=320x240:rate=10:duration=1", "-vf", filter,
+			"-c:v", "ffv1", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("make clip: %v: %s", err, out)
+		}
+	}
+	same, err := structureError(context.Background(), source, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	soft, err := structureError(context.Background(), blurred, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same > 0.001 || soft <= same+0.01 {
+		t.Fatalf("structure error: same %.4f, blurred %.4f", same, soft)
 	}
 }
