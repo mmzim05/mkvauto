@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mmzim/mkvauto/internal/network"
+	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/spf13/viper"
 )
 
@@ -97,10 +98,18 @@ type MakeMKVConfig struct {
 	BinaryPath string `mapstructure:"binary_path"`
 }
 
+// Limits are how this machine's encodes and detections run.
+func (h HandBrakeConfig) Limits() proc.Limits {
+	return proc.Limits{Cores: h.Threads, Adaptive: h.Adaptive}
+}
+
 type HandBrakeConfig struct {
 	BinaryPath string `mapstructure:"binary_path"`
 	PresetsDir string `mapstructure:"presets_dir"`
 	Threads    int    `mapstructure:"threads"` // CPU cores HandBrake is pinned to (0 = all)
+	// Adaptive runs encodes and detections at idle CPU and I/O priority,
+	// so they step aside for whatever else runs (see internal/proc).
+	Adaptive bool `mapstructure:"adaptive"`
 	// NoLocalEncode makes this machine a pure main server: it queues and
 	// serves jobs but never encodes itself; only encode workers do.
 	NoLocalEncode bool `mapstructure:"no_local_encode"`
@@ -146,6 +155,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("thresholds.main_feature_size_tolerance_gb", 0.1)
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
+	v.SetDefault("handbrake.adaptive", true)
 	v.SetDefault("subtitles.ocr", true)
 
 	if err := v.ReadInConfig(); err != nil {
@@ -314,15 +324,16 @@ func WriteArchive(configPath string, archive ArchiveConfig) error {
 	return v.WriteConfig()
 }
 
-// WriteLocalCores saves how many cores this machine's encoder uses
-// (handbrake.threads).
-func WriteLocalCores(configPath string, threads int) error {
+// WriteLocalLimits saves how many cores this machine's encoder uses
+// (handbrake.threads) and whether at adaptive priority (handbrake.adaptive).
+func WriteLocalLimits(configPath string, threads int, adaptive bool) error {
 	v := viper.New()
 	v.SetConfigFile(configPath)
 	if err := v.ReadInConfig(); err != nil {
 		return err
 	}
 	v.Set("handbrake.threads", threads)
+	v.Set("handbrake.adaptive", adaptive)
 	return v.WriteConfig()
 }
 

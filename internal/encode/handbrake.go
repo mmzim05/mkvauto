@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/proc"
 )
 
 type HandBrake struct {
@@ -241,23 +241,12 @@ func removeIfExists(path string) error {
 	return nil
 }
 
-// command returns the program and arguments to run. When handbrake.threads is
-// set, HandBrakeCLI is pinned to that many CPU cores with taskset; taskset execs
-// HandBrakeCLI in place.
+// command returns the program and arguments to run: HandBrakeCLI under
+// this worker's core limit (handbrake.threads) and adaptive priority
+// (handbrake.adaptive); see proc.Wrap.
 func (hb *HandBrake) command(item *QueueItem, textFiles []string) (string, []string) {
-	args := hb.buildArgs(item, textFiles)
-	cores := hb.config.HandBrake.Threads
-	if cores <= 0 {
-		return hb.config.HandBrake.BinaryPath, args
-	}
-	if n := runtime.NumCPU(); cores > n {
-		cores = n
-	}
-	cpus := "0"
-	if cores > 1 {
-		cpus = fmt.Sprintf("0-%d", cores-1)
-	}
-	return "taskset", append([]string{"-c", cpus, hb.config.HandBrake.BinaryPath}, args...)
+	return proc.Wrap(hb.config.HandBrake.Limits(), hb.config.HandBrake.BinaryPath,
+		hb.buildArgs(item, textFiles))
 }
 
 // buildArgs constructs HandBrake command-line arguments.

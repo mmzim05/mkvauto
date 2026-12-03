@@ -675,6 +675,13 @@ function createWorkerCard(w) {
         Encode first
         ${infoTip('Encode queued movies before detecting the settings ' +
           'of ripped movies. Off: detects settings first.')}</label>
+      <label class="inline">
+        <input type="checkbox" class="ws-adaptive">
+        Adaptive
+        ${infoTip('Encodes at the lowest priority: other programs get ' +
+          'the cores and disk first, and the encode uses what is left, ' +
+          'all of it when the computer is idle. Applies from the next ' +
+          'job.')}</label>
       <div class="worker-error"></div>
     </div>`;
   const ref = {
@@ -688,6 +695,7 @@ function createWorkerCard(w) {
     inThreads: el.querySelector('.ws-threads'),
     inAuto: el.querySelector('.ws-auto'),
     inEncodeFirst: el.querySelector('.ws-encode-first'),
+    inAdaptive: el.querySelector('.ws-adaptive'),
     pause: el.querySelector('.worker-pause'),
     hint: el.querySelector('.ws-cores-hint'),
     error: el.querySelector('.worker-error')
@@ -739,7 +747,8 @@ async function saveWorker(id, ref, enabled) {
     threads: parseInt(ref.inThreads.value, 10) || 0,
     enabled: enabled ?? workerById(id)?.enabled ?? true,
     auto_encode: ref.inAuto.checked,
-    encode_first: ref.inEncodeFirst.checked
+    encode_first: ref.inEncodeFirst.checked,
+    adaptive: ref.inAdaptive.checked
   };
   const w = workerById(id);
   if (w) {
@@ -749,7 +758,8 @@ async function saveWorker(id, ref, enabled) {
       threads: settings.threads,
       enabled: settings.enabled,
       auto_encode: settings.auto_encode,
-      encode_first: settings.encode_first
+      encode_first: settings.encode_first,
+      adaptive: settings.adaptive
     });
   }
   workersRequest++; // answers asked for before this change are stale
@@ -814,6 +824,7 @@ function updateWorkerCard(entry, w) {
   set(ref.inThreads, w.threads || 0);
   set(ref.inAuto, !!w.auto_encode, 'checked');
   set(ref.inEncodeFirst, !!w.encode_first, 'checked');
+  set(ref.inAdaptive, !!w.adaptive, 'checked');
   ref.inThreads.max = w.cores || '';
   setInfoTip(
     ref.hint,

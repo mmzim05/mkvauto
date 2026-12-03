@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
 )
 
@@ -28,7 +29,7 @@ func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
 	tag := fmt.Sprintf("[encode:%s] ", item.ID)
 	ctx, cancel := context.WithTimeout(parent, profile.DetectTimeout)
 	defer cancel()
-	ctx = profile.WithCores(ctx, a.config.HandBrake.Threads)
+	ctx = proc.WithLimits(ctx, a.config.HandBrake.Limits())
 	ctx = a.visionContext(ctx)
 	step := func(text string, done float64) {
 		if a.queue.SetAnalysisStep(item.ID, text, done*100) {

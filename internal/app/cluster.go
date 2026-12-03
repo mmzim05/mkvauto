@@ -67,6 +67,9 @@ type workerRecord struct {
 	// Manual turns auto encode off: the worker finishes its job but takes
 	// no new one by itself. Stored inverted so existing workers stay on.
 	Manual bool `json:"manual,omitempty"`
+	// Foreground turns adaptive priority off: its encodes and detections
+	// run at normal priority. Stored inverted so workers are adaptive.
+	Foreground bool `json:"foreground,omitempty"`
 	// Cores is how many CPU cores the worker's machine has, as it reported.
 	Cores int `json:"cores,omitempty"`
 	// EncodeFirst makes the worker encode queued movies before it detects
@@ -92,6 +95,9 @@ type WorkerSettings struct {
 	AutoEncode bool `json:"auto_encode"`
 	// EncodeFirst: it encodes queued movies before detecting settings.
 	EncodeFirst bool `json:"encode_first"`
+	// Adaptive: its encodes and detections run at idle priority, so they
+	// step aside for other programs (internal/proc).
+	Adaptive bool `json:"adaptive"`
 }
 
 // WorkerInfo is a worker as the UI shows it.
@@ -108,6 +114,8 @@ type WorkerInfo struct {
 	Local    bool      `json:"local,omitempty"` // this machine's own encoder
 	// AutoEncode: it takes queued encodes by itself.
 	AutoEncode bool `json:"auto_encode"`
+	// Adaptive: its encodes and detections run at idle priority.
+	Adaptive bool `json:"adaptive"`
 	// EncodeFirst: it encodes queued movies before detecting settings.
 	EncodeFirst bool `json:"encode_first"`
 }
@@ -137,6 +145,8 @@ type Job struct {
 	// Threads is the core limit chosen for this worker in the window; 0
 	// leaves the worker's own default.
 	Threads int `json:"threads,omitempty"`
+	// Foreground: the worker runs the job at normal priority, not adaptive.
+	Foreground bool `json:"foreground,omitempty"`
 	// Hints are the facts a settings detection needs from the server.
 	Hints *profile.Hints `json:"hints,omitempty"`
 }
@@ -414,6 +424,7 @@ func (a *App) GetWorkers() []WorkerInfo {
 				Color: w.Color, Threads: a.config.HandBrake.Threads,
 				Enabled: !encodePaused.Load(), AutoEncode: !w.Manual,
 				EncodeFirst: w.EncodeFirst,
+				Adaptive:    a.config.HandBrake.Adaptive,
 				Cores:       runtime.NumCPU(), Local: true,
 			})
 			continue
@@ -424,7 +435,7 @@ func (a *App) GetWorkers() []WorkerInfo {
 			Job:    jobs[w.ID],
 			Color:  w.Color, Threads: w.Threads,
 			Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
-			EncodeFirst: w.EncodeFirst,
+			EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
 		})
 	}
 	return infos
@@ -446,7 +457,7 @@ func (a *App) UpdateWorker(id string, s WorkerSettings) error {
 	err := a.cluster.update(id, func(w *workerRecord) {
 		w.Name, w.Color = name, strings.ToLower(s.Color)
 		w.Threads, w.Paused, w.Manual = s.Threads, !s.Enabled, !s.AutoEncode
-		w.EncodeFirst = s.EncodeFirst
+		w.EncodeFirst, w.Foreground = s.EncodeFirst, !s.Adaptive
 	})
 	if err != nil {
 		return err
@@ -466,9 +477,10 @@ func (a *App) updateLocalWorker(name string, s WorkerSettings) error {
 		return err
 	}
 	a.config.HandBrake.Threads = s.Threads
+	a.config.HandBrake.Adaptive = s.Adaptive
 	if a.configPath != "" {
-		if err := config.WriteLocalCores(a.configPath, s.Threads); err != nil {
-			return fmt.Errorf("cores apply now but were not saved: %w", err)
+		if err := config.WriteLocalLimits(a.configPath, s.Threads, s.Adaptive); err != nil {
+			return fmt.Errorf("cores and priority apply now but were not saved: %w", err)
 		}
 	}
 	if s.Enabled == encodePaused.Load() {
@@ -713,7 +725,7 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 			a.emit("queue:update", map[string]interface{}{})
 			continue
 		}
-		job.Threads = worker.Threads
+		job.Threads, job.Foreground = worker.Threads, worker.Foreground
 		took := "took"
 		if job.Kind == jobDetect {
 			took = "detects the settings of"

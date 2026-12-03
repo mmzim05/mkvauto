@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"runtime"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/proc"
 )
 
 // Work folders an inspection makes beside the film. They are removed when
@@ -80,26 +80,8 @@ func Typical(discType disk.DiscType) *Analysis {
 	return analysis
 }
 
-type coresKey struct{}
-
-// WithCores limits the programs a detection runs (ffmpeg, HandBrake,
-// grav1synth) to the first cores CPU cores, like the encoder's core
-// limit; 0 leaves them all.
-func WithCores(ctx context.Context, cores int) context.Context {
-	return context.WithValue(ctx, coresKey{}, cores)
-}
-
-// command starts a program under the core limit of ctx (see WithCores),
-// with taskset.
+// command starts a program under the worker's limits in ctx (core limit,
+// adaptive priority: see proc.WithLimits).
 func command(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cores, _ := ctx.Value(coresKey{}).(int)
-	if cores <= 0 || cores >= runtime.NumCPU() {
-		return exec.CommandContext(ctx, name, args...)
-	}
-	cpus := "0"
-	if cores > 1 {
-		cpus = fmt.Sprintf("0-%d", cores-1)
-	}
-	return exec.CommandContext(ctx, "taskset",
-		append([]string{"-c", cpus, name}, args...)...)
+	return proc.Command(ctx, name, args...)
 }

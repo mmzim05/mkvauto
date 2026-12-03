@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+
+	"github.com/mmzim/mkvauto/internal/proc"
 )
 
 func TestSavedTokenWinsOverSpentJoinCode(t *testing.T) {
@@ -54,5 +56,17 @@ func TestApplyPauseWithoutEncode(t *testing.T) {
 	}
 	if w.applyPause(false) || w.paused {
 		t.Error("resume not remembered")
+	}
+}
+
+// A job is adaptive unless the server says foreground, and the server's
+// core limit wins over the worker's own.
+func TestJobLimits(t *testing.T) {
+	w := &Worker{opts: Options{Threads: 4}}
+	if got := w.limits(&Job{}); got != (proc.Limits{Cores: 4, Adaptive: true}) {
+		t.Errorf("default job = %+v", got)
+	}
+	if got := w.limits(&Job{Threads: 8, Foreground: true}); got != (proc.Limits{Cores: 8}) {
+		t.Errorf("foreground job = %+v", got)
 	}
 }

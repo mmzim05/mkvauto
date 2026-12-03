@@ -293,8 +293,9 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	id, token := joinRaw(t, a, srv)
 	workers := a.GetWorkers()
-	if len(workers) != 1 || !workers[0].Enabled || workers[0].Color == "" {
-		t.Fatalf("new worker = %+v, want enabled with a default colour", workers)
+	if len(workers) != 1 || !workers[0].Enabled || workers[0].Color == "" ||
+		!workers[0].Adaptive {
+		t.Fatalf("new worker = %+v, want enabled and adaptive with a default colour", workers)
 	}
 	good := WorkerSettings{Name: "  shire-1  ", Color: "#FF8800", Threads: 6, Enabled: true, AutoEncode: true}
 	if err := a.UpdateWorker(id, good); err != nil {
@@ -327,8 +328,9 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 	defer resp.Body.Close()
 	var job Job
 	json.NewDecoder(resp.Body).Decode(&job)
-	if job.ID != item.ID || job.Threads != 6 {
-		t.Fatalf("job = %+v, want the worker's core settings", job)
+	// good leaves Adaptive off: the job runs in the foreground.
+	if job.ID != item.ID || job.Threads != 6 || !job.Foreground {
+		t.Fatalf("job = %+v, want the worker's core and priority settings", job)
 	}
 	if a.GetWorkers()[0].Cores != 24 {
 		t.Errorf("cores = %d, want the reported 24", a.GetWorkers()[0].Cores)
@@ -404,8 +406,9 @@ func TestLocalEncoderIsListedAsWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.config.HandBrake.Threads != 8 {
-		t.Errorf("config cores = %d, want 8", a.config.HandBrake.Threads)
+	if a.config.HandBrake.Threads != 8 || a.config.HandBrake.Adaptive {
+		t.Errorf("config limits = %+v, want 8 cores, not adaptive",
+			a.config.HandBrake.Limits())
 	}
 	got := a.GetWorkers()[0]
 	if got.Name != "gandalf" || got.Color != "#81c784" || got.Enabled {

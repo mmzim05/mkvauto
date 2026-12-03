@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/mmzim/mkvauto/internal/proc"
 )
 
 // imageBorder is the white margin put around a line before OCR: both
@@ -21,7 +23,7 @@ func readTesseract(ctx context.Context, ink *image.Gray) (string, error) {
 	if err := png.Encode(&picture, withBorder(ink, imageBorder)); err != nil {
 		return "", fmt.Errorf("tesseract: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "tesseract", "stdin", "stdout",
+	cmd := proc.Command(ctx, "tesseract", "stdin", "stdout",
 		"--psm", "7", "--oem", "1", "-l", "eng", "tsv")
 	cmd.Stdin = &picture
 	// One line is too small to share out: keep Tesseract to one thread,

@@ -31,6 +31,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
 )
 
@@ -76,6 +77,9 @@ type Job struct {
 	// Threads comes from the server's per-worker settings and wins over
 	// this worker's own --threads when set.
 	Threads int `json:"threads,omitempty"`
+	// Foreground runs the job at normal priority; otherwise it is adaptive
+	// (idle priority, see internal/proc).
+	Foreground bool `json:"foreground,omitempty"`
 	// Hints are the server's facts about the movie, for a detection.
 	Hints *profile.Hints `json:"hints,omitempty"`
 }
@@ -475,17 +479,24 @@ func (w *Worker) runJob(parent context.Context, job *Job) error {
 	}
 }
 
+// limits are how the programs of job run: the server's core limit for
+// this worker, else its own --threads, and adaptive unless the server says
+// foreground.
+func (w *Worker) limits(job *Job) proc.Limits {
+	cores := w.opts.Threads
+	if job.Threads > 0 {
+		cores = job.Threads
+	}
+	return proc.Limits{Cores: cores, Adaptive: !job.Foreground}
+}
+
 // detect picks the encoder settings of a downloaded movie and sends them
 // to the server, keeping the source when the server took them.
 func (w *Worker) detect(ctx context.Context, job *Job, source string,
 	status *progress, done, keep *bool) error {
 	status.set("detecting", 0)
-	cores := w.opts.Threads
-	if job.Threads > 0 {
-		cores = job.Threads
-	}
-	detectCtx, cancel := context.WithTimeout(profile.WithCores(ctx, cores),
-		profile.DetectTimeout)
+	detectCtx, cancel := context.WithTimeout(
+		proc.WithLimits(ctx, w.limits(job)), profile.DetectTimeout)
 	defer cancel()
 	hints := profile.Hints{}
 	if job.Hints != nil {
@@ -660,10 +671,8 @@ func (w *Worker) encode(ctx context.Context, job *Job, source, preset, output st
 	status *progress) error {
 	cfg := &config.Config{}
 	cfg.HandBrake.BinaryPath = w.opts.HandBrake
-	cfg.HandBrake.Threads = w.opts.Threads
-	if job.Threads > 0 {
-		cfg.HandBrake.Threads = job.Threads
-	}
+	limits := w.limits(job)
+	cfg.HandBrake.Threads, cfg.HandBrake.Adaptive = limits.Cores, limits.Adaptive
 	profile := config.HandBrakeProfile{
 		PresetName:        job.PresetName,
 		AudioLanguages:    job.AudioLangs,

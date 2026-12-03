@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/proc"
 )
 
 func settingsFor(a Analysis) Settings {
@@ -272,7 +273,8 @@ func TestCommandKeepsCoreLimit(t *testing.T) {
 	if runtime.NumCPU() < 2 {
 		t.Skip("needs 2 cores")
 	}
-	got := command(WithCores(ctx, 1), "ffmpeg", "-i", "x").Args
+	got := command(proc.WithLimits(ctx, proc.Limits{Cores: 1}), "ffmpeg",
+		"-i", "x").Args
 	if strings.Join(got, " ") != "taskset -c 0 ffmpeg -i x" {
 		t.Errorf("one core: %q", got)
 	}

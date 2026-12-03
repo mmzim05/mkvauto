@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/subtitle"
 )
 
@@ -63,14 +64,13 @@ func WithVision(ctx context.Context, lend VisionLender) context.Context {
 }
 
 // ocrOptions says how a detection reads subtitles into text: nil when it
-// does not, else under the detection's core limit (see WithCores), with
+// does not, else under the detection's limits (proc.WithLimits), with
 // the vision model of the hints or of ctx.
 func ocrOptions(ctx context.Context, hints Hints) *subtitle.Options {
 	if !hints.ReadSubtitles {
 		return nil
 	}
-	cores, _ := ctx.Value(coresKey{}).(int)
-	options := &subtitle.Options{Threads: cores}
+	options := &subtitle.Options{Threads: proc.FromContext(ctx).Cores}
 	if lend, ok := ctx.Value(visionKey{}).(VisionLender); ok {
 		options.Vision = lend
 	}
