@@ -165,7 +165,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
 	v.SetDefault("handbrake.adaptive", true)
-	v.SetDefault("handbrake.tuning.spots", 5)
+	v.SetDefault("handbrake.tuning.spots", 8)
 	v.SetDefault("handbrake.tuning.passes", 3)
 	v.SetDefault("handbrake.tuning.tolerance", 0.1)
 	v.SetDefault("subtitles.ocr", true)

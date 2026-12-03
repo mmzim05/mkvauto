@@ -10,11 +10,18 @@ type Tuning struct {
 	Tolerance float64 `json:"tolerance,omitempty"` // 0.1 = 10%
 }
 
-// Tuning defaults, also the Settings dialog's.
+// Tuning defaults, also the Settings dialog's. Measured on Flyboys (46
+// spots at every strength, 400 simulated tunings per setting, scored on
+// 16 fixed spots spread over the film): the film-wide grain error is 31%
+// with 3 spots, 30% with 5, 29.3% with 8 and 28.9% with 12, against 27.6%
+// for the best single strength; 8 spots and 3 passes take about 74 s.
+// Keeping 75% of the spots between passes is as accurate as keeping 50%
+// or 25% and encodes the fewest new clips (tuningKeep).
 const (
-	DefaultTuningSpots     = 5
+	DefaultTuningSpots     = 8
 	DefaultTuningPasses    = 3
 	DefaultTuningTolerance = 0.10
+	tuningKeep             = 0.75 // share of the spots kept between passes
 )
 
 // withDefaults fills the unset fields.

@@ -3530,7 +3530,7 @@ function setupControls() {
         tmdbAPIKey: document.getElementById('setting-tmdb-key').value.trim(),
         ...visionForm(),
         tuningSpots:
-          parseInt(document.getElementById('setting-tuning-spots').value) || 5,
+          parseInt(document.getElementById('setting-tuning-spots').value) || 8,
         tuningPasses:
           parseInt(document.getElementById('setting-tuning-passes').value) ||
           3,
@@ -3654,7 +3654,7 @@ function openSettingsModal() {
   document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || '';
   document.getElementById('setting-subtitle-ocr').checked =
     c.subtitleOCR ?? true;
-  document.getElementById('setting-tuning-spots').value = c.tuningSpots || 5;
+  document.getElementById('setting-tuning-spots').value = c.tuningSpots || 8;
   document.getElementById('setting-tuning-passes').value =
     c.tuningPasses || 3;
   document.getElementById('setting-tuning-tolerance').value = Math.round(

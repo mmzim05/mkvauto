@@ -325,9 +325,9 @@ type tableFit struct {
 // each pass writes the table into every spot's denoised encode, measures
 // the grain against the spot's own and corrects the strength by the mean
 // ratio. It stops once the mean fine grain error is within the tolerance
-// or after the passes the tuning allows. Between passes half the spots are
-// kept, to compare with, and half are swapped for new random ones, so the
-// strength fits the film and not a few scenes. It returns the best pass
+// or after the passes the tuning allows. Between passes most spots
+// (tuningKeep) are kept, to compare with, and the rest are swapped for new
+// random ones, so the strength fits the film and not a few scenes. It returns the best pass
 // and a line per pass.
 func (trial *grainTrial) tuneTable(ctx context.Context, grav1synth, table,
 	options string) (tableFit, []string, error) {
@@ -388,13 +388,13 @@ func (trial *grainTrial) tuneTable(ctx context.Context, grav1synth, table,
 	return best, passes, nil
 }
 
-// swapSpots keeps a random half of the spots and cuts new random ones
-// for the rest.
+// swapSpots keeps a random tuningKeep of the spots and cuts new random
+// ones for the rest.
 func (trial *grainTrial) swapSpots(ctx context.Context, pass int) error {
 	rand.Shuffle(len(trial.clips), func(i, j int) {
 		trial.clips[i], trial.clips[j] = trial.clips[j], trial.clips[i]
 	})
-	keep := (len(trial.clips) + 1) / 2
+	keep := max(1, int(math.Round(tuningKeep*float64(len(trial.clips)))))
 	kept := trial.clips[:keep]
 	for len(kept) < len(trial.clips) {
 		trial.at(fmt.Sprintf("Grain tuning pass %d: cutting a new spot", pass+1), 0)
