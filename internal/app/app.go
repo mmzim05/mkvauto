@@ -443,6 +443,8 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.Subtitles = config.SubtitlesConfig{OCR: s.SubtitleOCR,
 		Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
 		VisionAPIKey: s.VisionAPIKey}
+	a.config.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
+		Passes: s.TuningPasses, Tolerance: s.TuningTolerance}
 }
 
 // newTMDBClient returns nil when TMDB lookups are off or have no key.
@@ -469,6 +471,7 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 	}
 	handbrake := encode.NewHandBrake(a.config)
 	handbrake.RunFile = a.queue.RunFile()
+	handbrake.Step = a.encodeStep
 	a.encoder.Store(handbrake)
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
 	worker.TakeJobs = a.takesJobs

@@ -61,8 +61,9 @@ type Analysis struct {
 	Dark float64 `json:"dark_share"`
 	// Grain is the film's grain in dark, plain areas (see grain.go): the
 	// median over the samples, in 10-bit code values. GrainLevel buckets
-	// its fine value. GrainClips are the sample offsets (seconds) with the
-	// most plain dark area, where grain synthesis is matched.
+	// its fine value. GrainClips are the offsets (seconds) of the samples
+	// with plain dark area, most first: the spots where grain synthesis is
+	// tuned start with them.
 	Grain      Grain     `json:"grain_measure"`
 	GrainLevel string    `json:"grain"`
 	GrainClips []float64 `json:"grain_clips,omitempty"`
@@ -89,26 +90,25 @@ type Hints struct {
 	// Vision is a vision model server that settles the lines the OCR
 	// engines read differently (see also WithVision).
 	Vision *subtitle.Vision `json:"vision,omitempty"`
+	// Tuning says how many spots and passes tune the grain (MatchGrain).
+	Tuning Tuning `json:"tuning,omitempty"`
 }
 
 const (
 	sampleCount   = 12
 	sampleSeconds = 6
 	darkLuma      = 0.18
-	// grainClipCount samples with the most plain dark area are used to
-	// match grain synthesis.
-	grainClipCount = 2
 )
 
 // Analyze measures the movie at path. A failed sample is skipped; it only
 // fails when nothing could be measured.
 func Analyze(ctx context.Context, path string, hints Hints) (*Analysis, error) {
-	return analyze(ctx, path, hints, func(float64) {})
+	return analyze(ctx, path, hints, func(string, float64) {})
 }
 
 // analyze is Analyze that reports the share of the samples measured.
 func analyze(ctx context.Context, path string, hints Hints,
-	measured func(done float64)) (*Analysis, error) {
+	measured Step) (*Analysis, error) {
 	a, err := probe(ctx, path)
 	if err != nil {
 		return nil, err
@@ -127,7 +127,7 @@ func analyze(ctx context.Context, path string, hints Hints,
 	}
 	points := samplePoints(a.Duration)
 	for index, at := range points {
-		measured(samplesShare * float64(index) / float64(len(points)))
+		measured(measuringStep, samplesShare*float64(index)/float64(len(points)))
 		s, err := measure(ctx, path, at, a)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -158,14 +158,14 @@ func analyze(ctx context.Context, path string, hints Hints,
 	a.Dark = float64(dark) / float64(len(lumas))
 	a.Grain = Grain{Fine: median(fines), Coarse: median(coarses), Blocks: len(fines)}
 	sort.SliceStable(clips, func(i, j int) bool { return clips[i].blocks > clips[j].blocks })
-	for i := 0; i < len(clips) && i < grainClipCount; i++ {
-		a.GrainClips = append(a.GrainClips, clips[i].at)
+	for _, clip := range clips {
+		a.GrainClips = append(a.GrainClips, clip.at)
 	}
 	a.Interlaced = combTotal > 0 && combed/combTotal > 0.3
 	if !hints.Clip {
 		var err error
 		tracksRead := func(done float64) {
-			measured(samplesShare + (1-samplesShare)*done)
+			measured(SubtitleStep, samplesShare+(1-samplesShare)*done)
 		}
 		a.AudioLanguage, a.Subtitles, err = analyzeTracks(ctx, path,
 			ocrOptions(ctx, hints), tracksRead)

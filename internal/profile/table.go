@@ -3,6 +3,7 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,4 +120,31 @@ func filmGrainTable(entries []grainEntry) (string, error) {
 		table.WriteString("\t" + param + "\n")
 	}
 	return table.String(), nil
+}
+
+// scaleGrainTable multiplies the grain strength of every entry (the
+// strength values of the sY, sCb and sCr scaling lines) by scale, within
+// the format's 0 to 255.
+func scaleGrainTable(table string, scale float64) string {
+	if scale == 1 {
+		return table
+	}
+	lines := strings.Split(table, "\n")
+	for index, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "sY" && fields[0] != "sCb" &&
+			fields[0] != "sCr" {
+			continue
+		}
+		// name, point count, then brightness/strength pairs.
+		for at := 3; at < len(fields); at += 2 {
+			value, err := strconv.ParseFloat(fields[at], 64)
+			if err != nil {
+				continue
+			}
+			fields[at] = strconv.Itoa(int(min(255, max(0, math.Round(value*scale)))))
+		}
+		lines[index] = "\t" + strings.Join(fields, " ")
+	}
+	return strings.Join(lines, "\n")
 }

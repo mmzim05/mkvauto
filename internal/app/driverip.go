@@ -10,6 +10,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/model"
+	"github.com/mmzim/mkvauto/internal/profile"
 )
 
 // driveRip is the movie side of a disc being ripped: what the TMDB lookup
@@ -227,12 +228,20 @@ func (a *App) GetMovieLog(id string) ([]string, error) {
 	if _, err := a.lib().Get(id); err != nil {
 		return nil, err
 	}
+	// The encode report (profile.ReportFile) comes first, then the rip log.
+	var lines []string
+	report, err := os.ReadFile(filepath.Join(a.lib().Dir(id), profile.ReportFile))
+	if err == nil {
+		lines = append(strings.Split(strings.TrimRight(string(report), "\n"), "\n"), "")
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	data, err := os.ReadFile(filepath.Join(a.lib().Dir(id), ".mkvauto.log"))
 	if os.IsNotExist(err) {
-		return []string{"No rip log was saved for this movie."}, nil
+		return append(lines, "No rip log was saved for this movie."), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return strings.Split(strings.TrimRight(string(data), "\n"), "\n"), nil
+	return append(lines, strings.Split(strings.TrimRight(string(data), "\n"), "\n")...), nil
 }

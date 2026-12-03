@@ -75,6 +75,9 @@ func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
 func (a *App) detectHints(item encode.QueueItem) profile.Hints {
 	hints := a.profileHints(a.tmdbIDForSource(item.SourcePath))
 	hints.Clip = item.Clip
+	tuning := a.config.HandBrake.Tuning
+	hints.Tuning = profile.Tuning{Spots: tuning.Spots, Passes: tuning.Passes,
+		Tolerance: tuning.Tolerance}
 	a.subtitleHints(&hints)
 	return hints
 }
@@ -108,4 +111,13 @@ func (a *App) tmdbIDForSource(path string) int {
 		}
 	}
 	return 0
+}
+
+// encodeStep shows a step after this machine's HandBrake ends (the grain
+// table) on the movie's card, with its own progress.
+func (a *App) encodeStep(id, text string, done float64) {
+	if a.queue.SetAnalysisStep(id, text, done*100) {
+		a.recordLog(fmt.Sprintf("[encode:%s] %s", id, text))
+	}
+	a.emit("queue:update", map[string]interface{}{})
 }

@@ -2,12 +2,21 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"fmt"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/mmzim/mkvauto/internal/network"
 )
+
+// shareListTimeout bounds asking a host for its shares.
+const shareListTimeout = 10 * time.Second
 
 // TargetDrive is a drive mounted on this machine that the target drive
 // folder can be on, for the target drive settings.
@@ -153,9 +162,15 @@ type FolderList struct {
 	Folders []string `json:"folders"`
 }
 
-// ListFolders lists the folders in path (the home folder when ""), by
-// name; hidden folders are left out.
+// ListFolders lists the folders in path, by name: a folder of this
+// machine (the home folder when ""), or a network share address. For
+// smb://host it lists the host's shares; for smb://host/share/... it
+// mounts the share (GVFS) and lists its folders, keeping the smb://
+// address as the path. Hidden folders are left out.
 func (a *App) ListFolders(path string) (FolderList, error) {
+	if network.IsSMBPath(path) {
+		return listShareFolders(path)
+	}
 	if path == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -167,14 +182,84 @@ func (a *App) ListFolders(path string) (FolderList, error) {
 	if !filepath.IsAbs(path) {
 		return FolderList{}, fmt.Errorf("%s is not a full path", path)
 	}
-	entries, err := os.ReadDir(path)
+	folders, err := readFolders(path)
 	if err != nil {
-		return FolderList{}, fmt.Errorf("read %s: %w", path, err)
+		return FolderList{}, err
 	}
-	list := FolderList{Path: path, Folders: []string{}}
+	list := FolderList{Path: path, Folders: folders}
 	if parent := filepath.Dir(path); parent != path {
 		list.Parent = parent
 	}
+	return list, nil
+}
+
+// listShareFolders lists an smb:// address: a host's shares, or the
+// folders in a share.
+func listShareFolders(address string) (FolderList, error) {
+	u, err := url.Parse(strings.TrimRight(address, "/"))
+	if err != nil || u.Hostname() == "" {
+		return FolderList{}, fmt.Errorf("%q is not a network address like smb://host/share", address)
+	}
+	host := u.Hostname()
+	rest := strings.Trim(u.Path, "/")
+	if rest == "" {
+		shares, err := hostShares(host)
+		if err != nil {
+			return FolderList{}, err
+		}
+		return FolderList{Path: "smb://" + host, Folders: shares}, nil
+	}
+	path := "smb://" + host + "/" + rest
+	local, err := network.ResolveSMBPath(path)
+	if err != nil {
+		return FolderList{}, err
+	}
+	folders, err := readFolders(local)
+	if err != nil {
+		return FolderList{}, err
+	}
+	parent := "smb://" + host
+	if i := strings.LastIndex(rest, "/"); i >= 0 {
+		parent += "/" + rest[:i]
+	}
+	return FolderList{Path: path, Parent: parent, Folders: folders}, nil
+}
+
+// hostShares lists the disk shares of an SMB host (smbclient, as guest).
+func hostShares(host string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), shareListTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "smbclient", "-L", "//"+host,
+		"-N", "-g").Output()
+	if err != nil {
+		return nil, fmt.Errorf("list the shares of %s (or type smb://%s/share): %w",
+			host, host, err)
+	}
+	return parseShares(string(out)), nil
+}
+
+// parseShares reads the disk shares from smbclient -g output, leaving out
+// hidden ones (name$, such as IPC$ and admin shares).
+func parseShares(out string) []string {
+	shares := []string{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) >= 2 && fields[0] == "Disk" &&
+			!strings.HasSuffix(fields[1], "$") {
+			shares = append(shares, fields[1])
+		}
+	}
+	sortFolders(shares)
+	return shares
+}
+
+// readFolders lists the folders in dir, hidden ones left out.
+func readFolders(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+	folders := []string{}
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -182,15 +267,19 @@ func (a *App) ListFolders(path string) (FolderList, error) {
 		}
 		isDir := entry.IsDir()
 		if entry.Type()&os.ModeSymlink != 0 {
-			info, err := os.Stat(filepath.Join(path, name))
+			info, err := os.Stat(filepath.Join(dir, name))
 			isDir = err == nil && info.IsDir()
 		}
 		if isDir {
-			list.Folders = append(list.Folders, name)
+			folders = append(folders, name)
 		}
 	}
-	sort.Slice(list.Folders, func(i, j int) bool {
-		return strings.ToLower(list.Folders[i]) < strings.ToLower(list.Folders[j])
+	sortFolders(folders)
+	return folders, nil
+}
+
+func sortFolders(folders []string) {
+	sort.Slice(folders, func(i, j int) bool {
+		return strings.ToLower(folders[i]) < strings.ToLower(folders[j])
 	})
-	return list, nil
 }

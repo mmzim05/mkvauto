@@ -324,6 +324,72 @@
         </div>
       </div>
 
+      <!-- A worker's settings -->
+      <div id="modal-worker-settings" class="modal hidden">
+        <h3 id="ws-title">Worker settings</h3>
+        <form id="ws-form" class="settings-form">
+          <label>Name
+            <input type="text" id="ws-name" maxlength="64" required></label>
+          <label class="inline">Colour
+            <input type="color" id="ws-color"></label>
+          <label><span class="label-line">Cores per encode
+              <span id="ws-cores-tip"></span></span>
+            <input type="number" id="ws-threads" min="0" step="1"></label>
+          <label class="inline">
+            <input type="checkbox" id="ws-encode-first"> Encode first
+            <span id="ws-encode-first-tip"></span></label>
+          <label class="inline">
+            <input type="checkbox" id="ws-adaptive"> Adaptive
+            <span id="ws-adaptive-tip"></span></label>
+          <div id="ws-error" class="worker-error"></div>
+          <div class="btn-row">
+            <button type="button" id="btn-ws-cancel">Cancel</button>
+            <button type="submit">Save</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Target drive settings -->
+      <div id="modal-target" class="modal modal-wide hidden">
+        <h3>Target drive</h3>
+        <form id="target-form" class="settings-form">
+          <label><span class="label-line">Folder
+              <span id="target-dir-tip"></span></span>
+            <span class="folder-row">
+              <input type="text" id="target-dir"
+                placeholder="/run/media/you/Drive/Movies or smb://nas/Movies">
+              <button type="button" id="btn-target-browse">Browse</button>
+            </span>
+          </label>
+          <div id="target-browser" class="folder-browser" hidden>
+            <div class="folder-places">
+              <span id="target-drives" class="folder-drives"></span>
+              <span class="folder-row">
+                <input type="text" id="target-address"
+                  placeholder="Network: smb://nas or smb://nas/share"
+                  aria-label="Network address">
+                <button type="button" id="btn-target-address">Open</button>
+              </span>
+            </div>
+            <div id="target-path" class="folder-path"></div>
+            <div id="target-folders" class="folder-list"></div>
+            <div id="target-browse-error" class="worker-error"></div>
+            <button type="button" id="btn-target-use">Use this folder</button>
+          </div>
+          <label class="inline">
+            <input type="checkbox" id="target-auto"> Send when encoded
+            <span id="target-auto-tip"></span></label>
+          <label class="inline">
+            <input type="checkbox" id="target-raw"> Delete the raw
+            <span id="target-raw-tip"></span></label>
+          <div id="target-error" class="worker-error"></div>
+          <div class="btn-row">
+            <button type="button" id="btn-target-cancel">Cancel</button>
+            <button type="submit">Save</button>
+          </div>
+        </form>
+      </div>
+
       <!-- License -->
       <div id="modal-license" class="modal hidden">
         <h3>MakeMKV License</h3>
@@ -418,6 +484,48 @@
                   class="setting-path"
                   min="0"
                   placeholder="0"
+                />
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="setting-tuning-spots"
+                  >Grain tuning spots</label
+                >
+                <input
+                  type="number"
+                  id="setting-tuning-spots"
+                  class="setting-path"
+                  min="1"
+                  max="20"
+                  placeholder="5"
+                  title="Short clips of the film the grain is tuned on before each encode. Each pass keeps half and picks new ones for the rest."
+                />
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="setting-tuning-passes"
+                  >Grain tuning passes</label
+                >
+                <input
+                  type="number"
+                  id="setting-tuning-passes"
+                  class="setting-path"
+                  min="1"
+                  max="10"
+                  placeholder="3"
+                  title="Most rounds of encode, measure and correct before the full encode."
+                />
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="setting-tuning-tolerance"
+                  >Grain tolerance (%)</label
+                >
+                <input
+                  type="number"
+                  id="setting-tuning-tolerance"
+                  class="setting-path"
+                  min="1"
+                  max="50"
+                  placeholder="10"
+                  title="Tuning stops once the encode's grain is within this much of the film's, on average over the spots."
                 />
               </div>
             </div>

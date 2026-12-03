@@ -58,6 +58,11 @@ type ConfigInfo struct {
 	VisionModel  string `json:"visionModel"`
 	VisionAPIKey string `json:"visionAPIKey"`
 
+	// Grain tuning before each encode (handbrake.tuning)
+	TuningSpots     int     `json:"tuningSpots"`
+	TuningPasses    int     `json:"tuningPasses"`
+	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
+
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`
 	NtfyURL        string `json:"ntfyURL"`

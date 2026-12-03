@@ -33,6 +33,7 @@ const state = {
   archiveError: '',
   // This machine's CPU, memory and GPU use.
   stats: null,
+  storage: [], // GetStorage: the disks, each with its drive temperature
   // TMDB prompts
   promptEvent: null,
   promptDrive: null,
@@ -188,6 +189,13 @@ const ICONS = {
 
 // One card layout for drives, encodes and rips. With artwork, the cover
 // sits on the left and the banner fills the background.
+// STEP_TABS are the steps (QueueItem.analysis_step, from profile and
+// encode) that show as a tab of their own on the card.
+const STEP_TABS = {
+  'Processing subtitles': 'Processing Subtitles',
+  'Adding grain': 'Adding Grain'
+};
+
 function mediaCard({
   state = 'waiting',
   label = '',
@@ -204,6 +212,7 @@ function mediaCard({
   kind = '',
   id = '',
   hold = null,
+  step = '',
   draggable = false,
   archive = false
 } = {}) {
@@ -252,7 +261,9 @@ function mediaCard({
       class="drive-status-badge ${badgeClass}"
       title="${escapeHTML(status)}">${escapeHTML(badge)}</span>`
         : ''
-    }${hold?.held ? '<span class="hold-tag">On Hold</span>' : ''}</div>
+    }${step ? `<span class="step-tag">${escapeHTML(step)}</span>` : ''}${
+      hold?.held ? '<span class="hold-tag">On Hold</span>' : ''
+    }</div>
     <div class="card-body">
       <div class="drive-id">${escapeHTML(label)}</div>
       ${title ? `<div class="drive-disc-name">${escapeHTML(title)}</div>` : ''}
@@ -454,6 +465,9 @@ function renderQueueCard(item) {
       : item.stage === 'downloading'
         ? 'Downloading the movie'
         : item.analysis_step || 'Detecting optimal encoder settings';
+  // A slow step of its own (reading the subtitles, writing the grain
+  // table) gets a second tab beside the stage's.
+  const step = working ? STEP_TABS[item.analysis_step] || '' : '';
   const stageLine =
     status === 'encoding' && item.stage && item.stage !== 'encoding'
       ? stageLabel(item.stage)
@@ -478,12 +492,13 @@ function renderQueueCard(item) {
         : badgeClass,
     title,
     lines: [detectLine, stageLine],
+    step,
     error: status === 'failed' ? item.error : '',
     progress: working ? progress : null,
     progressText:
       `${progress.toFixed(1)}%` +
       timeLeft(
-        `${item.id}:${item.analyzing ? 'detect' : item.stage}`,
+        `${item.id}:${step || (item.analyzing ? 'detect' : item.stage)}`,
         progress
       ),
     artwork: item.artwork,
@@ -609,13 +624,14 @@ function workerIcon(name) {
 
 // infoTip is a small (i) that shows its text on hover or focus, in place
 // of a hint written out on the card.
-function infoTip(text, extraClass = '') {
+function infoTip(text) {
   const tip = document.createElement('span');
-  tip.className = `info-tip ${extraClass}`.trim();
+  tip.className = 'info-tip';
   tip.tabIndex = 0;
   tip.setAttribute('role', 'img');
   tip.textContent = 'i';
-  setInfoTip(tip, text);
+  tip.title = text;
+  tip.setAttribute('aria-label', text);
   return tip.outerHTML;
 }
 
@@ -627,11 +643,6 @@ document.addEventListener(
   },
   true
 );
-
-function setInfoTip(tip, text) {
-  tip.title = text;
-  tip.setAttribute('aria-label', text);
-}
 
 function workerById(id) {
   return state.workers.find(w => w.id === id);
@@ -664,54 +675,28 @@ function createWorkerCard(w) {
       title="${AUTO_ENCODE_HINT}">
       <input type="checkbox" class="ws-auto"> Auto encode</label>
     <div class="worker-slot"></div>
-    <div class="worker-settings" hidden>
-      <label>Name <input type="text" class="ws-name" maxlength="64"></label>
-      <label class="inline">Colour <input type="color" class="ws-color"></label>
-      <label>Cores per encode ${infoTip('', 'ws-cores-hint')}
-        <input type="number" class="ws-threads" min="0" step="1">
-      </label>
-      <label class="inline">
-        <input type="checkbox" class="ws-encode-first">
-        Encode first
-        ${infoTip('Encode queued movies before detecting the settings ' +
-          'of ripped movies. Off: detects settings first.')}</label>
-      <label class="inline">
-        <input type="checkbox" class="ws-adaptive">
-        Adaptive
-        ${infoTip('Encodes at the lowest priority: other programs get ' +
-          'the cores and disk first, and the encode uses what is left, ' +
-          'all of it when the computer is idle. Applies from the next ' +
-          'job.')}</label>
-      <div class="worker-error"></div>
-    </div>`;
+    <div class="worker-error"></div>`;
   const ref = {
     dot: el.querySelector('.worker-dot'),
     name: el.querySelector('.worker-name'),
     status: el.querySelector('.worker-status'),
     slot: el.querySelector('.worker-slot'),
-    settings: el.querySelector('.worker-settings'),
-    inName: el.querySelector('.ws-name'),
-    inColor: el.querySelector('.ws-color'),
-    inThreads: el.querySelector('.ws-threads'),
     inAuto: el.querySelector('.ws-auto'),
-    inEncodeFirst: el.querySelector('.ws-encode-first'),
-    inAdaptive: el.querySelector('.ws-adaptive'),
     pause: el.querySelector('.worker-pause'),
-    hint: el.querySelector('.ws-cores-hint'),
     error: el.querySelector('.worker-error')
   };
   const entry = { el, ref };
   ref.pause.addEventListener('click', () => {
     const cur = workerById(w.id);
     if (cur) {
-      saveWorker(w.id, ref, !cur.enabled);
+      saveWorker(w.id, { enabled: !cur.enabled }, ref.error);
     }
   });
   // This machine's encoder cannot be removed, only paused.
   el.querySelector('.worker-remove').hidden = !!w.local;
-  el.querySelector('.worker-gear').addEventListener('click', () => {
-    ref.settings.hidden = !ref.settings.hidden;
-  });
+  el.querySelector('.worker-gear').addEventListener('click', () =>
+    openWorkerSettings(w.id)
+  );
   el.querySelector('.worker-remove').addEventListener('click', async () => {
     const cur = workerById(w.id) || w;
     const busy = state.queue.some(i => workerOf(i)?.id === w.id);
@@ -730,47 +715,98 @@ function createWorkerCard(w) {
       refreshQueue();
     }
   });
-  // Every change in the settings is saved right away.
-  ref.inAuto.addEventListener('change', () => saveWorker(w.id, ref));
-  el.querySelectorAll('.worker-settings input').forEach(input => {
-    input.addEventListener('change', () => saveWorker(w.id, ref));
-  });
+  ref.inAuto.addEventListener('change', () =>
+    saveWorker(w.id, { auto_encode: ref.inAuto.checked }, ref.error)
+  );
   return entry;
 }
 
-// Saves a worker's settings. enabled is only passed when the pause button
-// is pressed; otherwise the worker keeps its current state.
-async function saveWorker(id, ref, enabled) {
-  const settings = {
-    name: ref.inName.value,
-    color: ref.inColor.value,
-    threads: parseInt(ref.inThreads.value, 10) || 0,
-    enabled: enabled ?? workerById(id)?.enabled ?? true,
-    auto_encode: ref.inAuto.checked,
-    encode_first: ref.inEncodeFirst.checked,
-    adaptive: ref.inAdaptive.checked
-  };
+// saveWorker saves changes to a worker's settings, keeping the rest as
+// they are; an error shows in errorEl.
+async function saveWorker(id, changes, errorEl) {
   const w = workerById(id);
-  if (w) {
-    Object.assign(w, {
-      name: settings.name.trim() || w.name,
-      color: settings.color,
-      threads: settings.threads,
-      enabled: settings.enabled,
-      auto_encode: settings.auto_encode,
-      encode_first: settings.encode_first,
-      adaptive: settings.adaptive
-    });
-  }
+  if (!w) return false;
+  const settings = {
+    name: w.name,
+    color: w.color,
+    threads: w.threads || 0,
+    enabled: w.enabled,
+    auto_encode: w.auto_encode,
+    encode_first: !!w.encode_first,
+    adaptive: !!w.adaptive,
+    ...changes
+  };
+  Object.assign(w, settings, { name: settings.name.trim() || w.name });
   workersRequest++; // answers asked for before this change are stale
   renderWorkers();
+  let saved = true;
   try {
     await go()?.UpdateWorker(id, settings);
-    ref.error.textContent = '';
+    errorEl.textContent = '';
   } catch (e) {
-    ref.error.textContent = String(e);
+    errorEl.textContent = String(e);
+    saved = false;
   }
   refreshWorkers();
+  return saved;
+}
+
+// ---- Worker settings dialog ----
+
+let workerSettingsID = '';
+
+function openWorkerSettings(id) {
+  const w = workerById(id);
+  if (!w) return;
+  workerSettingsID = id;
+  document.getElementById('ws-title').textContent = `${w.name} settings`;
+  document.getElementById('ws-name').value = w.name;
+  document.getElementById('ws-color').value = w.color || '#4fc3f7';
+  const threads = document.getElementById('ws-threads');
+  threads.value = w.threads || 0;
+  threads.max = w.cores || '';
+  document.getElementById('ws-encode-first').checked = !!w.encode_first;
+  document.getElementById('ws-adaptive').checked = !!w.adaptive;
+  document.getElementById('ws-cores-tip').innerHTML = infoTip(
+    (w.cores ? `This machine has ${w.cores} cores. ` : '') +
+      (w.local
+        ? '0 uses all cores. Saved as handbrake.threads in the config. '
+        : '0 uses the worker\u2019s own default. ') +
+      'Applies from the next job.'
+  );
+  document.getElementById('ws-error').textContent = '';
+  showModal('modal-worker-settings');
+}
+
+function setupWorkerSettings() {
+  document.getElementById('ws-encode-first-tip').innerHTML = infoTip(
+    'Encode queued movies before detecting the settings of ripped ' +
+      'movies. Off: detects settings first.'
+  );
+  document.getElementById('ws-adaptive-tip').innerHTML = infoTip(
+    'Encodes at the lowest priority: other programs get the cores and ' +
+      'disk first, and the encode uses what is left, all of it when the ' +
+      'computer is idle. Applies from the next job.'
+  );
+  document
+    .getElementById('btn-ws-cancel')
+    .addEventListener('click', hideModal);
+  document.getElementById('ws-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const saved = await saveWorker(
+      workerSettingsID,
+      {
+        name: document.getElementById('ws-name').value,
+        color: document.getElementById('ws-color').value,
+        threads:
+          parseInt(document.getElementById('ws-threads').value, 10) || 0,
+        encode_first: document.getElementById('ws-encode-first').checked,
+        adaptive: document.getElementById('ws-adaptive').checked
+      },
+      document.getElementById('ws-error')
+    );
+    if (saved) hideModal();
+  });
 }
 
 function updateWorkerCard(entry, w) {
@@ -813,27 +849,9 @@ function updateWorkerCard(entry, w) {
   const card = job ? renderQueueCard(job) : null;
   card?.classList.add(detecting ? 'stage-analyzing' : 'stage-encoding');
   morphChildren(ref.slot, card ? [card] : []);
-  // Settings fields follow the server, except the one being edited.
-  const set = (input, value, prop = 'value') => {
-    if (document.activeElement !== input) {
-      input[prop] = value;
-    }
-  };
-  set(ref.inName, w.name);
-  set(ref.inColor, w.color || '#4fc3f7');
-  set(ref.inThreads, w.threads || 0);
-  set(ref.inAuto, !!w.auto_encode, 'checked');
-  set(ref.inEncodeFirst, !!w.encode_first, 'checked');
-  set(ref.inAdaptive, !!w.adaptive, 'checked');
-  ref.inThreads.max = w.cores || '';
-  setInfoTip(
-    ref.hint,
-    (w.cores ? `This machine has ${w.cores} cores. ` : '') +
-      (w.local
-        ? '0 uses all cores. Saved as handbrake.threads in the config. '
-        : '0 uses the worker\u2019s own default. ') +
-      'Applies from the next job.'
-  );
+  if (document.activeElement !== ref.inAuto) {
+    ref.inAuto.checked = !!w.auto_encode;
+  }
 }
 
 function renderWorkers() {
@@ -1015,13 +1033,19 @@ async function setWhenDone(action) {
 }
 
 // usageBar is one labelled bar of the panel's bottom cards; red from 90%.
-function usageBar(label, value, percent, tooltip = '') {
+// usageBar is a labelled bar; temp ({ c, hot }) shows the temperature of
+// what it measures beside the label.
+function usageBar(label, value, percent, tooltip = '', temp = null) {
   const row = document.createElement('div');
   row.className = 'storage-row' + (percent >= 90 ? ' storage-full' : '');
   row.title = tooltip;
+  const degrees = temp
+    ? ` <span class="bar-temp${temp.c >= temp.hot ? ' temp-hot' : ''}">` +
+      `${temp.c.toFixed(0)}\u00b0C</span>`
+    : '';
   row.innerHTML = `
     <div class="storage-text">
-      <span>${escapeHTML(label)}</span>
+      <span>${escapeHTML(label)}${degrees}</span>
       <span>${escapeHTML(value)}</span>
     </div>
     <div class="progress-bar-track">
@@ -1048,20 +1072,29 @@ function renderStats() {
   if (!stats) return;
   box.className = 'side-card';
   const percent = (used, total) => (total ? (100 * used) / total : 0);
+  const temps = stats.temps || [];
+  const sensor = name => temps.find(t => t.name === name) || null;
   const rows = [
     usageBar(
       'CPU',
       `${stats.cpu.toFixed(0)}% of ${stats.cores} cores`,
-      stats.cpu
+      stats.cpu,
+      '',
+      sensor('CPU')
     ),
     usageBar(
       'RAM',
       `${formatBytes(stats.mem_used)} of ${formatBytes(stats.mem_total)}`,
-      percent(stats.mem_used, stats.mem_total)
+      percent(stats.mem_used, stats.mem_total),
+      '',
+      sensor('RAM')
     )
   ];
   (stats.gpus || []).forEach(gpu => {
-    rows.push(usageBar('GPU', `${gpu.busy.toFixed(0)}%`, gpu.busy, gpu.name));
+    const temp = gpu.temp > 0 ? { c: gpu.temp, hot: 85 } : null;
+    rows.push(
+      usageBar('GPU', `${gpu.busy.toFixed(0)}%`, gpu.busy, gpu.name, temp)
+    );
     if (gpu.mem_total) {
       rows.push(
         usageBar(
@@ -1073,16 +1106,13 @@ function renderStats() {
       );
     }
   });
-  const temps = [
-    ...(stats.temps || []),
-    ...(stats.gpus || [])
-      .filter(gpu => gpu.temp > 0)
-      .map(gpu => ({ name: 'GPU', c: gpu.temp, hot: 85, title: gpu.name }))
-  ];
-  if (temps.length) {
+  // Drives show on their storage bar; the others get a line here.
+  const shown = new Set(state.storage.map(disk => disk.temp?.id));
+  const drives = temps.filter(t => t.id && !shown.has(t.id));
+  if (drives.length) {
     const grid = document.createElement('div');
     grid.className = 'temp-grid';
-    grid.innerHTML = temps
+    grid.innerHTML = drives
       .map(
         t => `<span class="temp${t.c >= t.hot ? ' temp-hot' : ''}"
           title="${escapeHTML(t.title || t.name)}">
@@ -1097,6 +1127,7 @@ function renderStats() {
   head.textContent = 'THIS MACHINE';
   rows.forEach(row => row.classList.add('stat-row'));
   morphChildren(box, [head, ...rows]);
+  renderStorage(); // its drive temperatures follow the stats
 }
 
 // ---- Target drive card: settings, space and the upload ----
@@ -1116,106 +1147,106 @@ function createNetworkCard() {
     </div>
     <div class="side-card-line net-status"></div>
     <div class="net-space"></div>
-    <div class="net-tasks"></div>
-    <div class="net-settings" hidden>
-      <label>Folder ${infoTip('The folder that holds the movie folders, ' +
-        'e.g. a Jellyfin movie library: on a drive of this computer or ' +
-        'a network share (smb://host/share/Movies).')}
-        <span class="net-folder-row">
-          <input type="text" class="net-dir"
-            placeholder="/run/media/you/Drive/Movies">
-          <button type="button" class="net-browse">Browse</button>
-        </span>
-      </label>
-      <div class="net-browser" hidden>
-        <div class="net-drive-list"></div>
-        <div class="net-path"></div>
-        <div class="net-folders"></div>
-        <button type="button" class="net-use">Use this folder</button>
-        <div class="worker-error net-browse-error"></div>
-      </div>
-      <label class="inline">
-        <input type="checkbox" class="net-auto"> Send when encoded
-        ${infoTip('Moves the encode, artwork and extras there once ' +
-          'encoded; the raw stays here.')}</label>
-      <label class="inline">
-        <input type="checkbox" class="net-raw"> Delete the raw
-        ${infoTip('Deletes the raw rip once the encode checks out: it ' +
-          'has the raw\u2019s length and decodes cleanly at 5 spots ' +
-          'from start to end.')}</label>
-      <button type="button" class="net-save">Save</button>
-      <div class="worker-error net-error"></div>
-    </div>`;
+    <div class="net-tasks"></div>`;
   netCard = {
     status: el.querySelector('.net-status'),
     space: el.querySelector('.net-space'),
-    tasks: el.querySelector('.net-tasks'),
-    settings: el.querySelector('.net-settings'),
-    dir: el.querySelector('.net-dir'),
-    browser: el.querySelector('.net-browser'),
-    driveList: el.querySelector('.net-drive-list'),
-    path: el.querySelector('.net-path'),
-    folders: el.querySelector('.net-folders'),
-    browseError: el.querySelector('.net-browse-error'),
-    browsing: '',
-    auto: el.querySelector('.net-auto'),
-    raw: el.querySelector('.net-raw'),
-    error: el.querySelector('.net-error')
+    tasks: el.querySelector('.net-tasks')
   };
-  el.querySelector('.net-browse').addEventListener('click', () => {
-    netCard.browser.hidden = !netCard.browser.hidden;
-    if (!netCard.browser.hidden) openFolderBrowser();
+  el.querySelector('.net-gear').addEventListener('click', openTargetSettings);
+}
+
+// ---- Target drive dialog: settings and the folder browser ----
+
+const byID = id => document.getElementById(id);
+
+// browsing is the folder the browser shows.
+let browsing = '';
+
+function openTargetSettings() {
+  const status = state.archiveStatus;
+  byID('target-dir').value = status.dir || '';
+  byID('target-auto').checked = !!status.auto_send;
+  byID('target-raw').checked = !!status.delete_raw;
+  byID('target-browser').hidden = true;
+  byID('target-error').textContent = '';
+  showModal('modal-target');
+}
+
+function setupTargetSettings() {
+  byID('target-dir-tip').innerHTML = infoTip(
+    'The folder that holds the movie folders, e.g. a Jellyfin movie ' +
+      'library: on a drive of this computer or a network share ' +
+      '(smb://host/share/Movies). Browse to pick one.'
+  );
+  byID('target-auto-tip').innerHTML = infoTip(
+    'Moves the encode, artwork and extras there once encoded; the raw ' +
+      'stays here.'
+  );
+  byID('target-raw-tip').innerHTML = infoTip(
+    'Deletes the raw rip once the encode checks out: it has the ' +
+      'raw\u2019s length and decodes cleanly at 5 spots from start to end.'
+  );
+  byID('btn-target-browse').addEventListener('click', () => {
+    const browser = byID('target-browser');
+    browser.hidden = !browser.hidden;
+    if (!browser.hidden) openFolderBrowser();
   });
-  el.querySelector('.net-use').addEventListener('click', () => {
-    netCard.dir.value = netCard.browsing;
-    netCard.browser.hidden = true;
+  byID('btn-target-address').addEventListener('click', openAddress);
+  byID('target-address').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openAddress();
+    }
   });
-  el.querySelector('.net-gear').addEventListener('click', () => {
-    netCard.settings.hidden = !netCard.settings.hidden;
-    if (!netCard.settings.hidden) fillNetworkSettings();
+  byID('btn-target-use').addEventListener('click', () => {
+    byID('target-dir').value = browsing;
+    byID('target-browser').hidden = true;
   });
-  el.querySelector('.net-save').addEventListener('click', async () => {
+  byID('btn-target-cancel').addEventListener('click', hideModal);
+  byID('target-form').addEventListener('submit', async e => {
+    e.preventDefault();
     try {
       await go()?.UpdateArchive(
-        netCard.dir.value.trim(),
-        netCard.auto.checked,
-        netCard.raw.checked
+        byID('target-dir').value.trim(),
+        byID('target-auto').checked,
+        byID('target-raw').checked
       );
-      netCard.error.textContent = '';
-      netCard.settings.hidden = true;
-    } catch (e) {
-      netCard.error.textContent = String(e);
+      hideModal();
+    } catch (err) {
+      byID('target-error').textContent = String(err);
     }
     await refreshArchiveStatus();
     refreshArchiveMovies();
   });
 }
 
-function fillNetworkSettings() {
-  const status = state.archiveStatus;
-  netCard.dir.value = status.dir || '';
-  netCard.auto.checked = !!status.auto_send;
-  netCard.raw.checked = !!status.delete_raw;
-  netCard.browser.hidden = true;
+function openAddress() {
+  let address = byID('target-address').value.trim();
+  if (!address) return;
+  if (!address.includes('://')) address = 'smb://' + address;
+  browseFolder(address);
 }
 
-// The folder browser lists folders of the computer running mkvauto, from
-// the typed folder (or the home folder), with its drives as shortcuts.
+// The folder browser lists folders of the computer running mkvauto, or of
+// a network share, from the typed folder (else the home folder), with this
+// computer's drives as shortcuts.
 async function openFolderBrowser() {
-  const typed = netCard.dir.value.trim();
-  if (!(await browseFolder(typed.startsWith('/') ? typed : '')) && typed) {
+  const typed = byID('target-dir').value.trim();
+  const start = typed.startsWith('/') || typed.startsWith('smb://');
+  if (!(await browseFolder(start ? typed : '')) && typed) {
     await browseFolder('');
   }
   try {
     const drives = (await go()?.GetTargetDrives()) || [];
-    netCard.driveList.replaceChildren(
+    byID('target-drives').replaceChildren(
       ...drives.map(drive =>
         folderButton(
           drive.name,
           drive.path,
           `${drive.path}: ${formatBytes(drive.free)} free of ` +
             formatBytes(drive.total),
-          'net-drive'
+          'folder-drive'
         )
       )
     );
@@ -1226,12 +1257,17 @@ async function openFolderBrowser() {
 
 // browseFolder shows the folders in path; it reports whether it could.
 async function browseFolder(path) {
+  const error = byID('target-browse-error');
+  error.textContent = path.startsWith('smb://') ? 'Connecting\u2026' : '';
   try {
     const list = await go()?.ListFolders(path);
-    netCard.browsing = list.path;
+    browsing = list.path;
     // The mark keeps the leading / in front under direction: rtl.
-    netCard.path.textContent = '\u200e' + list.path;
-    netCard.path.title = list.path;
+    byID('target-path').textContent = '\u200e' + list.path;
+    byID('target-path').title = list.path;
+    if (list.path.startsWith('smb://')) {
+      byID('target-address').value = list.path;
+    }
     const join = name => (list.path === '/' ? '' : list.path) + '/' + name;
     const rows = list.folders.map(name =>
       folderButton(name, join(name), join(name))
@@ -1239,19 +1275,25 @@ async function browseFolder(path) {
     if (list.parent) {
       rows.unshift(folderButton('\u2191 Up', list.parent, list.parent));
     }
-    netCard.folders.replaceChildren(...rows);
-    netCard.browseError.textContent = '';
+    if (!rows.length) {
+      const empty = document.createElement('div');
+      empty.className = 'folder-empty';
+      empty.textContent = 'No folders here.';
+      rows.push(empty);
+    }
+    byID('target-folders').replaceChildren(...rows);
+    error.textContent = '';
     return true;
   } catch (e) {
-    netCard.browseError.textContent = String(e);
+    error.textContent = String(e);
     return false;
   }
 }
 
-function folderButton(text, path, title, extraClass = 'net-folder') {
+function folderButton(text, path, title, className = 'folder-item') {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = extraClass;
+  button.className = className;
   button.textContent = text;
   button.title = title;
   button.addEventListener('click', () => browseFolder(path));
@@ -1328,28 +1370,31 @@ function showArchiveStatus(status) {
 // The storage indicator at the bottom of the Workers panel: one bar per
 // disk (the library's, and the rips' when they are staged elsewhere).
 async function refreshStorage() {
-  let disks = [];
   try {
-    disks = (await go()?.GetStorage()) || [];
+    state.storage = (await go()?.GetStorage()) || [];
   } catch (e) {
     console.error('storage:', e);
     return;
   }
-  const rows = disks.map(disk => {
+  renderStorage();
+}
+
+// renderStorage draws the disk bars, each with its drive's temperature
+// as the stats last read it.
+function renderStorage() {
+  const temps = state.stats?.temps || [];
+  const rows = state.storage.map(disk => {
     const used = disk.total ? 100 * (1 - disk.free / disk.total) : 0;
-    const row = document.createElement('div');
-    row.className = 'storage-row' + (used >= 90 ? ' storage-full' : '');
-    row.title = disk.path;
-    row.innerHTML = `
-      <div class="storage-text">
-        <span>${escapeHTML(disk.label)}</span>
-        <span>${formatBytes(disk.free)} free of
-          ${formatBytes(disk.total)}</span>
-      </div>
-      <div class="progress-bar-track">
-        <div class="progress-bar-fill" style="width:${used.toFixed(1)}%"></div>
-      </div>`;
-    return row;
+    const temp = disk.temp
+      ? temps.find(t => t.id === disk.temp.id) || disk.temp
+      : null;
+    return usageBar(
+      disk.label,
+      `${formatBytes(disk.free)} free of ${formatBytes(disk.total)}`,
+      used,
+      disk.path + (temp?.title ? ` (${temp.title})` : ''),
+      temp
+    );
   });
   morphChildren(document.getElementById('storage'), rows);
 }
@@ -1515,6 +1560,7 @@ function ripEncodeStatus(rip) {
 
 // What the movie tasks are called on a card.
 const TASK_NAMES = {
+  report: 'Encode report',
   finish: 'After encode',
   clean: 'Clean raw',
   send: 'Send'
@@ -3290,6 +3336,8 @@ function setupControls() {
   document
     .getElementById('btn-close-logs')
     .addEventListener('click', hideModal);
+  setupWorkerSettings();
+  setupTargetSettings();
   // The whole bubble opens the list, not only the chosen value.
   document.querySelector('.when-done').addEventListener('click', e => {
     e.stopPropagation();
@@ -3480,7 +3528,16 @@ function setupControls() {
         ntfyURL: document.getElementById('setting-ntfy-url').value.trim(),
         tmdbEnabled: document.getElementById('setting-tmdb-enabled').checked,
         tmdbAPIKey: document.getElementById('setting-tmdb-key').value.trim(),
-        ...visionForm()
+        ...visionForm(),
+        tuningSpots:
+          parseInt(document.getElementById('setting-tuning-spots').value) || 5,
+        tuningPasses:
+          parseInt(document.getElementById('setting-tuning-passes').value) ||
+          3,
+        tuningTolerance:
+          (parseFloat(
+            document.getElementById('setting-tuning-tolerance').value
+          ) || 10) / 100
       };
       try {
         await go()?.UpdateAllSettings(s);
@@ -3509,7 +3566,10 @@ function setupControls() {
           vision: s.vision,
           visionURL: s.visionURL,
           visionModel: s.visionModel,
-          visionAPIKey: s.visionAPIKey
+          visionAPIKey: s.visionAPIKey,
+          tuningSpots: s.tuningSpots,
+          tuningPasses: s.tuningPasses,
+          tuningTolerance: s.tuningTolerance
         };
         hideModal();
         appendLog('Settings saved.');
@@ -3594,6 +3654,12 @@ function openSettingsModal() {
   document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || '';
   document.getElementById('setting-subtitle-ocr').checked =
     c.subtitleOCR ?? true;
+  document.getElementById('setting-tuning-spots').value = c.tuningSpots || 5;
+  document.getElementById('setting-tuning-passes').value =
+    c.tuningPasses || 3;
+  document.getElementById('setting-tuning-tolerance').value = Math.round(
+    (c.tuningTolerance || 0.1) * 100
+  );
   document.getElementById('setting-vision').value = c.vision || 'off';
   document.getElementById('setting-vision-url').value = c.visionURL || '';
   document.getElementById('setting-vision-model').value = c.visionModel || '';

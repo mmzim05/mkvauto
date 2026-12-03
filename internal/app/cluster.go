@@ -876,7 +876,7 @@ func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *wo
 	var req struct {
 		Stage    string  `json:"stage"`
 		Progress float64 `json:"progress"`
-		Step     string  `json:"step"` // what a settings detection is doing
+		Step     string  `json:"step"` // what a detection or the end of an encode is doing
 	}
 	if err := readJSON(r, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -892,9 +892,7 @@ func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *wo
 		return
 	}
 	if req.Step != "" {
-		item, _ := a.queue.Get(id)
-		if item.Analyzing &&
-			a.queue.SetAnalysisStep(id, req.Step, req.Progress) {
+		if a.queue.SetAnalysisStep(id, req.Step, req.Progress) {
 			a.recordLog(fmt.Sprintf("[encode:%s] %s: %s", id, worker.Name, req.Step))
 			a.emit("queue:update", map[string]interface{}{})
 		}

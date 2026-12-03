@@ -76,3 +76,22 @@ func TestListFolders(t *testing.T) {
 		t.Fatalf("root = %+v, %v", root, err)
 	}
 }
+
+func TestParseShares(t *testing.T) {
+	out := "Disk|movies|Movie library\nDisk|ADMIN$|Remote Admin\n" +
+		"IPC|IPC$|IPC Service\nDisk|Backup|\nWorkgroup|WORKGROUP|NAS\n"
+	if got := strings.Join(parseShares(out), ","); got != "Backup,movies" {
+		t.Fatalf("shares = %q", got)
+	}
+}
+
+func TestDriveTemp(t *testing.T) {
+	temps := []Temp{{Name: "CPU", C: 70}, {Name: "SSD 1", C: 40, device: "/sys/nvme1"},
+		{Name: "SSD 2", C: 50, device: "/sys/nvme0"}}
+	if got := driveTemp(temps, map[string]bool{"/sys/nvme1": true}); got == nil || got.Name != "SSD 1" {
+		t.Fatalf("drive temp = %+v, want SSD 1", got)
+	}
+	if got := driveTemp(temps, map[string]bool{"/sys/sda": true}); got != nil {
+		t.Fatalf("drive temp for a drive without a sensor = %+v", got)
+	}
+}

@@ -118,10 +118,19 @@ type HandBrakeConfig struct {
 	EncoderPreset string `mapstructure:"encoder_preset"`
 	// AutoProfile picks encoder settings per movie from an inspection of
 	// the rip. It is also used for any disc type with no preset set.
-	AutoProfile bool             `mapstructure:"auto_profile"`
-	BluRay      HandBrakeProfile `mapstructure:"bluray"`
-	DVD         HandBrakeProfile `mapstructure:"dvd"`
-	UHD4K       HandBrakeProfile `mapstructure:"uhd4k"`
+	AutoProfile bool `mapstructure:"auto_profile"`
+	// Tuning: how many spots and passes tune the grain before an encode,
+	// and the mean error that is good enough (profile.Tuning).
+	Tuning TuningConfig     `mapstructure:"tuning"`
+	BluRay HandBrakeProfile `mapstructure:"bluray"`
+	DVD    HandBrakeProfile `mapstructure:"dvd"`
+	UHD4K  HandBrakeProfile `mapstructure:"uhd4k"`
+}
+
+type TuningConfig struct {
+	Spots     int     `mapstructure:"spots"`
+	Passes    int     `mapstructure:"passes"`
+	Tolerance float64 `mapstructure:"tolerance"` // 0.1 = 10%
 }
 
 type HandBrakeProfile struct {
@@ -156,6 +165,9 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
 	v.SetDefault("handbrake.adaptive", true)
+	v.SetDefault("handbrake.tuning.spots", 5)
+	v.SetDefault("handbrake.tuning.passes", 3)
+	v.SetDefault("handbrake.tuning.tolerance", 0.1)
 	v.SetDefault("subtitles.ocr", true)
 
 	if err := v.ReadInConfig(); err != nil {
@@ -310,6 +322,10 @@ type AllSettings struct {
 	VisionURL      string   `json:"visionURL"`
 	VisionModel    string   `json:"visionModel"`
 	VisionAPIKey   string   `json:"visionAPIKey"`
+	// Grain tuning before each encode (handbrake.tuning)
+	TuningSpots     int     `json:"tuningSpots"`
+	TuningPasses    int     `json:"tuningPasses"`
+	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
 }
 
 // WriteArchive saves the network storage settings (archive.*).
@@ -369,6 +385,9 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("subtitles.vision_url", s.VisionURL)
 	v.Set("subtitles.vision_model", s.VisionModel)
 	v.Set("subtitles.vision_api_key", s.VisionAPIKey)
+	v.Set("handbrake.tuning.spots", s.TuningSpots)
+	v.Set("handbrake.tuning.passes", s.TuningPasses)
+	v.Set("handbrake.tuning.tolerance", s.TuningTolerance)
 
 	return v.WriteConfig()
 }

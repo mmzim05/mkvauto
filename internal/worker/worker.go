@@ -707,6 +707,10 @@ func (w *Worker) encode(ctx context.Context, job *Job, source, preset, output st
 		}
 	}()
 	hb := encode.NewHandBrake(cfg)
+	hb.Step = func(_, text string, done float64) {
+		status.setStep(text)
+		status.set("encoding", done*100)
+	}
 	w.setHandBrake(hb)
 	defer w.setHandBrake(nil)
 	err := hb.Encode(ctx, item, progressCh, logCh)

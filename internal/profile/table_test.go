@@ -122,7 +122,7 @@ func TestApplyGrainTableWritesTheTableIntoTheEncode(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := Settings{GrainTable: table}
-	if err := settings.ApplyGrainTable(context.Background(), path); err != nil {
+	if err := settings.ApplyGrainTable(context.Background(), path, func(float64) {}); err != nil {
 		t.Fatal(err)
 	}
 	inspected := filepath.Join(t.TempDir(), "inspected.tbl")
@@ -190,5 +190,16 @@ func TestStructureError(t *testing.T) {
 	}
 	if same > 0.001 || soft <= same+0.01 {
 		t.Fatalf("structure error: same %.4f, blurred %.4f", same, soft)
+	}
+}
+
+func TestScaleGrainTable(t *testing.T) {
+	table := "filmgrn1\nE 0 9 1 7 1\n\tp 3 8 0 11 0 1 128 192 256 128 192 256\n" +
+		"\tsY 2 0 96 255 200\n\tsCb 1 0 25\n\tsCr 0\n"
+	got := scaleGrainTable(table, 1.5)
+	want := "filmgrn1\nE 0 9 1 7 1\n\tp 3 8 0 11 0 1 128 192 256 128 192 256\n" +
+		"\tsY 2 0 144 255 255\n\tsCb 1 0 38\n\tsCr 0\n"
+	if got != want {
+		t.Errorf("scaled table =\n%s\nwant\n%s", got, want)
 	}
 }

@@ -39,7 +39,7 @@ func runAnalyze(files []string) error {
 		progress := func(step string, done float64) {
 			fmt.Fprintf(os.Stderr, "  ... %s (%.0f%%)\n", step, done*100)
 		}
-		if err := profile.MatchGrain(ctx, handbrake, file, a, &s, progress); err != nil {
+		if err := profile.MatchGrain(ctx, handbrake, file, a, profile.Tuning{}, &s, progress); err != nil {
 			s.Reasons = append(s.Reasons, "grain matching failed ("+err.Error()+"); estimate kept")
 		}
 		fmt.Printf("%s\n  class: %s  (%.0fs)\n", file, s.Class, time.Since(start).Seconds())

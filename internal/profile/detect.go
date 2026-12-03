@@ -15,14 +15,23 @@ import (
 const (
 	grainWorkDir    = ".mkvauto-grain-*"
 	subtitleWorkDir = ".mkvauto-subs-*"
+	// grainTableFile is the table ApplyGrainTable hands grav1synth.
+	grainTableFile = ".grain-*.tbl"
 )
 
 // WorkPatterns match the work folders of an inspection (filepath.Match).
-var WorkPatterns = []string{grainWorkDir, subtitleWorkDir}
+var WorkPatterns = []string{grainWorkDir, subtitleWorkDir, grainTableFile}
 
 // DetectTimeout bounds the detection of one movie's settings, including
 // the trial encodes that match its grain.
 const DetectTimeout = 30 * time.Minute
+
+// The steps the movie's card shows a tab of their own for (with
+// encode.GrainStep): reading the subtitles into text is the slow part.
+const (
+	measuringStep = "Measuring brightness and grain"
+	SubtitleStep  = "Processing subtitles"
+)
 
 // Step reports what a detection is doing and how much of it is done
 // (0 to 1), for the movie's card.
@@ -39,10 +48,9 @@ const analyzeShare = 0.35
 // checks ctx afterwards, because a cancelled detection fails the same way.
 func Detect(ctx context.Context, handbrake, path string, hints Hints,
 	discType disk.DiscType, step Step) Settings {
-	const measuring = "Measuring brightness, grain and subtitles"
-	step(measuring, 0)
-	analysis, err := analyze(ctx, path, hints, func(done float64) {
-		step(measuring, done*analyzeShare)
+	step(measuringStep, 0)
+	analysis, err := analyze(ctx, path, hints, func(text string, done float64) {
+		step(text, done*analyzeShare)
 	})
 	if err != nil {
 		typical := Typical(discType)
@@ -57,7 +65,7 @@ func Detect(ctx context.Context, handbrake, path string, hints Hints,
 	grainStep := func(text string, done float64) {
 		step(text, analyzeShare+done*(1-analyzeShare))
 	}
-	if err := MatchGrain(ctx, handbrake, path, analysis, &settings,
+	if err := MatchGrain(ctx, handbrake, path, analysis, hints.Tuning, &settings,
 		grainStep); err != nil {
 		settings.Reasons = append(settings.Reasons,
 			"grain matching failed ("+err.Error()+"); the estimated grain synthesis is kept")

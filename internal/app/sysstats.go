@@ -33,6 +33,11 @@ type Temp struct {
 	C     float64 `json:"c"` // degrees Celsius
 	// Hot is the sensor's critical temperature, else hotTemp.
 	Hot float64 `json:"hot"`
+	// ID names a drive's sensor by its controller (nvme0), so the page can
+	// show it on that drive's storage bar.
+	ID string `json:"id,omitempty"`
+	// device is the controller's sysfs folder.
+	device string
 }
 
 // hotTemp is when a sensor without a critical temperature shows red.
@@ -253,6 +258,9 @@ func readTemps() []Temp {
 			if t, ok := sensor(dir, name, "Composite"); ok {
 				if model, err := os.ReadFile(filepath.Join(dir, "device", "model")); err == nil {
 					t.Title = strings.TrimSpace(string(model))
+				}
+				if device, err := filepath.EvalSymlinks(filepath.Join(dir, "device")); err == nil {
+					t.device, t.ID = device, filepath.Base(device)
 				}
 				drives = append(drives, t)
 			}

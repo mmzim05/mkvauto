@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/network"
+	"github.com/mmzim/mkvauto/internal/proc"
+	"github.com/mmzim/mkvauto/internal/profile"
 )
 
 // After a movie is encoded: its raw rip is deleted once the encode checks
@@ -25,6 +28,7 @@ import (
 
 // Kinds of movie task.
 const (
+	taskReport = "report" // after an encode: compare it with the raw (ReportFile)
 	taskFinish = "finish" // after an encode: delete_raw, then auto_send
 	taskClean  = "clean"  // check the encode, then delete the raw rip
 	taskSend   = "send"   // move the movie to the network storage
@@ -207,16 +211,18 @@ func (a *App) CleanRaw(id string) error {
 // worker: it queues the after-encode job when one is set.
 func (a *App) encodeFinished(itemID string) {
 	a.emit("rips:update", map[string]interface{}{})
-	if !a.config.Archive.DeleteRaw &&
-		!(a.config.Archive.AutoSend && a.config.Archive.Dir != "") {
-		return
-	}
+	finish := a.config.Archive.DeleteRaw ||
+		a.config.Archive.AutoSend && a.config.Archive.Dir != ""
 	for _, item := range a.queue.GetAll() {
 		if item.ID != itemID {
 			continue
 		}
 		if movie, ok := a.movieOfSource(item.SourcePath); ok {
-			a.addMovieTask(movie.ID, taskFinish)
+			// The report runs first: it needs the raw and the encode here.
+			a.addMovieTask(movie.ID, taskReport)
+			if finish {
+				a.addMovieTask(movie.ID, taskFinish)
+			}
 		}
 	}
 }
@@ -331,6 +337,8 @@ func (a *App) runMovieTasks(ctx context.Context) {
 
 func (a *App) runMovieTask(ctx context.Context, task *MovieTask) error {
 	switch task.Kind {
+	case taskReport:
+		return a.writeReport(ctx, task)
 	case taskFinish:
 		if a.config.Archive.DeleteRaw {
 			if err := a.cleanRaw(ctx, task); err != nil {
@@ -441,5 +449,37 @@ func (a *App) send(task *MovieTask) error {
 	}
 	a.recordLog(fmt.Sprintf("Sent %s to %s", movie.ID, a.config.Archive.Dir))
 	a.emit("archive:changed", map[string]interface{}{})
+	return nil
+}
+
+// writeReport compares the movie's encode with its raw rip and saves the
+// report in the movie's folder (profile.ReportFile), where the card's log
+// shows it.
+func (a *App) writeReport(ctx context.Context, task *MovieTask) error {
+	movie, err := a.lib().Get(task.ID)
+	if err != nil {
+		return err
+	}
+	if movie.Path == "" || movie.EncodedPath == "" {
+		return nil // nothing to compare
+	}
+	var settings *profile.Settings
+	for _, item := range a.queue.GetAll() {
+		if item.SourcePath == movie.Path && item.Settings != nil {
+			settings = item.Settings
+		}
+	}
+	report, err := profile.Report(proc.WithLimits(ctx, a.config.HandBrake.Limits()),
+		movie.Path, movie.EncodedPath, settings, func(done float64) {
+			a.setTaskStep(task, "Comparing the encode with the raw", done*100)
+		})
+	if err != nil {
+		return fmt.Errorf("encode report: %w", err)
+	}
+	path := filepath.Join(a.lib().Dir(task.ID), profile.ReportFile)
+	if err := os.WriteFile(path, []byte(report), 0o644); err != nil {
+		return fmt.Errorf("encode report: %w", err)
+	}
+	a.recordLog("Encode report saved: " + path)
 	return nil
 }

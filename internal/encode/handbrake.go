@@ -22,12 +22,19 @@ type HandBrake struct {
 	config *config.Config
 	// RunFile records the running encode (runJob), so that a later
 	// session can follow it.
-	RunFile  string
+	RunFile string
+	// Step, when set, hears the steps after HandBrake ends (GrainStep)
+	// and how much of each is done (0 to 1), for the movie's card.
+	Step     func(itemID, text string, done float64)
 	job      *runJob
 	paused   bool
 	pauseMu  sync.Mutex
 	detached atomic.Bool
 }
+
+// GrainStep is the step that writes the grain table into a finished
+// encode; the card shows it as a tab of its own.
+const GrainStep = "Adding grain"
 
 func NewHandBrake(cfg *config.Config) *HandBrake {
 	return &HandBrake{
@@ -153,7 +160,13 @@ func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
 			}
 		}
 		note("Writing the film's grain table into the encode (grav1synth)")
-		if err := item.Settings.ApplyGrainTable(ctx, partial); err != nil {
+		progress := func(done float64) {
+			if hb.Step != nil {
+				hb.Step(item.ID, GrainStep, done)
+			}
+		}
+		progress(0)
+		if err := item.Settings.ApplyGrainTable(ctx, partial, progress); err != nil {
 			note(fmt.Sprintf("Grain table not written, the encoder's own grain stays: %v", err))
 		}
 	}

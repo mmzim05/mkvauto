@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -11,6 +13,9 @@ type StorageInfo struct {
 	Path  string `json:"path"`
 	Total uint64 `json:"total"` // bytes
 	Free  uint64 `json:"free"`  // bytes this user can still write
+	// Temp is the drive's temperature, when it is an NVMe drive with a
+	// sensor (the warmest, for a folder spread over several).
+	Temp *Temp `json:"temp,omitempty"`
 }
 
 // storageTimeout bounds one disk's reading: a network share (SMB through
@@ -29,6 +34,8 @@ type diskStat struct {
 func (a *App) GetStorage() []StorageInfo {
 	disks := []StorageInfo{}
 	devices := map[uint64]bool{}
+	mounts := readMounts()
+	temps := readTemps()
 	for _, d := range []struct{ label, path string }{
 		{"Library", a.config.EncodedDir},
 		{"Rips", a.config.RawDir},
@@ -42,7 +49,8 @@ func (a *App) GetStorage() []StorageInfo {
 		}
 		devices[stat.device] = true
 		disks = append(disks, StorageInfo{Label: d.label, Path: d.path,
-			Total: stat.total, Free: stat.free})
+			Total: stat.total, Free: stat.free,
+			Temp: driveTemp(temps, diskControllers(deviceOf(mounts, d.path)))})
 	}
 	return disks
 }
@@ -68,4 +76,47 @@ func statDisk(path string) diskStat {
 	case <-time.After(storageTimeout):
 		return diskStat{}
 	}
+}
+
+// driveTemp is the warmest of temps whose drive is one of controllers.
+func driveTemp(temps []Temp, controllers map[string]bool) *Temp {
+	var warmest *Temp
+	for i := range temps {
+		t := &temps[i]
+		if t.device != "" && controllers[t.device] &&
+			(warmest == nil || t.C > warmest.C) {
+			warmest = t
+		}
+	}
+	return warmest
+}
+
+// diskControllers finds the drive controllers (sysfs folders) under a
+// block device such as /dev/dm-0, through device-mapper layers (LUKS,
+// LVM) and partitions: /sys/devices/.../nvme/nvme1 for nvme1n1p2.
+func diskControllers(device string) map[string]bool {
+	controllers := map[string]bool{}
+	var walk func(name string, depth int)
+	walk = func(name string, depth int) {
+		block := filepath.Join("/sys/class/block", name)
+		slaves, _ := os.ReadDir(filepath.Join(block, "slaves"))
+		if len(slaves) > 0 && depth < 8 {
+			for _, slave := range slaves {
+				walk(slave.Name(), depth+1)
+			}
+			return
+		}
+		disk, err := filepath.EvalSymlinks(block)
+		if err != nil {
+			return
+		}
+		if _, err := os.Stat(filepath.Join(disk, "partition")); err == nil {
+			disk = filepath.Dir(disk)
+		}
+		controllers[filepath.Dir(disk)] = true
+	}
+	if device != "" {
+		walk(filepath.Base(device), 0)
+	}
+	return controllers
 }
