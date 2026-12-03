@@ -378,6 +378,12 @@ func (w *WailsApp) GetTargetDrives() []app.TargetDrive {
 	return w.backend.GetTargetDrives()
 }
 
+// ListFolders lists the folders in a folder of this machine, for the
+// target drive's folder browser.
+func (w *WailsApp) ListFolders(path string) (app.FolderList, error) {
+	return w.backend.ListFolders(path)
+}
+
 // UpdateArchive saves the network storage settings.
 func (w *WailsApp) UpdateArchive(dir string, autoSend, deleteRaw bool) error {
 	return w.backend.UpdateArchive(config.ArchiveConfig{

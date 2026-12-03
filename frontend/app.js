@@ -607,6 +607,32 @@ function workerIcon(name) {
   );
 }
 
+// infoTip is a small (i) that shows its text on hover or focus, in place
+// of a hint written out on the card.
+function infoTip(text, extraClass = '') {
+  const tip = document.createElement('span');
+  tip.className = `info-tip ${extraClass}`.trim();
+  tip.tabIndex = 0;
+  tip.setAttribute('role', 'img');
+  tip.textContent = 'i';
+  setInfoTip(tip, text);
+  return tip.outerHTML;
+}
+
+// A tip inside a checkbox's label must not tick the box.
+document.addEventListener(
+  'click',
+  event => {
+    if (event.target.closest('.info-tip')) event.preventDefault();
+  },
+  true
+);
+
+function setInfoTip(tip, text) {
+  tip.title = text;
+  tip.setAttribute('aria-label', text);
+}
+
 function workerById(id) {
   return state.workers.find(w => w.id === id);
 }
@@ -641,14 +667,14 @@ function createWorkerCard(w) {
     <div class="worker-settings" hidden>
       <label>Name <input type="text" class="ws-name" maxlength="64"></label>
       <label class="inline">Colour <input type="color" class="ws-color"></label>
-      <label>Cores per encode
+      <label>Cores per encode ${infoTip('', 'ws-cores-hint')}
         <input type="number" class="ws-threads" min="0" step="1">
-        <span class="hint ws-cores-hint"></span>
       </label>
-      <label class="inline"
-        title="Off: detects the settings of ripped movies first.">
+      <label class="inline">
         <input type="checkbox" class="ws-encode-first">
-        Encode queued movies before detecting settings</label>
+        Encode first
+        ${infoTip('Encode queued movies before detecting the settings ' +
+          'of ripped movies. Off: detects settings first.')}</label>
       <div class="worker-error"></div>
     </div>`;
   const ref = {
@@ -789,12 +815,14 @@ function updateWorkerCard(entry, w) {
   set(ref.inAuto, !!w.auto_encode, 'checked');
   set(ref.inEncodeFirst, !!w.encode_first, 'checked');
   ref.inThreads.max = w.cores || '';
-  ref.hint.textContent =
+  setInfoTip(
+    ref.hint,
     (w.cores ? `This machine has ${w.cores} cores. ` : '') +
-    (w.local
-      ? '0 uses all cores. Saved as handbrake.threads in the config. '
-      : '0 uses the worker\u2019s own default. ') +
-    'Applies from the next job.';
+      (w.local
+        ? '0 uses all cores. Saved as handbrake.threads in the config. '
+        : '0 uses the worker\u2019s own default. ') +
+      'Applies from the next job.'
+  );
 }
 
 function renderWorkers() {
@@ -1079,22 +1107,31 @@ function createNetworkCard() {
     <div class="net-space"></div>
     <div class="net-tasks"></div>
     <div class="net-settings" hidden>
-      <label>Folder
-        <input type="text" class="net-dir" list="net-drives"
-          placeholder="/run/media/you/Drive/Movies or smb://host/share/Movies">
+      <label>Folder ${infoTip('The folder that holds the movie folders, ' +
+        'e.g. a Jellyfin movie library: on a drive of this computer or ' +
+        'a network share (smb://host/share/Movies).')}
+        <span class="net-folder-row">
+          <input type="text" class="net-dir"
+            placeholder="/run/media/you/Drive/Movies">
+          <button type="button" class="net-browse">Browse</button>
+        </span>
       </label>
-      <datalist id="net-drives"></datalist>
-      <span class="hint">The folder that holds the movie folders, e.g. a
-        Jellyfin movie library: on a drive of this computer (pick one from
-        the list) or a network share.</span>
-      <label class="inline"
-        title="Moves the encode, artwork and extras there; the raw stays here">
-        <input type="checkbox" class="net-auto"> Send each movie once
-        encoded</label>
-      <label class="inline"
-        title="Only when the encode has the raw's length and decodes cleanly at 5 spots from start to end">
-        <input type="checkbox" class="net-raw"> Delete the raw rip once the
-        encode checks out</label>
+      <div class="net-browser" hidden>
+        <div class="net-drive-list"></div>
+        <div class="net-path"></div>
+        <div class="net-folders"></div>
+        <button type="button" class="net-use">Use this folder</button>
+        <div class="worker-error net-browse-error"></div>
+      </div>
+      <label class="inline">
+        <input type="checkbox" class="net-auto"> Send when encoded
+        ${infoTip('Moves the encode, artwork and extras there once ' +
+          'encoded; the raw stays here.')}</label>
+      <label class="inline">
+        <input type="checkbox" class="net-raw"> Delete the raw
+        ${infoTip('Deletes the raw rip once the encode checks out: it ' +
+          'has the raw\u2019s length and decodes cleanly at 5 spots ' +
+          'from start to end.')}</label>
       <button type="button" class="net-save">Save</button>
       <div class="worker-error net-error"></div>
     </div>`;
@@ -1104,11 +1141,24 @@ function createNetworkCard() {
     tasks: el.querySelector('.net-tasks'),
     settings: el.querySelector('.net-settings'),
     dir: el.querySelector('.net-dir'),
-    drives: el.querySelector('#net-drives'),
+    browser: el.querySelector('.net-browser'),
+    driveList: el.querySelector('.net-drive-list'),
+    path: el.querySelector('.net-path'),
+    folders: el.querySelector('.net-folders'),
+    browseError: el.querySelector('.net-browse-error'),
+    browsing: '',
     auto: el.querySelector('.net-auto'),
     raw: el.querySelector('.net-raw'),
     error: el.querySelector('.net-error')
   };
+  el.querySelector('.net-browse').addEventListener('click', () => {
+    netCard.browser.hidden = !netCard.browser.hidden;
+    if (!netCard.browser.hidden) openFolderBrowser();
+  });
+  el.querySelector('.net-use').addEventListener('click', () => {
+    netCard.dir.value = netCard.browsing;
+    netCard.browser.hidden = true;
+  });
   el.querySelector('.net-gear').addEventListener('click', () => {
     netCard.settings.hidden = !netCard.settings.hidden;
     if (!netCard.settings.hidden) fillNetworkSettings();
@@ -1130,24 +1180,71 @@ function createNetworkCard() {
   });
 }
 
-async function fillNetworkSettings() {
+function fillNetworkSettings() {
   const status = state.archiveStatus;
   netCard.dir.value = status.dir || '';
   netCard.auto.checked = !!status.auto_send;
   netCard.raw.checked = !!status.delete_raw;
+  netCard.browser.hidden = true;
+}
+
+// The folder browser lists folders of the computer running mkvauto, from
+// the typed folder (or the home folder), with its drives as shortcuts.
+async function openFolderBrowser() {
+  const typed = netCard.dir.value.trim();
+  if (!(await browseFolder(typed.startsWith('/') ? typed : '')) && typed) {
+    await browseFolder('');
+  }
   try {
     const drives = (await go()?.GetTargetDrives()) || [];
-    netCard.drives.replaceChildren(
-      ...drives.map(drive => {
-        const option = document.createElement('option');
-        option.value = drive.path;
-        option.label = `${drive.name}: ${formatBytes(drive.free)} free`;
-        return option;
-      })
+    netCard.driveList.replaceChildren(
+      ...drives.map(drive =>
+        folderButton(
+          drive.name,
+          drive.path,
+          `${drive.path}: ${formatBytes(drive.free)} free of ` +
+            formatBytes(drive.total),
+          'net-drive'
+        )
+      )
     );
   } catch (e) {
     console.error('target drives:', e);
   }
+}
+
+// browseFolder shows the folders in path; it reports whether it could.
+async function browseFolder(path) {
+  try {
+    const list = await go()?.ListFolders(path);
+    netCard.browsing = list.path;
+    // The mark keeps the leading / in front under direction: rtl.
+    netCard.path.textContent = '\u200e' + list.path;
+    netCard.path.title = list.path;
+    const join = name => (list.path === '/' ? '' : list.path) + '/' + name;
+    const rows = list.folders.map(name =>
+      folderButton(name, join(name), join(name))
+    );
+    if (list.parent) {
+      rows.unshift(folderButton('\u2191 Up', list.parent, list.parent));
+    }
+    netCard.folders.replaceChildren(...rows);
+    netCard.browseError.textContent = '';
+    return true;
+  } catch (e) {
+    netCard.browseError.textContent = String(e);
+    return false;
+  }
+}
+
+function folderButton(text, path, title, extraClass = 'net-folder') {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = extraClass;
+  button.textContent = text;
+  button.title = title;
+  button.addEventListener('click', () => browseFolder(path));
+  return button;
 }
 
 function renderNetworkCard() {
@@ -1158,7 +1255,8 @@ function renderNetworkCard() {
     : status.online
       ? [status.dir, 'dim']
       : [status.error || `Cannot reach ${status.dir}`, 'error'];
-  netCard.status.textContent = line[0];
+  netCard.status.textContent = '\u200e' + line[0];
+  netCard.status.title = line[0];
   netCard.status.className = `side-card-line net-status ${line[1]}`;
   const used = status.total ? 100 * (1 - status.free / status.total) : 0;
   morphChildren(

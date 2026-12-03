@@ -354,6 +354,96 @@ header h1 {
   gap: 6px;
 }
 
+/* A small (i) whose text shows on hover, in place of written-out hints */
+.info-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--text-dim);
+  border-radius: 50%;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-style: italic;
+  font-weight: bold;
+  line-height: 1;
+  cursor: help;
+  vertical-align: middle;
+}
+
+.info-tip:hover,
+.info-tip:focus-visible {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.net-folder-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.net-settings .net-folder-row input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.net-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.net-browser[hidden] {
+  display: none;
+}
+
+.net-drive-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Long paths keep their end in view: they are cut on the left */
+.net-status,
+.net-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.net-path {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.net-folders {
+  display: flex;
+  flex-direction: column;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.net-folders .net-folder {
+  overflow: hidden;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.net-folders .net-folder:hover {
+  background: var(--border);
+}
+
 .net-task + .net-task {
   margin-top: 6px;
 }

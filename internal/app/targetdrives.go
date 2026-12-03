@@ -2,8 +2,10 @@ package app
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -140,4 +142,55 @@ func driveLabels() map[string]string {
 		}
 	}
 	return labels
+}
+
+// FolderList is one folder of this machine and the folders in it, for the
+// target drive's folder browser.
+type FolderList struct {
+	Path string `json:"path"`
+	// Parent is "" at the root.
+	Parent  string   `json:"parent"`
+	Folders []string `json:"folders"`
+}
+
+// ListFolders lists the folders in path (the home folder when ""), by
+// name; hidden folders are left out.
+func (a *App) ListFolders(path string) (FolderList, error) {
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return FolderList{}, fmt.Errorf("find home folder: %w", err)
+		}
+		path = home
+	}
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		return FolderList{}, fmt.Errorf("%s is not a full path", path)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return FolderList{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	list := FolderList{Path: path, Folders: []string{}}
+	if parent := filepath.Dir(path); parent != path {
+		list.Parent = parent
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		isDir := entry.IsDir()
+		if entry.Type()&os.ModeSymlink != 0 {
+			info, err := os.Stat(filepath.Join(path, name))
+			isDir = err == nil && info.IsDir()
+		}
+		if isDir {
+			list.Folders = append(list.Folders, name)
+		}
+	}
+	sort.Slice(list.Folders, func(i, j int) bool {
+		return strings.ToLower(list.Folders[i]) < strings.ToLower(list.Folders[j])
+	})
+	return list, nil
 }

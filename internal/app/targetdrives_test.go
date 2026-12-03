@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mmzim/mkvauto/internal/config"
@@ -46,5 +47,32 @@ func TestDeviceOf(t *testing.T) {
 		if got := deviceOf(mounts, path); got != want {
 			t.Errorf("deviceOf(%s) = %s, want %s", path, got, want)
 		}
+	}
+}
+
+func TestListFolders(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"b", "A", ".hidden"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file.mkv"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := (&App{}).ListFolders(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Path != dir || list.Parent != filepath.Dir(dir) ||
+		strings.Join(list.Folders, ",") != "A,b" {
+		t.Fatalf("ListFolders = %+v", list)
+	}
+	if _, err := (&App{}).ListFolders("relative"); err == nil {
+		t.Fatal("listed a relative path")
+	}
+	root, err := (&App{}).ListFolders("/")
+	if err != nil || root.Parent != "" {
+		t.Fatalf("root = %+v, %v", root, err)
 	}
 }
