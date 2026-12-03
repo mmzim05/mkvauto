@@ -225,8 +225,10 @@ func readTrack(ctx context.Context, sup string, ocr *subtitle.Options,
 func chooseSubtitles(a *Analysis, s *Settings) {
 	s.AudioLanguage = a.AudioLanguage
 	s.SubtitleTracks = make([]string, len(a.Subtitles))
+	s.SubtitleCodecs = make([]string, len(a.Subtitles))
 	for index, track := range a.Subtitles {
 		s.SubtitleTracks[index] = track.Language
+		s.SubtitleCodecs[index] = track.Codec
 	}
 	fullest, mostForced, soundOnly := -1, -1, -1
 	for index, track := range a.Subtitles {

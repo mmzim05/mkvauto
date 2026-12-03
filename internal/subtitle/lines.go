@@ -98,12 +98,20 @@ func rowHasInk(ink *image.Gray, y int) bool {
 	return false
 }
 
-// wordSlants splits a line into words at space-wide ink-free gaps and
-// measures the slant of each.
+// wordSlants measures the slant of each word of a line.
 func wordSlants(ink *image.Gray) []float64 {
+	var slants []float64
+	for _, word := range words(ink) {
+		slants = append(slants, slant(word))
+	}
+	return slants
+}
+
+// words splits a line into words at space-wide ink-free gaps.
+func words(ink *image.Gray) []*image.Gray {
 	bounds := ink.Bounds()
 	gap := max(2, int(wordGapShare*float64(bounds.Dy())))
-	var slants []float64
+	var found []*image.Gray
 	start, empty := -1, 0
 	for x := bounds.Min.X; x <= bounds.Max.X; x++ {
 		if x < bounds.Max.X && columnHasInk(ink, x) {
@@ -116,13 +124,12 @@ func wordSlants(ink *image.Gray) []float64 {
 		empty++
 		if start >= 0 && (empty >= gap || x == bounds.Max.X) {
 			end := x - empty + 1
-			word := ink.SubImage(image.Rect(start, bounds.Min.Y, end,
-				bounds.Max.Y)).(*image.Gray)
-			slants = append(slants, slant(word))
+			found = append(found, ink.SubImage(image.Rect(start, bounds.Min.Y,
+				end, bounds.Max.Y)).(*image.Gray))
 			start = -1
 		}
 	}
-	return slants
+	return found
 }
 
 // columnHasInk reports whether column x of ink has a black pixel.

@@ -1,6 +1,7 @@
 package subtitle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -44,6 +45,8 @@ type Result struct {
 	// those of them the vision model decided.
 	Disputed int
 	Settled  int
+	// Symbols counts the lines nOCR added symbols to.
+	Symbols int
 }
 
 // straightQuotes undoes curly quotes: the engines disagree on which
@@ -60,7 +63,11 @@ type Progress func(done float64)
 // its own; with neither, Convert fails.
 func Convert(ctx context.Context, sup io.Reader, opts Options,
 	progress Progress) (Result, error) {
-	captions, err := ReadPGS(sup)
+	pgs, err := io.ReadAll(sup)
+	if err != nil {
+		return Result{}, fmt.Errorf("read subtitles: %w", err)
+	}
+	captions, err := ReadPGS(bytes.NewReader(pgs))
 	if err != nil {
 		return Result{}, err
 	}
@@ -74,6 +81,7 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 	result := Result{Captions: len(captions)}
 	var lines []line
 	var owners []int // the caption of each line
+	lineCount := make([]int, len(captions))
 	for index, caption := range captions {
 		result.Starts = append(result.Starts, caption.Start)
 		if caption.Forced {
@@ -82,6 +90,7 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 		for _, ink := range splitLines(caption) {
 			lines = append(lines, ink)
 			owners = append(owners, index)
+			lineCount[index]++
 		}
 	}
 	threads := opts.Threads
@@ -92,6 +101,8 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 	if err != nil {
 		return result, err
 	}
+	addAllSymbols(ctx, pgs, captions, owners, lineCount, readings, opts,
+		&result)
 	texts := make([]textCaption, len(captions))
 	for index, caption := range captions {
 		texts[index] = textCaption{start: caption.Start, end: caption.End,
@@ -289,8 +300,34 @@ func (r Result) Describe() string {
 			text += fmt.Sprintf(", %d settled by the vision model", r.Settled)
 		}
 	}
+	if r.Symbols > 0 {
+		text += fmt.Sprintf("; symbols added to %d lines", r.Symbols)
+	}
 	if len(r.Notes) > 0 {
 		text += " (" + strings.Join(r.Notes, "; ") + ")"
 	}
 	return text
+}
+
+// addAllSymbols reads the track with nOCR and puts the symbols it sees
+// (♪ and the like) into the readings. Without nOCR the readings stay.
+func addAllSymbols(ctx context.Context, pgs []byte, captions []Caption,
+	owners, lineCount []int, readings []string, opts Options, result *Result) {
+	seconv, db, err := loadNOCR(ctx, opts.Cache)
+	var nocr []srtCaption
+	if err == nil {
+		nocr, err = readNOCR(ctx, seconv, db, pgs)
+	}
+	if err != nil {
+		result.Notes = append(result.Notes, "symbols not read (nOCR): "+
+			err.Error())
+		return
+	}
+	result.Engines += " + nOCR symbols"
+	for index, other := range symbolLines(captions, owners, lineCount, nocr) {
+		if symbols := addSymbols(readings[index], other); symbols != readings[index] {
+			readings[index] = symbols
+			result.Symbols++
+		}
+	}
 }

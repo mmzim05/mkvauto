@@ -28,9 +28,12 @@ func mergeReadings(tesseract, ppocr string) string {
 			merged = append(merged, part.first...)
 			continue
 		}
+		// Tesseract reads a double quote as a single one at times
+		// (KPop's ['Soda Pop"]), never the other way round.
 		takeTesseract := onlyPunctuation(part.first) &&
 			onlyPunctuation(part.second) &&
-			!insideWord(merged, second, part.secondEnd)
+			!insideWord(merged, second, part.secondEnd) &&
+			!(string(part.first) == "'" && string(part.second) == "\"")
 		if takeTesseract {
 			merged = append(merged, part.first...)
 		} else {

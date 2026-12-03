@@ -112,3 +112,29 @@ func TestTextSubtitlesTakeTheDefault(t *testing.T) {
 		t.Errorf("text tracks added without files: %q", got)
 	}
 }
+
+func TestSubtitleNames(t *testing.T) {
+	s := Settings{SubtitleTracks: []string{"eng", "spa", "eng"},
+		SubtitleCodecs:     []string{"hdmv_pgs_subtitle", "hdmv_pgs_subtitle", "subrip"},
+		SubtitleForcedFrom: 1,
+		TextSubtitles: []TextSubtitle{{Source: 1, Language: "eng"},
+			{Source: 1, Language: "eng", Forced: true}}}
+	got := strings.Join(s.nameArgs(nil, true), " ")
+	want := "--subname English (picture),Spanish (picture),English (text)," +
+		"English forced (picture),English (text),English forced (text)"
+	if got != want {
+		t.Errorf("names = %q, want %q", got, want)
+	}
+	// A language list drops the Spanish track from the names too.
+	got = strings.Join(s.nameArgs([]string{"eng"}, false), " ")
+	if want := "--subname English (picture),English (text),English forced (picture)"; got != want {
+		t.Errorf("names = %q, want %q", got, want)
+	}
+	if got := trackName("arc", true, false); got != "Aramaic (picture)" {
+		t.Errorf("Aramaic = %q", got)
+	}
+	// Settings from before the codecs were kept name nothing.
+	if args := (Settings{SubtitleTracks: []string{"eng"}}).nameArgs(nil, false); args != nil {
+		t.Errorf("old settings named %q", args)
+	}
+}
