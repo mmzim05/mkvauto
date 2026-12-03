@@ -19,6 +19,12 @@ func TestAddSymbols(t *testing.T) {
 		// nOCR's letters never win.
 		{"I don't have walls.", "l don't have walls.", "I don't have walls."},
 		{"", "♪", ""},
+		// Nightmare Before Christmas: the letter beside the note stays.
+		{"I am the one hiding under your bed", "♪ l am the one hiding under your bed",
+			"♪ I am the one hiding under your bed"},
+		{"JIn this town of Halloween", "♪ ln this town of Halloween",
+			"♪ In this town of Halloween"},
+		{"This is Halloween J", "This is HaIloween ♪", "This is Halloween ♪"},
 	} {
 		if got := addSymbols(test.ours, test.nocr); got != test.want {
 			t.Errorf("addSymbols(%q, %q) = %q, want %q", test.ours, test.nocr,

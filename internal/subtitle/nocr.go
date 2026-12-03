@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -182,8 +183,10 @@ func isSymbol(char rune) bool {
 // addSymbols puts the symbols of nOCR's reading of a line into ours.
 // Where the readings differ and nOCR's side holds a symbol, its symbols
 // (and spaces) replace what we read there when that is one or two
-// characters (the engines' misreading of it: J, &, s); a longer stretch
-// keeps our text and gets the symbols beside it.
+// characters (the engines' misreading of it: J, &, s), except as many of
+// our characters as nOCR read letters there (Nightmare: our "I" against
+// nOCR's "♪ l" is "♪ I", not "♪"); a longer stretch keeps our text and
+// gets the symbols beside it.
 func addSymbols(ours, nocr string) string {
 	if ours == "" || nocr == "" || !strings.ContainsFunc(nocr, isSymbol) {
 		return ours
@@ -202,7 +205,29 @@ func addSymbols(ours, nocr string) string {
 		}
 		switch {
 		case len(part.first) <= 2:
-			merged = append(merged, symbols...)
+			// Our characters beyond nOCR's letters misread the symbol;
+			// they sit on its side.
+			kept := part.first
+			drop := max(0, len(kept)-len(part.second)+len(symbols))
+			before := startsWithSymbol(part.second)
+			if before {
+				kept = kept[drop:]
+			} else {
+				kept = kept[:len(kept)-drop]
+			}
+			if len(kept) > 0 {
+				// A letter kept beside the symbol is a word of its own.
+				if before {
+					symbols = append(symbols, ' ')
+				} else {
+					kept = append(slices.Clone(kept), ' ')
+				}
+			}
+			if before {
+				merged = append(append(merged, symbols...), kept...)
+			} else {
+				merged = append(append(merged, kept...), symbols...)
+			}
 		case startsWithSymbol(part.second):
 			merged = append(append(append(merged, symbols...), ' '),
 				part.first...)
