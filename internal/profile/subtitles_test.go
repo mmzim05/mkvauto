@@ -120,18 +120,28 @@ func TestSubtitleNames(t *testing.T) {
 		TextSubtitles: []TextSubtitle{{Source: 1, Language: "eng"},
 			{Source: 1, Language: "eng", Forced: true}}}
 	got := strings.Join(s.nameArgs(nil, true), " ")
-	want := "--subname English (picture),Spanish (picture),English (text)," +
+	want := "--subname English (picture),Spanish (picture),English 2 (text)," +
 		"English forced (picture),English (text),English forced (text)"
 	if got != want {
 		t.Errorf("names = %q, want %q", got, want)
 	}
 	// A language list drops the Spanish track from the names too.
 	got = strings.Join(s.nameArgs([]string{"eng"}, false), " ")
-	if want := "--subname English (picture),English (text),English forced (picture)"; got != want {
+	if want := "--subname English (picture),English 2 (text),English forced (picture)"; got != want {
 		t.Errorf("names = %q, want %q", got, want)
 	}
-	if got := trackName("arc", true, false); got != "Aramaic (picture)" {
+	if got := trackName("arc", 1, true, false); got != "Aramaic (picture)" {
 		t.Errorf("Aramaic = %q", got)
+	}
+	// Nightmare Before Christmas: two English picture tracks, each read.
+	two := Settings{SubtitleTracks: []string{"eng", "spa", "eng"},
+		SubtitleCodecs: []string{"hdmv_pgs_subtitle", "hdmv_pgs_subtitle", "hdmv_pgs_subtitle"},
+		TextSubtitles: []TextSubtitle{{Source: 1, Language: "eng"},
+			{Source: 3, Language: "eng"}}}
+	got = strings.Join(two.nameArgs(nil, true), " ")
+	if want := "--subname English (picture),Spanish (picture),English 2 (picture)," +
+		"English (text),English 2 (text)"; got != want {
+		t.Errorf("names = %q, want %q", got, want)
 	}
 	// Settings from before the codecs were kept name nothing.
 	if args := (Settings{SubtitleTracks: []string{"eng"}}).nameArgs(nil, false); args != nil {

@@ -311,30 +311,43 @@ func (s Settings) nameArgs(subtitleLangs []string, withText bool) []string {
 	}
 	var names []string
 	kept, forcedFrom := s.keptSubtitles(subtitleLangs)
+	// A language's second kept track (Nightmare Before Christmas' English
+	// commentary captions) is "English 2", and so are the copies made of it.
+	number := map[int]int{}
+	seen := map[string]int{}
 	for _, track := range kept {
-		names = append(names, trackName(s.SubtitleTracks[track-1],
+		seen[s.SubtitleTracks[track-1]]++
+		number[track] = seen[s.SubtitleTracks[track-1]]
+	}
+	for _, track := range kept {
+		names = append(names, trackName(s.SubtitleTracks[track-1], number[track],
 			pictureCodecs[s.SubtitleCodecs[track-1]], false))
 	}
 	if forcedFrom > 0 {
 		names = append(names, trackName(s.SubtitleTracks[forcedFrom-1],
-			pictureCodecs[s.SubtitleCodecs[forcedFrom-1]], true))
+			number[forcedFrom], pictureCodecs[s.SubtitleCodecs[forcedFrom-1]], true))
 	}
 	if withText {
 		for _, text := range s.TextSubtitles {
-			names = append(names, trackName(text.Language, false, text.Forced))
+			names = append(names, trackName(text.Language, number[text.Source],
+				false, text.Forced))
 		}
 	}
 	return []string{"--subname", strings.Join(names, ",")}
 }
 
-// trackName is a subtitle track's name: its language, forced when it
-// holds only the forced captions, and whether it is a picture or text.
-func trackName(code string, picture, forced bool) string {
+// trackName is a subtitle track's name: its language, numbered from its
+// language's second track on, forced when it holds only the forced
+// captions, and whether it is a picture or text.
+func trackName(code string, number int, picture, forced bool) string {
 	name := strings.ToUpper(code)
 	if tag, err := language.Parse(code); err == nil && code != "und" {
 		if english := display.English.Languages().Name(tag); english != "" {
 			name = english
 		}
+	}
+	if number > 1 {
+		name += " " + strconv.Itoa(number)
 	}
 	if forced {
 		name += " forced"
