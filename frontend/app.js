@@ -26,7 +26,7 @@ const state = {
   presetAssignTarget: null, // discType int being assigned
   config: {},
   rips: [],
-  // Network storage: its settings, space and movie tasks (uploads and
+  // Target drive: its settings, space and movie tasks (uploads and
   // checks before deleting raw rips), and the movies on it.
   archiveStatus: { tasks: [] },
   archiveMovies: [],
@@ -171,7 +171,7 @@ const ICONS = {
     '<polyline points="1 4 1 10 7 10"/>' +
       '<path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>'
   ),
-  // Send: an arrow up to the network storage.
+  // Send: an arrow up to the target drive.
   send: icon(
     '<line x1="12" y1="17" x2="12" y2="4"/>' +
       '<polyline points="6 10 12 4 18 10"/>' +
@@ -291,7 +291,7 @@ function mediaCard({
 }
 
 // artworkURL is where a movie's artwork is served; archive asks for the
-// copy on the network storage.
+// copy on the target drive.
 function artworkURL(folder, kind, archive = false) {
   return (
     `/artwork/${encodeURIComponent(folder)}/${kind}` +
@@ -1060,7 +1060,7 @@ function renderStats() {
   morphChildren(box, [head, ...rows]);
 }
 
-// ---- Network storage card: settings, space and the upload ----
+// ---- Target drive card: settings, space and the upload ----
 
 // netCard holds the card's parts; it is built once so typing in its
 // settings is never interrupted by an update.
@@ -1071,19 +1071,22 @@ function createNetworkCard() {
   el.className = 'side-card';
   el.innerHTML = `
     <div class="side-card-head">
-      <span>NETWORK STORAGE</span>
-      <button class="worker-icon net-gear" title="Network storage settings"
-        aria-label="Network storage settings">${workerIcon('gear')}</button>
+      <span>TARGET DRIVE</span>
+      <button class="worker-icon net-gear" title="Target drive settings"
+        aria-label="Target drive settings">${workerIcon('gear')}</button>
     </div>
     <div class="side-card-line net-status"></div>
     <div class="net-space"></div>
     <div class="net-tasks"></div>
     <div class="net-settings" hidden>
       <label>Folder
-        <input type="text" class="net-dir"
-          placeholder="/mnt/Movies or smb://host/share/Movies"></label>
+        <input type="text" class="net-dir" list="net-drives"
+          placeholder="/run/media/you/Drive/Movies or smb://host/share/Movies">
+      </label>
+      <datalist id="net-drives"></datalist>
       <span class="hint">The folder that holds the movie folders, e.g. a
-        Jellyfin movie library.</span>
+        Jellyfin movie library: on a drive of this computer (pick one from
+        the list) or a network share.</span>
       <label class="inline"
         title="Moves the encode, artwork and extras there; the raw stays here">
         <input type="checkbox" class="net-auto"> Send each movie once
@@ -1101,6 +1104,7 @@ function createNetworkCard() {
     tasks: el.querySelector('.net-tasks'),
     settings: el.querySelector('.net-settings'),
     dir: el.querySelector('.net-dir'),
+    drives: el.querySelector('#net-drives'),
     auto: el.querySelector('.net-auto'),
     raw: el.querySelector('.net-raw'),
     error: el.querySelector('.net-error')
@@ -1126,11 +1130,24 @@ function createNetworkCard() {
   });
 }
 
-function fillNetworkSettings() {
+async function fillNetworkSettings() {
   const status = state.archiveStatus;
   netCard.dir.value = status.dir || '';
   netCard.auto.checked = !!status.auto_send;
   netCard.raw.checked = !!status.delete_raw;
+  try {
+    const drives = (await go()?.GetTargetDrives()) || [];
+    netCard.drives.replaceChildren(
+      ...drives.map(drive => {
+        const option = document.createElement('option');
+        option.value = drive.path;
+        option.label = `${drive.name}: ${formatBytes(drive.free)} free`;
+        return option;
+      })
+    );
+  } catch (e) {
+    console.error('target drives:', e);
+  }
 }
 
 function renderNetworkCard() {
@@ -1185,7 +1202,7 @@ async function refreshArchiveStatus() {
   try {
     showArchiveStatus((await go()?.GetArchiveStatus()) || { tasks: [] });
   } catch (e) {
-    console.error('network storage:', e);
+    console.error('target drive:', e);
   }
 }
 
@@ -1406,7 +1423,7 @@ function renderRipCard(rip) {
   }
   if (!task && status === 'Encoded') {
     if (rip.encoded_path && state.archiveStatus.dir) {
-      actions.push({ name: 'send', title: 'Send to the network storage' });
+      actions.push({ name: 'send', title: 'Send to the target drive' });
     }
     if (rip.path) {
       actions.push({
@@ -1437,7 +1454,7 @@ function renderRipCard(rip) {
     title: rip.movie_title || rip.id,
     lines: [
       status === 'Encoded' ? '' : status,
-      rip.archived_to ? 'On the network storage' : '',
+      rip.archived_to ? 'On the target drive' : '',
       rip.encoded_path && !rip.path ? 'Raw rip deleted' : ''
     ],
     progress: task ? (task.running ? task.progress : 0) : null,
@@ -1716,7 +1733,7 @@ function kanbanColumns(entries) {
   );
 }
 
-// ---- Archive: the movies on the network storage ----
+// ---- Archive: the movies on the target drive ----
 
 const ARCHIVE_SORTS = {
   newest: (a, b) => b.date - a.date,
@@ -1724,16 +1741,16 @@ const ARCHIVE_SORTS = {
   type: (a, b) => a.type.localeCompare(b.type) || a.title.localeCompare(b.title)
 };
 
-// renderArchive shows the network storage's movies as cards without stage
+// renderArchive shows the target drive's movies as cards without stage
 // tabs; a click changes a movie's title and artwork.
 function renderArchive(board) {
   document.getElementById('board-legend').replaceChildren();
   board.className = `card-grid board-archive size-${view.size}`;
   const message = !state.archiveStatus.dir
-    ? 'No network storage is set: set it in its card at the bottom left.'
+    ? 'No target drive is set: set it in its card at the bottom left.'
     : state.archiveError ||
       (state.archiveMovies.length === 0
-        ? 'No movies on the network storage yet.'
+        ? 'No movies on the target drive yet.'
         : '');
   setBoardTitle(`ARCHIVE (${state.archiveMovies.length})`);
   if (message) {
@@ -1783,7 +1800,7 @@ async function refreshArchiveMovies() {
   try {
     movies = state.archiveStatus.dir ? (await go()?.GetArchive()) || [] : [];
   } catch (e) {
-    error = 'Cannot read the network storage: ' + e;
+    error = 'Cannot read the target drive: ' + e;
   }
   if (request !== archiveRequest) return; // a newer answer is coming
   state.archiveMovies = movies;
@@ -2194,7 +2211,7 @@ function editCard(kind, id) {
     if (movie) {
       openEditModal(
         { kind: 'archive', id },
-        `On the network storage: ${movie.id}`,
+        `On the target drive: ${movie.id}`,
         movie.movie_title || movie.id
       );
     }

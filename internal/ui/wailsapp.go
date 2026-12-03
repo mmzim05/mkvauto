@@ -373,6 +373,11 @@ func (w *WailsApp) GetArchiveStatus() app.ArchiveStatus {
 	return w.backend.GetArchiveStatus()
 }
 
+// GetTargetDrives lists this machine's drives for the target drive setting.
+func (w *WailsApp) GetTargetDrives() []app.TargetDrive {
+	return w.backend.GetTargetDrives()
+}
+
 // UpdateArchive saves the network storage settings.
 func (w *WailsApp) UpdateArchive(dir string, autoSend, deleteRaw bool) error {
 	return w.backend.UpdateArchive(config.ArchiveConfig{

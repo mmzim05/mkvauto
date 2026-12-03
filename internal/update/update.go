@@ -36,7 +36,7 @@ import (
 )
 
 // Version is this build's version; scripts/release.sh tags releases with it.
-const Version = "0.2.3"
+const Version = "0.2.4"
 
 // Repo is the GitHub repository releases come from.
 const Repo = "https://github.com/mmzim05/mkvauto"

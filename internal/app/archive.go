@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -65,7 +67,7 @@ type ArchiveStatus struct {
 func (a *App) archiveRoot() (string, error) {
 	dir := a.config.Archive.Dir
 	if dir == "" {
-		return "", errors.New("no network storage is set")
+		return "", errors.New("no target drive is set")
 	}
 	if network.IsSMBPath(dir) {
 		return network.ResolveSMBPath(dir)
@@ -105,6 +107,14 @@ func (a *App) GetArchiveStatus() ArchiveStatus {
 // UpdateArchive saves the network storage settings.
 func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
 	settings.Dir = strings.TrimSpace(settings.Dir)
+	// A new folder on a local drive is made, one level only: a missing
+	// parent may be a drive that is not plugged in.
+	if settings.Dir != "" && !network.IsSMBPath(settings.Dir) {
+		err := os.Mkdir(settings.Dir, 0755)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("create %s: %w", settings.Dir, err)
+		}
+	}
 	if err := config.WriteArchive(a.configPath, settings); err != nil {
 		return err
 	}
@@ -163,7 +173,7 @@ func (a *App) SetArchiveMovie(id string, movieID int,
 // SendMovie queues a Done movie to be moved to the network storage.
 func (a *App) SendMovie(id string) error {
 	if a.config.Archive.Dir == "" {
-		return errors.New("set the network storage first")
+		return errors.New("set the target drive first")
 	}
 	movie, err := a.lib().Get(id)
 	if err != nil {
@@ -380,7 +390,7 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 	a.queue.RemoveFinished(movie.Path)
 	a.recordLog(fmt.Sprintf("Deleted the raw rip of %s (encode checked)", movie.ID))
 	if removed {
-		a.recordLog(fmt.Sprintf("%s is now only on the network storage", movie.ID))
+		a.recordLog(fmt.Sprintf("%s is now only on the target drive", movie.ID))
 	}
 	return nil
 }
@@ -424,7 +434,7 @@ func (a *App) send(task *MovieTask) error {
 		a.setTaskStep(task, "Sending", progress)
 	})
 	if err != nil {
-		return fmt.Errorf("send to network storage: %w", err)
+		return fmt.Errorf("send to the target drive: %w", err)
 	}
 	if removed {
 		a.queue.RemoveFinished(movie.Path)
