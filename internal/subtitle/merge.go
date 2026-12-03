@@ -16,10 +16,10 @@ import (
 // mergeReadings combines Tesseract's and PP-OCR's reading of one line.
 func mergeReadings(tesseract, ppocr string) string {
 	if tesseract == ppocr || tesseract == "" {
-		return ppocr
+		return pipesToI(ppocr)
 	}
 	if ppocr == "" {
-		return tesseract
+		return pipesToI(tesseract)
 	}
 	first, second := []rune(tesseract), []rune(ppocr)
 	var merged []rune
@@ -40,7 +40,23 @@ func mergeReadings(tesseract, ppocr string) string {
 			merged = append(merged, part.second...)
 		}
 	}
-	return strings.Join(strings.Fields(string(merged)), " ")
+	return pipesToI(strings.Join(strings.Fields(string(merged)), " "))
+}
+
+// pipesToI reads a | standing as a word (or before 'm, 'll ...) as the I
+// both engines at times take it for: Nightmare Before Christmas' sung
+// lines came out as "♪ | am the who". A | is never a word in subtitles.
+func pipesToI(text string) string {
+	if !strings.Contains(text, "|") {
+		return text
+	}
+	words := strings.Fields(text)
+	for index, word := range words {
+		if word == "|" || strings.HasPrefix(word, "|'") || strings.HasPrefix(word, "|’") {
+			words[index] = "I" + word[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // onlyPunctuation reports whether text holds no letter or digit (an empty

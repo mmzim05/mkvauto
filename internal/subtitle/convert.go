@@ -209,8 +209,8 @@ func settle(ctx context.Context, lines []line, tesseract, ppocrText []string,
 				result.Settled, len(disputed), err))
 			break
 		}
-		merged[index] = closestReading(reading, merged[index],
-			ppocrText[index], tesseract[index])
+		merged[index] = pipesToI(closestReading(reading, merged[index],
+			ppocrText[index], tesseract[index]))
 		result.Settled++
 	}
 	if err := release(); err != nil {

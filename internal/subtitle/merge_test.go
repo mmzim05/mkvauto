@@ -5,6 +5,10 @@ import "testing"
 func TestMergeReadings(t *testing.T) {
 	cases := []struct{ tesseract, ppocr, want string }{
 		{"| got two guys", "I got two guys", "I got two guys"},
+		// Nightmare Before Christmas: both engines read the I as |.
+		{"| am the who", "| am the who", "I am the who"},
+		{"|'m here", "", "I'm here"},
+		{"a|b", "a|b", "a|b"},
 		{"(SPEAKING NAVI)", "(SPEAKING NA'VI)", "(SPEAKING NA'VI)"},
 		{"They are very hard to Kill.", "They are very hard to kill.",
 			"They are very hard to kill."},
