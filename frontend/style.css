@@ -368,7 +368,7 @@ header h1 {
   font-style: italic;
   font-weight: bold;
   line-height: 1;
-  cursor: help;
+  cursor: default;
   vertical-align: middle;
 }
 
