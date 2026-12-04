@@ -2,21 +2,16 @@ package app
 
 import (
 	"bufio"
-	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mmzim/mkvauto/internal/network"
 )
-
-// shareListTimeout bounds asking a host for its shares.
-const shareListTimeout = 10 * time.Second
 
 // TargetDrive is a drive mounted on this machine that the target drive
 // folder can be on, for the target drive settings.
@@ -163,13 +158,15 @@ type FolderList struct {
 }
 
 // ListFolders lists the folders in path, by name: a folder of this
-// machine (the home folder when ""), or a network share address. For
-// smb://host it lists the host's shares; for smb://host/share/... it
-// mounts the share (GVFS) and lists its folders, keeping the smb://
-// address as the path. Hidden folders are left out.
+// machine (the home folder when ""), or a network address (network.Schemes:
+// smb, nfs, sftp, ftp, dav ...). For smb://host it lists the host's
+// shares; any other address is mounted (GVFS) and its folders listed,
+// keeping the address as the path. A server that wants a login answers
+// with an error starting "login needed:" (LogInNetwork). Hidden folders
+// are left out.
 func (a *App) ListFolders(path string) (FolderList, error) {
-	if network.IsSMBPath(path) {
-		return listShareFolders(path)
+	if network.IsRemote(path) {
+		return listNetworkFolders(path, nil)
 	}
 	if path == "" {
 		home, err := os.UserHomeDir()
@@ -193,24 +190,55 @@ func (a *App) ListFolders(path string) (FolderList, error) {
 	return list, nil
 }
 
-// listShareFolders lists an smb:// address: a host's shares, or the
-// folders in a share.
-func listShareFolders(address string) (FolderList, error) {
-	u, err := url.Parse(strings.TrimRight(address, "/"))
-	if err != nil || u.Hostname() == "" {
+// LogInNetwork logs in to the server of a network address, saves the
+// login for it (on this machine only, see network.UseLoginFile) and
+// lists the address's folders.
+func (a *App) LogInNetwork(address, user, domain, password string) (FolderList, error) {
+	login := network.Login{User: strings.TrimSpace(user),
+		Domain: strings.TrimSpace(domain), Password: password}
+	if login.User == "" {
+		return FolderList{}, errors.New("type a user name")
+	}
+	return listNetworkFolders(address, &login)
+}
+
+// listNetworkFolders lists a network address: an SMB host's shares, or
+// the folders at any other address once it is mounted, with login when
+// given (saved once the server takes it), else the saved one.
+func listNetworkFolders(address string, login *network.Login) (FolderList, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(address), "/"))
+	if err != nil || u.Host == "" {
 		return FolderList{}, fmt.Errorf("%q is not a network address like smb://host/share", address)
 	}
-	host := u.Hostname()
+	base := strings.ToLower(u.Scheme) + "://"
+	if u.User != nil {
+		base += u.User.Username() + "@" // sftp://user@host: the name stays
+	}
+	base += u.Host
 	rest := strings.Trim(u.Path, "/")
-	if rest == "" {
-		shares, err := hostShares(host)
+	if rest == "" && strings.EqualFold(u.Scheme, "smb") {
+		var shares []string
+		if login != nil {
+			shares, err = network.LogInSMBHost(u.Host, *login)
+		} else {
+			shares, err = network.SMBShares(u.Host)
+		}
 		if err != nil {
 			return FolderList{}, err
 		}
-		return FolderList{Path: "smb://" + host, Folders: shares}, nil
+		sortFolders(shares)
+		return FolderList{Path: base, Folders: shares}, nil
 	}
-	path := "smb://" + host + "/" + rest
-	local, err := network.ResolveSMBPath(path)
+	path := base
+	if rest != "" {
+		path += "/" + rest
+	}
+	var local string
+	if login != nil {
+		local, err = network.LogIn(path, *login)
+	} else {
+		local, err = network.Resolve(path)
+	}
 	if err != nil {
 		return FolderList{}, err
 	}
@@ -218,39 +246,14 @@ func listShareFolders(address string) (FolderList, error) {
 	if err != nil {
 		return FolderList{}, err
 	}
-	parent := "smb://" + host
-	if i := strings.LastIndex(rest, "/"); i >= 0 {
-		parent += "/" + rest[:i]
-	}
-	return FolderList{Path: path, Parent: parent, Folders: folders}, nil
-}
-
-// hostShares lists the disk shares of an SMB host (smbclient, as guest).
-func hostShares(host string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), shareListTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "smbclient", "-L", "//"+host,
-		"-N", "-g").Output()
-	if err != nil {
-		return nil, fmt.Errorf("list the shares of %s (or type smb://%s/share): %w",
-			host, host, err)
-	}
-	return parseShares(string(out)), nil
-}
-
-// parseShares reads the disk shares from smbclient -g output, leaving out
-// hidden ones (name$, such as IPC$ and admin shares).
-func parseShares(out string) []string {
-	shares := []string{}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Split(line, "|")
-		if len(fields) >= 2 && fields[0] == "Disk" &&
-			!strings.HasSuffix(fields[1], "$") {
-			shares = append(shares, fields[1])
+	list := FolderList{Path: path, Folders: folders}
+	if rest != "" {
+		list.Parent = base
+		if i := strings.LastIndex(rest, "/"); i >= 0 {
+			list.Parent += "/" + rest[:i]
 		}
 	}
-	sortFolders(shares)
-	return shares
+	return list, nil
 }
 
 // readFolders lists the folders in dir, hidden ones left out.

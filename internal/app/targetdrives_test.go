@@ -77,14 +77,6 @@ func TestListFolders(t *testing.T) {
 	}
 }
 
-func TestParseShares(t *testing.T) {
-	out := "Disk|movies|Movie library\nDisk|ADMIN$|Remote Admin\n" +
-		"IPC|IPC$|IPC Service\nDisk|Backup|\nWorkgroup|WORKGROUP|NAS\n"
-	if got := strings.Join(parseShares(out), ","); got != "Backup,movies" {
-		t.Fatalf("shares = %q", got)
-	}
-}
-
 func TestDriveTemp(t *testing.T) {
 	temps := []Temp{{Name: "CPU", C: 70}, {Name: "SSD 1", C: 40, device: "/sys/nvme1"},
 		{Name: "SSD 2", C: 50, device: "/sys/nvme0"}}

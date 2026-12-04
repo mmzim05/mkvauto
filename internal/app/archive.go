@@ -66,15 +66,15 @@ type ArchiveStatus struct {
 	Tasks  []MovieTask `json:"tasks"`
 }
 
-// archiveRoot is the local path of the network storage folder; an smb://
-// address is mounted first (GVFS).
+// archiveRoot is the local path of the target drive folder; a network
+// address is mounted first (GVFS, network.Resolve).
 func (a *App) archiveRoot() (string, error) {
 	dir := a.config.Archive.Dir
 	if dir == "" {
 		return "", errors.New("no target drive is set")
 	}
-	if network.IsSMBPath(dir) {
-		return network.ResolveSMBPath(dir)
+	if network.IsRemote(dir) {
+		return network.Resolve(dir)
 	}
 	return dir, nil
 }
@@ -113,7 +113,7 @@ func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
 	settings.Dir = strings.TrimSpace(settings.Dir)
 	// A new folder on a local drive is made, one level only: a missing
 	// parent may be a drive that is not plugged in.
-	if settings.Dir != "" && !network.IsSMBPath(settings.Dir) {
+	if settings.Dir != "" && !network.IsRemote(settings.Dir) {
 		err := os.Mkdir(settings.Dir, 0755)
 		if err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("create %s: %w", settings.Dir, err)

@@ -384,6 +384,12 @@ func (w *WailsApp) ListFolders(path string) (app.FolderList, error) {
 	return w.backend.ListFolders(path)
 }
 
+// LogInNetwork logs in to a network folder's server, saves the login on
+// this machine and lists the folder.
+func (w *WailsApp) LogInNetwork(address, user, domain, password string) (app.FolderList, error) {
+	return w.backend.LogInNetwork(address, user, domain, password)
+}
+
 // UpdateArchive saves the network storage settings.
 func (w *WailsApp) UpdateArchive(dir string, autoSend, deleteRaw bool) error {
 	return w.backend.UpdateArchive(config.ArchiveConfig{

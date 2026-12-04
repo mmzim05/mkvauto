@@ -366,9 +366,21 @@
               <span id="target-drives" class="folder-drives"></span>
               <span class="folder-row">
                 <input type="text" id="target-address"
-                  placeholder="Network: smb://nas or smb://nas/share"
+                  placeholder="Network: smb://nas, sftp://user@host, nfs://nas/export"
                   aria-label="Network address">
                 <button type="button" id="btn-target-address">Open</button>
+              </span>
+            </div>
+            <div id="target-login" class="folder-login" hidden>
+              <span id="target-login-server" class="folder-login-server"></span>
+              <span class="folder-row">
+                <input type="text" id="target-login-user" placeholder="User name"
+                  aria-label="User name" autocomplete="username">
+                <input type="text" id="target-login-domain" placeholder="Domain (optional)"
+                  aria-label="Domain" autocomplete="off">
+                <input type="password" id="target-login-password" placeholder="Password"
+                  aria-label="Password" autocomplete="current-password">
+                <button type="button" id="btn-target-login">Log in</button>
               </span>
             </div>
             <div id="target-path" class="folder-path"></div>

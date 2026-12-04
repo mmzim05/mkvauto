@@ -261,8 +261,12 @@ function mediaCard({
       class="drive-status-badge ${badgeClass}"
       title="${escapeHTML(status)}">${escapeHTML(badge)}</span>`
         : ''
-    }${step ? `<span class="step-tag">${escapeHTML(step)}</span>` : ''}${
-      hold?.held ? '<span class="hold-tag">On Hold</span>' : ''
+    }${
+      step
+        ? `<span class="step-tag" title="${escapeHTML(step)}">${escapeHTML(step)}</span>`
+        : ''
+    }${
+      hold?.held ? '<span class="hold-tag" title="On Hold">On Hold</span>' : ''
     }</div>
     <div class="card-body">
       <div class="drive-id">${escapeHTML(label)}</div>
@@ -1176,8 +1180,10 @@ function openTargetSettings() {
 function setupTargetSettings() {
   byID('target-dir-tip').innerHTML = infoTip(
     'The folder that holds the movie folders, e.g. a Jellyfin movie ' +
-      'library: on a drive of this computer or a network share ' +
-      '(smb://host/share/Movies). Browse to pick one.'
+      'library: on a drive of this computer or a network folder ' +
+      '(smb://host/share/Movies, nfs://, sftp://user@host/, ftp://, ' +
+      'dav://). Browse to pick one; a server that asks for a login gets ' +
+      'one there, saved on this computer only.'
   );
   byID('target-auto-tip').innerHTML = infoTip(
     'Moves the encode, artwork and extras there once encoded; the raw ' +
@@ -1197,6 +1203,13 @@ function setupTargetSettings() {
     if (e.key === 'Enter') {
       e.preventDefault();
       openAddress();
+    }
+  });
+  byID('btn-target-login').addEventListener('click', logInFolder);
+  byID('target-login-password').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      logInFolder();
     }
   });
   byID('btn-target-use').addEventListener('click', () => {
@@ -1228,12 +1241,50 @@ function openAddress() {
   browseFolder(address);
 }
 
+// isNetworkPath: a network address (smb://, nfs://, sftp:// ...) rather
+// than a folder of this computer.
+function isNetworkPath(path) {
+  return /^[a-z]+:\/\//i.test(path);
+}
+
+// loginFor is the address the login form logs in to.
+let loginFor = '';
+
+// askLogin shows the login form for an address whose server wants one
+// (an error starting "login needed:"); the domain is SMB's only.
+function askLogin(address, message) {
+  loginFor = address;
+  byID('target-login-server').textContent = message.replace(/^login needed: /, '');
+  byID('target-login-domain').hidden = !address.toLowerCase().startsWith('smb://');
+  byID('target-login-password').value = '';
+  byID('target-login').hidden = false;
+  byID('target-login-user').focus();
+}
+
+async function logInFolder() {
+  const error = byID('target-browse-error');
+  error.textContent = 'Logging in\u2026';
+  try {
+    const list = await go()?.LogInNetwork(
+      loginFor,
+      byID('target-login-user').value,
+      byID('target-login-domain').value,
+      byID('target-login-password').value
+    );
+    byID('target-login-password').value = '';
+    showFolders(list);
+  } catch (e) {
+    const message = String(e);
+    error.textContent = message.replace(/^login needed: /, '');
+  }
+}
+
 // The folder browser lists folders of the computer running mkvauto, or of
 // a network share, from the typed folder (else the home folder), with this
 // computer's drives as shortcuts.
 async function openFolderBrowser() {
   const typed = byID('target-dir').value.trim();
-  const start = typed.startsWith('/') || typed.startsWith('smb://');
+  const start = typed.startsWith('/') || isNetworkPath(typed);
   if (!(await browseFolder(start ? typed : '')) && typed) {
     await browseFolder('');
   }
@@ -1258,36 +1309,47 @@ async function openFolderBrowser() {
 // browseFolder shows the folders in path; it reports whether it could.
 async function browseFolder(path) {
   const error = byID('target-browse-error');
-  error.textContent = path.startsWith('smb://') ? 'Connecting\u2026' : '';
+  error.textContent = isNetworkPath(path) ? 'Connecting\u2026' : '';
   try {
-    const list = await go()?.ListFolders(path);
-    browsing = list.path;
-    // The mark keeps the leading / in front under direction: rtl.
-    byID('target-path').textContent = '\u200e' + list.path;
-    byID('target-path').title = list.path;
-    if (list.path.startsWith('smb://')) {
-      byID('target-address').value = list.path;
-    }
-    const join = name => (list.path === '/' ? '' : list.path) + '/' + name;
-    const rows = list.folders.map(name =>
-      folderButton(name, join(name), join(name))
-    );
-    if (list.parent) {
-      rows.unshift(folderButton('\u2191 Up', list.parent, list.parent));
-    }
-    if (!rows.length) {
-      const empty = document.createElement('div');
-      empty.className = 'folder-empty';
-      empty.textContent = 'No folders here.';
-      rows.push(empty);
-    }
-    byID('target-folders').replaceChildren(...rows);
-    error.textContent = '';
+    showFolders(await go()?.ListFolders(path));
     return true;
   } catch (e) {
-    error.textContent = String(e);
+    const message = String(e);
+    if (message.startsWith('login needed:')) {
+      error.textContent = '';
+      askLogin(path, message);
+    } else {
+      error.textContent = message;
+    }
     return false;
   }
+}
+
+// showFolders lists a folder in the folder browser.
+function showFolders(list) {
+  byID('target-login').hidden = true;
+  browsing = list.path;
+  // The mark keeps the leading / in front under direction: rtl.
+  byID('target-path').textContent = '\u200e' + list.path;
+  byID('target-path').title = list.path;
+  if (isNetworkPath(list.path)) {
+    byID('target-address').value = list.path;
+  }
+  const join = name => (list.path === '/' ? '' : list.path) + '/' + name;
+  const rows = list.folders.map(name =>
+    folderButton(name, join(name), join(name))
+  );
+  if (list.parent) {
+    rows.unshift(folderButton('\u2191 Up', list.parent, list.parent));
+  }
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'folder-empty';
+    empty.textContent = 'No folders here.';
+    rows.push(empty);
+  }
+  byID('target-folders').replaceChildren(...rows);
+  byID('target-browse-error').textContent = '';
 }
 
 function folderButton(text, path, title, className = 'folder-item') {

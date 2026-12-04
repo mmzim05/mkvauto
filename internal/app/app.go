@@ -78,6 +78,8 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		return nil, err
 	}
 	statePath := filepath.Join(stateDir, "queue.json")
+	// Logins for network folders, readable by the user only.
+	network.UseLoginFile(filepath.Join(stateDir, "network-logins.json"))
 
 	return &App{
 		config:        cfg,
@@ -181,16 +183,16 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 		}
 	}
 
-	if network.IsSMBPath(a.config.RawDir) {
-		resolved, err := network.ResolveSMBPath(a.config.RawDir)
+	if network.IsRemote(a.config.RawDir) {
+		resolved, err := network.Resolve(a.config.RawDir)
 		if err != nil {
 			return fmt.Errorf("could not mount raw_dir: %w", err)
 		}
 		fmt.Fprintf(logFile, "raw_dir %s → %s\n", a.config.RawDir, resolved)
 		a.config.RawDir = resolved
 	}
-	if network.IsSMBPath(a.config.EncodedDir) {
-		resolved, err := network.ResolveSMBPath(a.config.EncodedDir)
+	if network.IsRemote(a.config.EncodedDir) {
+		resolved, err := network.Resolve(a.config.EncodedDir)
 		if err != nil {
 			return fmt.Errorf("could not mount encoded_dir: %w", err)
 		}

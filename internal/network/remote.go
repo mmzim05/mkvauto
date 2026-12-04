@@ -1,0 +1,386 @@
+package network
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Network folders are mounted in user space through GVFS (gio mount), so
+// any kind GVFS has a backend for works the same way: an address such as
+// smb://host/share/folder, sftp://user@host/folder or nfs://host/export is
+// mounted, then used through its local FUSE path under
+// /run/user/<uid>/gvfs. GVFS needs a backend package per kind (gvfs-smb,
+// gvfs-nfs; sftp and ftp come with gvfs; gvfs-dav, gvfs-afp).
+
+// Schemes are the network address kinds GVFS can mount.
+var Schemes = []string{"smb", "nfs", "sftp", "ftp", "ftps", "dav", "davs", "afp"}
+
+// mountTimeout bounds mounting one address, login included.
+const mountTimeout = 45 * time.Second
+
+// IsRemote reports whether path is a network address (Schemes).
+func IsRemote(path string) bool {
+	scheme, _, ok := strings.Cut(path, "://")
+	if !ok {
+		return false
+	}
+	scheme = strings.ToLower(scheme)
+	for _, known := range Schemes {
+		if scheme == known {
+			return true
+		}
+	}
+	return false
+}
+
+// Login is what a network server asks for. Domain is only for SMB (blank:
+// the server's default workgroup).
+type Login struct {
+	User     string `json:"user"`
+	Domain   string `json:"domain,omitempty"`
+	Password string `json:"password"`
+}
+
+// LoginError means the server wants a login: none is saved for it, or the
+// saved one was refused (Refused).
+type LoginError struct {
+	Server  string
+	Refused bool
+}
+
+func (e *LoginError) Error() string {
+	if e.Refused {
+		return "login needed: " + e.Server + " refused the user name or password"
+	}
+	return "login needed: " + e.Server + " asks for a user name and password"
+}
+
+// logins keeps the saved logins, by server (scheme://host[:port]), in a
+// file of the user's only (0600); they never leave this machine.
+var logins struct {
+	sync.Mutex
+	path string
+}
+
+// UseLoginFile sets where logins are saved (beside the config file).
+func UseLoginFile(path string) {
+	logins.Lock()
+	logins.path = path
+	logins.Unlock()
+}
+
+func readLogins() (map[string]Login, error) {
+	saved := map[string]Login{}
+	if logins.path == "" {
+		return saved, nil
+	}
+	data, err := os.ReadFile(logins.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return saved, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read network logins: %w", err)
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return nil, fmt.Errorf("read network logins: %w", err)
+	}
+	return saved, nil
+}
+
+func savedLogin(server string) (Login, bool) {
+	logins.Lock()
+	defer logins.Unlock()
+	saved, err := readLogins()
+	if err != nil {
+		return Login{}, false
+	}
+	login, ok := saved[server]
+	return login, ok
+}
+
+func saveLogin(server string, login Login) error {
+	logins.Lock()
+	defer logins.Unlock()
+	if logins.path == "" {
+		return errors.New("no file to save network logins in")
+	}
+	saved, err := readLogins()
+	if err != nil {
+		return err
+	}
+	saved[server] = login
+	data, err := json.MarshalIndent(saved, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(logins.path), 0o700); err != nil {
+		return err
+	}
+	// Written whole through a private temporary file, so the file is never
+	// readable by others nor half written.
+	temp := logins.path + ".new"
+	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		return fmt.Errorf("save network login: %w", err)
+	}
+	return os.Rename(temp, logins.path)
+}
+
+// Server is an address's server, the key its login is saved under:
+// scheme://host[:port], without user or path.
+func Server(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("%q is not a network address like smb://host/share", address)
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
+}
+
+// Resolve mounts a network address (GVFS) when it is not mounted yet, with
+// the server's saved login, and returns its local path.
+func Resolve(address string) (string, error) {
+	if local, err := localPath(address); err == nil {
+		return local, nil
+	}
+	server, err := Server(address)
+	if err != nil {
+		return "", err
+	}
+	login, ok := savedLogin(server)
+	var with *Login
+	if ok {
+		with = &login
+	}
+	if err := mount(address, server, with); err != nil {
+		return "", err
+	}
+	return localPath(address)
+}
+
+// LogIn mounts address with login and, once the server takes it, saves it
+// for the server. It returns the local path.
+func LogIn(address string, login Login) (string, error) {
+	server, err := Server(address)
+	if err != nil {
+		return "", err
+	}
+	if err := mount(address, server, &login); err != nil {
+		return "", err
+	}
+	if err := saveLogin(server, login); err != nil {
+		return "", err
+	}
+	return localPath(address)
+}
+
+// localPath is the FUSE path of a mounted address (gio info's "local
+// path"); an address that is not mounted has none.
+func localPath(address string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gio", "info", "-a", "standard::type", address).Output()
+	if err != nil {
+		return "", fmt.Errorf("%s is not mounted", address)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if path, ok := strings.CutPrefix(line, "local path: "); ok {
+			return strings.TrimSpace(path), nil
+		}
+	}
+	return "", fmt.Errorf("%s has no local path (is gvfs-fuse running?)", address)
+}
+
+// gioPrompt matches the questions gio mount asks on its terminal: User,
+// Domain and Password (with a default in brackets), and Choice for a
+// question such as an unknown SSH host key.
+var gioPrompt = regexp.MustCompile(`(User|Domain|Password|Choice)( \[[^\]]*\])?: $`)
+
+// gioChoice matches a numbered answer gio offers to a question.
+var gioChoice = regexp.MustCompile(`(?m)^\[(\d+)\] (.*)$`)
+
+// mount mounts the volume holding address with gio mount, answering its
+// prompts from login. Without a login it mounts as anonymous (an SMB
+// guest share, anonymous FTP); a server that still asks for a password
+// gives a LoginError, as does one that refuses the login.
+func mount(address, server string, login *Login) error {
+	ctx, cancel := context.WithTimeout(context.Background(), mountTimeout)
+	defer cancel()
+	args := []string{"mount"}
+	if login == nil {
+		args = append(args, "--anonymous")
+	}
+	cmd := exec.CommandContext(ctx, "gio", append(args, address)...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	reader, writer := io.Pipe()
+	cmd.Stdout, cmd.Stderr = writer, writer
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("gio mount: %w", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		writer.Close()
+		done <- err
+	}()
+
+	var output strings.Builder
+	var loginErr *LoginError
+	passwords := 0
+	buffered := bufio.NewReader(reader)
+	chunk := make([]byte, 4096)
+	for {
+		n, readErr := buffered.Read(chunk)
+		output.Write(chunk[:n])
+		if match := gioPrompt.FindStringSubmatch(output.String()); match != nil {
+			answer, ok := "", true
+			switch match[1] {
+			case "User":
+				ok = login != nil
+				if ok {
+					answer = login.User
+				}
+			case "Domain":
+				if login != nil {
+					answer = login.Domain
+				}
+			case "Password":
+				passwords++
+				ok = login != nil && passwords == 1
+				if login != nil {
+					answer = login.Password
+				}
+			case "Choice":
+				answer, ok = connectAnyway(output.String())
+			}
+			if !ok {
+				loginErr = &LoginError{Server: server, Refused: passwords > 1}
+				stdin.Close()
+				cancel()
+			} else if _, err := io.WriteString(stdin, answer+"\n"); err != nil {
+				cancel()
+			}
+			// The prompt is answered: the next one comes after it.
+			output.Reset()
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	err = <-done
+	if loginErr != nil {
+		return loginErr
+	}
+	if err != nil {
+		text := strings.TrimSpace(output.String())
+		if ctx.Err() == context.DeadlineExceeded {
+			text = "no answer from " + server
+		}
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "already mounted") {
+			return nil
+		}
+		// Refused as anonymous (SMB says so; others deny the login).
+		if strings.Contains(lower, "anonymous access denied") ||
+			strings.Contains(lower, "login incorrect") ||
+			strings.Contains(lower, "permission denied") && login == nil {
+			return &LoginError{Server: server, Refused: login != nil}
+		}
+		return fmt.Errorf("mount %s: %s", address, text)
+	}
+	return nil
+}
+
+// connectAnyway answers a question gio mount asks with its "… Anyway"
+// choice: an SSH server whose host key is not known yet is trusted on
+// first use, as a user clicking through would.
+func connectAnyway(output string) (string, bool) {
+	for _, choice := range gioChoice.FindAllStringSubmatch(output, -1) {
+		if strings.Contains(strings.ToLower(choice[2]), "anyway") {
+			return choice[1], true
+		}
+	}
+	return "", false
+}
+
+// SMBShares lists the disk shares of an SMB host, with its saved login
+// when there is one, else as guest. Hidden shares (name$) are left out.
+func SMBShares(host string) ([]string, error) {
+	login, ok := savedLogin("smb://" + strings.ToLower(host))
+	if !ok {
+		return smbShares(host, nil)
+	}
+	return smbShares(host, &login)
+}
+
+// LogInSMBHost lists an SMB host's shares with login and saves the login
+// once the host takes it.
+func LogInSMBHost(host string, login Login) ([]string, error) {
+	shares, err := smbShares(host, &login)
+	if err != nil {
+		return nil, err
+	}
+	return shares, saveLogin("smb://"+strings.ToLower(host), login)
+}
+
+func smbShares(host string, login *Login) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	args := []string{"-L", "//" + host, "-g"}
+	cmd := exec.CommandContext(ctx, "smbclient")
+	if login != nil {
+		args = append(args, "-U", login.User)
+		if login.Domain != "" {
+			args = append(args, "-W", login.Domain)
+		}
+		// The password goes through the environment, never the
+		// command line others can read.
+		cmd.Env = append(os.Environ(), "PASSWD="+login.Password)
+	} else {
+		args = append(args, "-N")
+	}
+	cmd.Args = append(cmd.Args, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		text := string(out)
+		if strings.Contains(text, "NT_STATUS_LOGON_FAILURE") ||
+			strings.Contains(text, "NT_STATUS_ACCESS_DENIED") {
+			return nil, &LoginError{Server: "smb://" + host, Refused: login != nil}
+		}
+		return nil, fmt.Errorf("list the shares of %s (or type smb://%s/share): %s",
+			host, host, lastLine(text))
+	}
+	return parseShares(string(out)), nil
+}
+
+// parseShares reads the disk shares from smbclient -g output, leaving out
+// hidden ones (name$, such as IPC$ and admin shares).
+func parseShares(out string) []string {
+	shares := []string{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) >= 2 && fields[0] == "Disk" &&
+			!strings.HasSuffix(fields[1], "$") {
+			shares = append(shares, fields[1])
+		}
+	}
+	return shares
+}
+
+func lastLine(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	return lines[len(lines)-1]
+}

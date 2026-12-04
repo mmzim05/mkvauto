@@ -367,6 +367,22 @@ header h1 {
 
 /* Long paths keep their end in view: they are cut on the left */
 .net-status,
+.folder-login {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.folder-login .folder-row input {
+  min-width: 0;
+  flex: 1;
+}
+
+.folder-login-server {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
 .folder-path {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1608,6 +1624,22 @@ a {
   display: flex;
   gap: 4px;
   pointer-events: none;
+}
+
+/* Tabs never run past the card: the step and On Hold tabs give way first,
+   cut short with an ellipsis (their title holds the whole text). */
+.card-tags > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.card-tags > .drive-status-badge {
+  flex-shrink: 0.2;
+}
+.card-tags > .step-tag,
+.card-tags > .hold-tag {
+  pointer-events: auto; /* the title shows a cut name in full */
 }
 
 .card-tags .drive-status-badge {

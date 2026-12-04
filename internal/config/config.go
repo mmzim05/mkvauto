@@ -40,7 +40,7 @@ type Config struct {
 // storage (set in the network storage card).
 type ArchiveConfig struct {
 	// Dir is the folder that holds the movie folders on the network
-	// storage, e.g. a Jellyfin movie library: a mounted path or smb://.
+	// storage, e.g. a Jellyfin movie library: a local path or a network address (smb://, nfs://, sftp:// ...).
 	Dir string `mapstructure:"dir" json:"dir"`
 	// AutoSend sends each movie there once it is encoded.
 	AutoSend bool `mapstructure:"auto_send" json:"auto_send"`
