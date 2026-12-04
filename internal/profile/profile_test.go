@@ -218,20 +218,24 @@ func TestGrainingAnimationIsKept(t *testing.T) {
 	}
 }
 
-func TestMatchLevel(t *testing.T) {
+func TestNextLevel(t *testing.T) {
 	cases := []struct {
-		kept []float64
-		want int
+		tries []levelTry
+		want  int
+		ok    bool
 	}{
-		{[]float64{0.95}, 0},                // the encode keeps the grain
-		{[]float64{0.33, 0.73, 1.05}, 15},   // between 8 and 16
-		{[]float64{0.4, 1.0}, 8},            // exactly at a tried level
-		{[]float64{0.3, 0.5, 0.6, 0.7}, 24}, // never reached: highest tried
-		{[]float64{0.5, 0.5, 1.2}, 14},      // flat step
+		{[]levelTry{{10, 0.8}}, 18, true},              // too little: step up
+		{[]levelTry{{10, 1.3}}, 2, true},               // too much: step down
+		{[]levelTry{{8, 0.78}, {16, 1.06}}, 14, true},  // Flyboys: secant
+		{[]levelTry{{20, 0.97}, {28, 0.97}}, 0, false}, // levelled off
+		{[]levelTry{{48, 0.5}}, 50, true},              // capped
+		{[]levelTry{{50, 0.5}}, 0, false},              // capped and tried
+		{[]levelTry{{0, 1.2}}, 0, false},               // none needed
 	}
 	for _, c := range cases {
-		if got := matchLevel(c.kept); got != c.want {
-			t.Errorf("matchLevel(%v) = %d, want %d", c.kept, got, c.want)
+		got, ok := nextLevel(c.tries)
+		if got != c.want || ok != c.ok {
+			t.Errorf("nextLevel(%v) = %d, %v, want %d, %v", c.tries, got, ok, c.want, c.ok)
 		}
 	}
 	if got := withoutGrainOptions("a=1:film-grain=6:film-grain-denoise=0:b=2"); got != "a=1:b=2" {
