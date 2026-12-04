@@ -350,26 +350,41 @@ func (trial *grainTrial) tryGrainTable(ctx context.Context,
 			denoise, strings.Join(tried, ", "), measured)}, nil
 }
 
-// tableFit is how well a grain table at a strength brings back the grain
-// of the spots: the mean error of fine and coarse grain.
+// tableFit is how well a grain table at a strength (or an encoder grain
+// level) brings back the grain of the spots: the mean error of fine and
+// coarse grain, each spot weighted by how much grain it has. A plain mean
+// let a nearly grainless spot rule: The Polar Express's fine 0.41 spot read
+// 320% at film-grain 4 while the others were near 100%, and the tuning
+// settled on film-grain 8, 53% off; weighted, film-grain 4 is 24% off.
 type tableFit struct {
 	scale, fine, coarse, ratio float64
+	// The sums over the spots the fields are worked out from: the
+	// source's grain, the encode's, and the absolute differences.
+	srcFine, outFine, diffFine, srcCoarse, diffCoarse float64
 }
 
 // score is how far off the grain is, fine and coarse together.
 func (f tableFit) score() float64 { return (f.fine + f.coarse) / 2 }
 
-// add counts an encode of clip, out of count spots, into the fit.
-func (f *tableFit) add(ctx context.Context, clip trialClip, out string, count int) error {
+// add counts an encode of clip into the fit.
+func (f *tableFit) add(ctx context.Context, clip trialClip, out string, _ int) error {
 	grain, _, err := measureGrain(ctx, out, 0, grainMatchSeconds, 4)
 	if err != nil {
 		return err
 	}
-	ratio := grain.Fine / clip.grain.Fine
-	f.ratio += ratio / float64(count)
-	f.fine += math.Abs(ratio-1) / float64(count)
+	f.srcFine += clip.grain.Fine
+	f.outFine += grain.Fine
+	f.diffFine += math.Abs(grain.Fine - clip.grain.Fine)
 	if clip.grain.Coarse > 0 {
-		f.coarse += math.Abs(grain.Coarse/clip.grain.Coarse-1) / float64(count)
+		f.srcCoarse += clip.grain.Coarse
+		f.diffCoarse += math.Abs(grain.Coarse - clip.grain.Coarse)
+	}
+	if f.srcFine > 0 {
+		f.ratio = f.outFine / f.srcFine
+		f.fine = f.diffFine / f.srcFine
+	}
+	if f.srcCoarse > 0 {
+		f.coarse = f.diffCoarse / f.srcCoarse
 	}
 	return nil
 }
