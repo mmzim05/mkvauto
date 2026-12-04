@@ -542,7 +542,8 @@ const progressRates = new Map();
 function pruneProgressRates() {
   const ids = new Set([
     ...state.queue.map(i => i.id),
-    ...Object.keys(state.drives)
+    ...Object.keys(state.drives),
+    ...state.archiveStatus.tasks.map(t => 'task-' + t.id)
   ]);
   for (const key of progressRates.keys()) {
     if (!ids.has(key.split(':')[0])) progressRates.delete(key);
@@ -1400,7 +1401,17 @@ function renderNetworkCard() {
   const tasks = status.tasks || [];
   const running = tasks.find(t => t.running);
   const rows = [];
-  if (running) {
+  const sendingRip =
+    running?.uploading && state.rips.find(r => r.id === running.id);
+  if (sendingRip) {
+    // Like a worker's job: the movie sits in the card while it is sent.
+    const card = renderRipCard(sendingRip);
+    card.classList.add('stage-encoded');
+    const slot = document.createElement('div');
+    slot.className = 'worker-slot';
+    slot.append(card);
+    rows.push(slot);
+  } else if (running) {
     const rip = state.rips.find(r => r.id === running.id);
     rows.push(
       usageBar(
@@ -1638,6 +1649,12 @@ const TASK_NAMES = {
   send: 'Send'
 };
 
+// uploadingTask is the movie task sending a movie to the target drive
+// now, if one is.
+function uploadingTask() {
+  return state.archiveStatus.tasks.find(t => t.running && t.uploading);
+}
+
 function renderRipCard(rip) {
   const when = new Date(rip.ripped_at).toLocaleString();
   const status = ripEncodeStatus(rip);
@@ -1707,7 +1724,8 @@ function renderRipCard(rip) {
     progress: task ? (task.running ? task.progress : 0) : null,
     progressText: task
       ? task.running
-        ? `${task.step} ${task.progress.toFixed(0)}%`
+        ? `${task.step} ${task.progress.toFixed(0)}%` +
+          timeLeft(`task-${task.id}:${task.kind}:${task.step}`, task.progress)
         : `${TASK_NAMES[task.kind]}: waiting`
       : '',
     artwork: rip.artwork,
@@ -1717,6 +1735,7 @@ function renderRipCard(rip) {
 
 function renderRips() {
   scheduleBoard();
+  renderNetworkCard(); // the movie being sent sits in it
 }
 
 // ---- The board: every drive, rip and encode in one place ----
@@ -1815,8 +1834,12 @@ function boardEntries(withWorking = false) {
       card: () => renderQueueCard(item)
     });
   });
+  // The movie being sent sits in the TARGET DRIVE card instead, as a
+  // worker's does (Kanban shows it in its column too).
+  const sending = uploadingTask();
   state.rips.forEach(rip => {
     if (activeItem[rip.path]) return;
+    if (!withWorking && sending?.id === rip.id) return;
     entries.push({
       stage: rip.encoded_path || rip.archived_to ? 'encoded' : 'ripped',
       title: rip.movie_title || rip.id,
