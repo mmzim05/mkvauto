@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // The archive is the network storage finished movies are sent to: the
@@ -48,7 +49,9 @@ type Archive struct {
 
 // ModTimes gives the modification time of every folder in the archive
 // root at once, by name: a network folder answers that in one request,
-// where asking folder by folder takes about 100 ms each.
+// where reading the root through the GVFS mount asks each entry on its own
+// (os.ReadDir took 24 s for 62 folders over a VPN). Its names are then
+// the folder list.
 type ModTimes func() (map[string]time.Time, error)
 
 // NewArchive is the archive in root. index (may be nil) remembers its
@@ -156,9 +159,25 @@ func (a *Archive) Get(name string) (ArchiveMovie, error) {
 
 // Movies lists the movie folders, by name.
 func (a *Archive) Movies() ([]ArchiveMovie, error) {
-	entries, err := os.ReadDir(a.root)
-	if err != nil {
-		return nil, err
+	var times map[string]time.Time
+	if a.times != nil {
+		times, _ = a.times() // without them the root is read
+	}
+	var names []string
+	if times != nil {
+		for name := range times {
+			names = append(names, name)
+		}
+	} else {
+		entries, err := os.ReadDir(a.root)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
 	}
 	var known map[string]indexEntry
 	if a.index != nil {
@@ -166,18 +185,13 @@ func (a *Archive) Movies() ([]ArchiveMovie, error) {
 		defer a.index.mu.Unlock()
 		known = a.index.folders(a.root)
 	}
-	var times map[string]time.Time
-	if a.times != nil && known != nil {
-		times, _ = a.times() // without them each folder is asked
-	}
 	// Folders are read one by one: reading several at once through a
 	// GVFS mount was four times slower.
 	movies := []ArchiveMovie{}
 	changed := false
 	seen := map[string]bool{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || strings.HasPrefix(name, ".") || name == "lost+found" {
+	for _, name := range names {
+		if strings.HasPrefix(name, ".") || name == "lost+found" {
 			continue
 		}
 		modTime, ok := times[name]
@@ -310,14 +324,58 @@ type sendFile struct {
 	size     int64
 }
 
-// Send moves the movie called name to the archive: the encode (as
-// "<name>.mkv"), artwork, extras and disc details. Each file is copied to
+// MovieKey is a movie folder name reduced to its title and year: letters
+// and digits only, lower case, without a " [tmdbid-N]" tag. Folders of the
+// same film named by different tools ("Avengers_ Infinity War (2018)",
+// "Avengers: Infinity War (2018) [tmdbid-299536]") share it.
+func MovieKey(name string) string {
+	if i := strings.Index(name, " ["); i > 0 {
+		name = name[:i]
+	}
+	var key strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			key.WriteRune(r)
+		}
+	}
+	return key.String()
+}
+
+// MatchFolder is the folder among folders holding the same film as the
+// movie called name (MovieKey), "" when none does.
+func MatchFolder(name string, folders []string) string {
+	key := MovieKey(name)
+	for _, folder := range folders {
+		if folder == name {
+			return folder
+		}
+	}
+	for _, folder := range folders {
+		if MovieKey(folder) == key {
+			return folder
+		}
+	}
+	return ""
+}
+
+// videoExts are the movie file types Send replaces in a folder it sends
+// into.
+var videoExts = map[string]bool{
+	".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".ts": true,
+	".m2ts": true,
+}
+
+// Send moves the movie called name to the archive folder dest (name, or
+// the folder of the same film already there, MatchFolder): the encode (as
+// "<dest>.mkv"), artwork, extras and disc details. Each file is copied to
 // a .part file, checked by size and SHA-256 against what was read, and
-// only then renamed into place; the local copies go once all of them
-// arrived (artwork stays while the raw rip does). The raw rip stays. When
-// nothing of the movie but mkvauto's notes is left here, its folder goes
-// too (removed). progress gets the bytes copied so far and in all.
-func (l *Library) Send(name string, archive *Archive,
+// only then renamed into place; then any other movie file in dest's top
+// level (an earlier version of the film) is deleted, so the folder holds
+// the new encode only. The local copies go once all of them arrived
+// (artwork stays while the raw rip does). The raw rip stays. When nothing
+// of the movie but mkvauto's notes is left here, its folder goes too
+// (removed). progress gets the bytes copied so far and in all.
+func (l *Library) Send(name string, archive *Archive, dest string,
 	progress func(done, total int64)) (removed bool, err error) {
 	movie, err := l.Get(name)
 	if err != nil {
@@ -326,15 +384,21 @@ func (l *Library) Send(name string, archive *Archive,
 	if movie.EncodedPath == "" {
 		return false, fmt.Errorf("%s has no encode to send", name)
 	}
+	if err := validName(dest); err != nil {
+		return false, err
+	}
 	files, err := l.sendFiles(movie)
 	if err != nil {
 		return false, err
 	}
+	// The encode takes the name of the folder it goes into.
+	files[0].rel = dest + filepath.Ext(files[0].rel)
 	var total, done int64
 	for _, f := range files {
 		total += f.size
 	}
-	dest := archive.Dir(name)
+	destName := dest
+	dest = archive.Dir(destName)
 	for _, f := range files {
 		base := done
 		err := copyChecked(f.src, filepath.Join(dest, f.rel), func(n int64) {
@@ -348,6 +412,9 @@ func (l *Library) Send(name string, archive *Archive,
 	info := movie.Info
 	info.ArchivedTo = ""
 	if err := writeInfo(dest, info); err != nil {
+		return false, err
+	}
+	if err := removeOldVersions(dest, files[0].rel); err != nil {
 		return false, err
 	}
 	// While the raw rip stays, so does a copy of the artwork: the movie
@@ -368,6 +435,26 @@ func (l *Library) Send(name string, archive *Archive,
 	}
 	info.ArchivedTo = dest
 	return false, writeInfo(l.Dir(name), info)
+}
+
+// removeOldVersions deletes the movie files in dir other than keep: the
+// film's earlier version, which the encode just sent replaces.
+func removeOldVersions(dir, keep string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		file := entry.Name()
+		if entry.IsDir() || file == keep ||
+			!videoExts[strings.ToLower(filepath.Ext(file))] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, file)); err != nil {
+			return fmt.Errorf("remove the earlier %s: %w", file, err)
+		}
+	}
+	return nil
 }
 
 // SendSize is how many bytes Send would copy of the movie called name.

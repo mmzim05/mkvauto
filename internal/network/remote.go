@@ -386,9 +386,10 @@ func lastLine(text string) string {
 	return lines[len(lines)-1]
 }
 
-// ModTimes gives the modification time of every entry in the folder at a
-// network address, by name, in one request (gio list): through the GVFS
-// mount each entry would cost a round trip of its own.
+// ModTimes gives the modification time of every folder in the folder at
+// a network address, by name, in one request (gio list): through the GVFS
+// mount each entry costs a round trip of its own, and Go's os.ReadDir
+// asks every entry's type that way (24 s for 62 folders over a VPN).
 func ModTimes(address string) (map[string]time.Time, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -401,12 +402,12 @@ func ModTimes(address string) (map[string]time.Time, error) {
 }
 
 // parseModTimes reads gio list lines: name, size and type, then the
-// attributes, separated by tabs.
+// attributes, separated by tabs. Only folders ("(directory)") count.
 func parseModTimes(out string) map[string]time.Time {
 	times := map[string]time.Time{}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Split(line, "\t")
-		if len(fields) < 4 {
+		if len(fields) < 4 || fields[2] != "(directory)" {
 			continue
 		}
 		var seconds, micros int64

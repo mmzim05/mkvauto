@@ -42,6 +42,8 @@ type App struct {
 	movieSelectCh   chan int
 	artworkSelectCh chan model.ArtworkChoice
 	overwriteCh     chan bool
+	// sendOverwriteCh answers "send:exists" questions.
+	sendOverwriteCh chan bool
 	promptHoldCh    chan struct{}
 	cancelRipCh     chan string
 	scanRequestCh   chan struct{}
@@ -66,6 +68,8 @@ type App struct {
 	archiveTasks   archiveRunner
 	// archiveIndex speeds up listing the target drive's movies.
 	archiveIndex *library.ArchiveIndex
+	// archiveArt fetches artwork for target drive movies with none.
+	archiveArt archiveArt
 	// targetSpaceCache keeps the target drive's last space answer.
 	targetSpaceCache struct {
 		mu   sync.Mutex
@@ -105,6 +109,7 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		movieSelectCh:   make(chan int, 1),
 		artworkSelectCh: make(chan model.ArtworkChoice, 1),
 		overwriteCh:     make(chan bool, 1),
+		sendOverwriteCh: make(chan bool, 1),
 		promptHoldCh:    make(chan struct{}, 1),
 		cancelRipCh:     make(chan string, 1),
 		scanRequestCh:   make(chan struct{}, 1),

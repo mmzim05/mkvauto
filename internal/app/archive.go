@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/tmdb"
 )
 
 // After a movie is encoded: its raw rip is deleted once the encode checks
@@ -168,6 +170,14 @@ func (a *App) SetAutoSend(on bool) error {
 	return a.UpdateArchive(settings)
 }
 
+// SetOverwriteTarget turns sending over the same film already on the
+// target drive without asking on or off.
+func (a *App) SetOverwriteTarget(on bool) error {
+	settings := a.config.Archive
+	settings.Overwrite = on
+	return a.UpdateArchive(settings)
+}
+
 // SetDeleteRaw turns deleting each raw rip once its encode checks out on
 // or off. It works with or without a target drive.
 func (a *App) SetDeleteRaw(on bool) error {
@@ -182,7 +192,106 @@ func (a *App) GetArchive() ([]library.ArchiveMovie, error) {
 	if err != nil {
 		return nil, err
 	}
-	return archive.Movies()
+	movies, err := archive.Movies()
+	if err == nil {
+		a.fillArchiveArtwork(movies)
+	}
+	return movies, err
+}
+
+// GetArchive also starts fetching artwork for movies that have none.
+// archiveArt keeps that to one run at a time and each folder to one try
+// per session, so a title TMDB does not know is not looked up again.
+type archiveArt struct {
+	mu      sync.Mutex
+	running bool
+	tried   map[string]bool
+}
+
+// folderTitle reads "Title (Year)" from a movie folder name; a folder
+// with " [tmdbid-N]" or other text after the year still reads. Folder
+// names stand in ":" with "_", as in "Avengers_ Infinity War (2018)".
+var folderTitle = regexp.MustCompile(`^(.+?)\s*\((\d{4})\)`)
+
+// fillArchiveArtwork saves TMDB artwork (cover, backdrop, logo) into each
+// target drive movie folder that has none, found by the folder's title and
+// year. Folders are never renamed: that stays the user's choice (Edit).
+func (a *App) fillArchiveArtwork(movies []library.ArchiveMovie) {
+	client := a.tmdbClient
+	if client == nil {
+		return
+	}
+	art := &a.archiveArt
+	art.mu.Lock()
+	if art.running {
+		art.mu.Unlock()
+		return
+	}
+	if art.tried == nil {
+		art.tried = map[string]bool{}
+	}
+	var todo []string
+	for _, movie := range movies {
+		if movie.Artwork == "" && !art.tried[movie.ID] {
+			art.tried[movie.ID] = true
+			todo = append(todo, movie.ID)
+		}
+	}
+	if len(todo) == 0 {
+		art.mu.Unlock()
+		return
+	}
+	art.running = true
+	art.mu.Unlock()
+
+	go func() {
+		defer func() {
+			art.mu.Lock()
+			art.running = false
+			art.mu.Unlock()
+		}()
+		archive, err := a.archive()
+		if err != nil {
+			return
+		}
+		saved := 0
+		for _, id := range todo {
+			if err := a.archiveArtwork(client, archive, id); err != nil {
+				a.recordLog(fmt.Sprintf("No artwork for %s: %v", id, err))
+				continue
+			}
+			saved++
+		}
+		a.recordLog(fmt.Sprintf("Artwork saved for %d of %d target drive movies that had none",
+			saved, len(todo)))
+		if saved > 0 {
+			a.emit("archive:changed", map[string]interface{}{})
+		}
+	}()
+}
+
+// archiveArtwork finds the movie folder id on TMDB by its title and year
+// and saves its top voted artwork there.
+func (a *App) archiveArtwork(client *tmdb.Client, archive *library.Archive, id string) error {
+	match := folderTitle.FindStringSubmatch(id)
+	title, year := id, ""
+	if match != nil {
+		title, year = match[1], match[2]
+	}
+	title = strings.TrimSpace(strings.ReplaceAll(title, "_", ":"))
+	results, err := client.SearchTitle(title, year)
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 {
+		return fmt.Errorf("TMDB knows no %q (%s)", title, year)
+	}
+	info, cover, backdrop, err := a.resolveArtwork(client, results[0].ID, model.ArtworkChoice{})
+	if err != nil {
+		return err
+	}
+	_, err = client.DownloadArtwork(info, archive.Dir(id), cover, backdrop)
+	return err
 }
 
 // SetArchiveMovie names a movie on the network storage after a TMDB movie
@@ -395,13 +504,13 @@ func (a *App) runMovieTask(ctx context.Context, task *MovieTask) error {
 			}
 		}
 		if a.config.Archive.AutoSend && a.config.Archive.Dir != "" {
-			return a.send(task)
+			return a.send(ctx, task)
 		}
 		return nil
 	case taskClean:
 		return a.cleanRaw(ctx, task)
 	case taskSend:
-		return a.send(task)
+		return a.send(ctx, task)
 	default:
 		return fmt.Errorf("unknown task %q", task.Kind)
 	}
@@ -423,7 +532,7 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 		if err != nil {
 			return err
 		}
-		sent, err := archive.Get(movie.ID)
+		sent, err := archive.Get(filepath.Base(movie.ArchivedTo))
 		if err != nil {
 			return fmt.Errorf("read the sent copy: %w", err)
 		}
@@ -452,8 +561,49 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 	return nil
 }
 
+// sendDestination is the target drive folder the movie called id goes to:
+// the folder of the same film when one is there (library.MatchFolder),
+// else id. Sending over a film already there needs the user's yes, unless
+// archive.overwrite is set; no answer keeps it and the send fails.
+func (a *App) sendDestination(ctx context.Context, id string) (string, error) {
+	movies, err := a.GetArchive()
+	if err != nil {
+		return "", fmt.Errorf("read the target drive: %w", err)
+	}
+	folders := make([]string, len(movies))
+	for i, movie := range movies {
+		folders[i] = movie.ID
+	}
+	existing := library.MatchFolder(id, folders)
+	if existing == "" {
+		return id, nil
+	}
+	if a.config.Archive.Overwrite {
+		return existing, nil
+	}
+	overwrite, answered := askUser(ctx, a, "target", "send:exists",
+		map[string]interface{}{
+			"driveID":  "target",
+			"movie":    id,
+			"existing": existing,
+		}, a.sendOverwriteCh)
+	if !answered || !overwrite {
+		return "", fmt.Errorf("%s is already on the target drive (%s): kept, nothing sent",
+			id, existing)
+	}
+	return existing, nil
+}
+
+// AnswerSendExists answers a "send:exists" question.
+func (a *App) AnswerSendExists(overwrite bool) {
+	select {
+	case a.sendOverwriteCh <- overwrite:
+	default:
+	}
+}
+
 // send moves the movie to the network storage.
-func (a *App) send(task *MovieTask) error {
+func (a *App) send(ctx context.Context, task *MovieTask) error {
 	archive, err := a.archive()
 	if err != nil {
 		return err
@@ -464,6 +614,10 @@ func (a *App) send(task *MovieTask) error {
 	}
 	if movie.EncodedPath == "" {
 		return nil // already sent
+	}
+	dest, err := a.sendDestination(ctx, movie.ID)
+	if err != nil {
+		return err
 	}
 	a.archiveTasks.mu.Lock()
 	task.Uploading = true
@@ -486,7 +640,7 @@ func (a *App) send(task *MovieTask) error {
 			a.config.Archive.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
 	}
 	a.setTaskStep(task, "Sending", 0)
-	removed, err := a.lib().Send(movie.ID, archive, func(done, total int64) {
+	removed, err := a.lib().Send(movie.ID, archive, dest, func(done, total int64) {
 		progress := 100.0
 		if total > 0 {
 			progress = 100 * float64(done) / float64(total)
@@ -499,7 +653,7 @@ func (a *App) send(task *MovieTask) error {
 	if removed {
 		a.queue.RemoveFinished(movie.Path)
 	}
-	a.recordLog(fmt.Sprintf("Sent %s to %s", movie.ID, a.config.Archive.Dir))
+	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.config.Archive.Dir, dest))
 	a.emit("archive:changed", map[string]interface{}{})
 	return nil
 }

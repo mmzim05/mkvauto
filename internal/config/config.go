@@ -47,6 +47,10 @@ type ArchiveConfig struct {
 	// DeleteRaw deletes the raw rip after encoding, once the encode has
 	// the raw's length and decodes cleanly from start to end.
 	DeleteRaw bool `mapstructure:"delete_raw" json:"delete_raw"`
+	// Overwrite sends a movie over the same film already on the target
+	// drive without asking; off, the user is asked and no answer keeps
+	// the film there.
+	Overwrite bool `mapstructure:"overwrite" json:"overwrite"`
 }
 
 // SubtitlesConfig says how picture subtitles are read into text tracks
@@ -337,6 +341,7 @@ func WriteArchive(configPath string, archive ArchiveConfig) error {
 	v.Set("archive.dir", archive.Dir)
 	v.Set("archive.auto_send", archive.AutoSend)
 	v.Set("archive.delete_raw", archive.DeleteRaw)
+	v.Set("archive.overwrite", archive.Overwrite)
 	return v.WriteConfig()
 }
 

@@ -1164,11 +1164,18 @@ function createNetworkCard() {
           'once it is encoded. The raw rip stays here unless Settings ' +
           '\u203a Library deletes it.'
       )}</label>
+    <label class="worker-auto net-overwrite"><input type="checkbox">
+      Overwrite matching titles ${infoTip(
+        'A film already on the target drive (same title and year, under ' +
+          'any folder name) is replaced without asking. Off: you are ' +
+          'asked, and no answer keeps it.'
+      )}</label>
     <div class="net-tasks"></div>`;
   netCard = {
     status: el.querySelector('.net-status'),
     space: el.querySelector('.net-space'),
     send: el.querySelector('.net-send input'),
+    overwrite: el.querySelector('.net-overwrite input'),
     tasks: el.querySelector('.net-tasks')
   };
   el.querySelector('.net-gear').addEventListener('click', openTargetSettings);
@@ -1177,6 +1184,14 @@ function createNetworkCard() {
       await go()?.SetAutoSend(netCard.send.checked);
     } catch (e) {
       console.error('send when encoded:', e);
+    }
+    refreshArchiveStatus();
+  });
+  netCard.overwrite.addEventListener('change', async () => {
+    try {
+      await go()?.SetOverwriteTarget(netCard.overwrite.checked);
+    } catch (e) {
+      console.error('overwrite matching titles:', e);
     }
     refreshArchiveStatus();
   });
@@ -1366,6 +1381,8 @@ function renderNetworkCard() {
   netCard.status.className = `side-card-line net-status ${line[1]}`;
   netCard.send.checked = !!status.auto_send;
   netCard.send.disabled = !status.dir;
+  netCard.overwrite.checked = !!status.overwrite;
+  netCard.overwrite.disabled = !status.dir;
   const used = status.total ? 100 * (1 - status.free / status.total) : 0;
   morphChildren(
     netCard.space,
@@ -2235,11 +2252,13 @@ function hideModal() {
 // the dialog holds it (HoldPrompt) until the user answers.
 const PROMPT_MODALS = {
   'rip:exists': 'modal-rip-exists',
+  'send:exists': 'modal-send-exists',
   'tmdb:select': 'modal-tmdb-select',
   'artwork:select': 'modal-artwork-select'
 };
 const PROMPT_DEFAULTS = {
   'rip:exists': 'Keeping the earlier rip',
+  'send:exists': 'Keeping the film on the target drive',
   'tmdb:select': 'Using the best match',
   'artwork:select': 'Using the top voted artwork'
 };
@@ -2360,6 +2379,24 @@ function openRipExistsModal(driveID, discName, files) {
     list.appendChild(item);
   });
   showModal('modal-rip-exists');
+}
+
+// The movie being sent is already on the target drive (the same film,
+// maybe under another folder name): overwrite it or keep it.
+function openSendExistsModal(movie, existing) {
+  state.promptEvent = 'send:exists';
+  state.promptDrive = 'target';
+  byID('send-exists-text').textContent =
+    existing === movie
+      ? `${movie} is already on the target drive.`
+      : `${movie} is already on the target drive as \u201c${existing}\u201d.`;
+  showModal('modal-send-exists');
+}
+
+function answerSendExists(overwrite) {
+  state.promptEvent = null;
+  go()?.AnswerSendExists(overwrite);
+  hideModal();
 }
 
 function answerRipExists(overwrite) {
@@ -3137,6 +3174,11 @@ function setupEvents() {
     renderPauseAll();
   });
 
+  on('send:exists', ({ movie, existing, seconds }) => {
+    openSendExistsModal(movie, existing);
+    startCountdown('send:exists', seconds);
+  });
+
   on('rip:exists', ({ driveID, discName, files, seconds }) => {
     openRipExistsModal(driveID, discName, files || []);
     startCountdown('rip:exists', seconds);
@@ -3468,6 +3510,10 @@ function setupControls() {
       hideModal();
     });
   });
+  byID('btn-send-keep').addEventListener('click', () => answerSendExists(false));
+  byID('btn-send-overwrite').addEventListener('click', () =>
+    answerSendExists(true)
+  );
   document
     .getElementById('btn-keep-rips')
     .addEventListener('click', () => answerRipExists(false));

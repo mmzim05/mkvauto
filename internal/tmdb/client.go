@@ -307,6 +307,12 @@ func SearchQuery(discName string) string {
 	return strings.TrimSpace(title + " " + year)
 }
 
+// SearchTitle searches TMDB for a movie title, of year when it is not
+// "", best match first.
+func (c *Client) SearchTitle(title, year string) ([]Movie, error) {
+	return c.search(title, year)
+}
+
 func (c *Client) search(query, year string) ([]Movie, error) {
 	params := url.Values{"query": {query}}
 	if year != "" {

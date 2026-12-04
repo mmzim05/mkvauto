@@ -183,7 +183,7 @@ func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "extras"), 0755)
 	writeTemp(t, filepath.Join(dir, "extras"), "t01.mkv")
 
-	removed, err := lib.Send(name, archive, func(int64, int64) {})
+	removed, err := lib.Send(name, archive, name, func(int64, int64) {})
 	if err != nil || removed {
 		t.Fatalf("Send = %v, %v; want kept folder (raw stays)", removed, err)
 	}
@@ -275,5 +275,56 @@ func TestArchiveIndex(t *testing.T) {
 	movies, _ = NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
 	if len(movies) != 1 || movies[0].Artwork != "Film (2000)" {
 		t.Fatalf("changed folder: %+v", movies)
+	}
+}
+
+func TestMatchFolder(t *testing.T) {
+	folders := []string{"Avengers_ Infinity War (2018)", "WALL·E (2008)", "Avatar (2009)"}
+	cases := map[string]string{
+		"Avengers: Infinity War (2018) [tmdbid-299536]": "Avengers_ Infinity War (2018)",
+		"Avatar (2009) [tmdbid-19995]":                  "Avatar (2009)",
+		"Avatar The Way of Water (2022) [tmdbid-76600]": "",
+		"WALL-E (2008)": "WALL·E (2008)",
+	}
+	for name, want := range cases {
+		if got := MatchFolder(name, folders); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestSendOverExisting: sending into the folder of the same film names the
+// encode after it and deletes the earlier version, keeping its extras.
+func TestSendOverExisting(t *testing.T) {
+	lib := New(t.TempDir())
+	name := "Avatar (2009) [tmdbid-19995]"
+	dir := lib.Dir(name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+" - Encoded.mkv"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	old := filepath.Join(root, "Avatar (2009)")
+	if err := os.MkdirAll(filepath.Join(old, "extras"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"Avatar (2009).mkv", "Avatar 2009.mp4", "extras/Trailer.mkv", "cover.webp"} {
+		if err := os.WriteFile(filepath.Join(old, f), []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := NewArchive(root, nil, nil)
+	if _, err := lib.Send(name, archive, "Avatar (2009)", func(int64, int64) {}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(old, "Avatar (2009).mkv")); string(data) != "new" {
+		t.Errorf("encode not sent over the old one: %q", data)
+	}
+	for f, want := range map[string]bool{"Avatar 2009.mp4": false, "extras/Trailer.mkv": true, "cover.webp": true} {
+		if _, err := os.Stat(filepath.Join(old, f)); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", f, err == nil, want)
+		}
 	}
 }

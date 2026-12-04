@@ -400,6 +400,17 @@ func (w *WailsApp) SetAutoSend(on bool) error {
 	return w.backend.SetAutoSend(on)
 }
 
+// SetOverwriteTarget turns sending over the same film on the target drive
+// without asking on or off.
+func (w *WailsApp) SetOverwriteTarget(on bool) error {
+	return w.backend.SetOverwriteTarget(on)
+}
+
+// AnswerSendExists answers the "already on the target drive" question.
+func (w *WailsApp) AnswerSendExists(overwrite bool) {
+	w.backend.AnswerSendExists(overwrite)
+}
+
 // SetDeleteRaw turns deleting raw rips once their encode checks out on or
 // off.
 func (w *WailsApp) SetDeleteRaw(on bool) error {
