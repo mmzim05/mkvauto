@@ -45,6 +45,9 @@ type MovieTask struct {
 	Step     string  `json:"step"`
 	Progress float64 `json:"progress"`
 	Running  bool    `json:"running"`
+	// Uploading is set once the task copies the movie to the target drive
+	// (a send, or a finish with auto_send).
+	Uploading bool `json:"uploading"`
 }
 
 // archiveRunner holds the movie tasks; the first one runs.
@@ -84,7 +87,11 @@ func (a *App) archive() (*library.Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	return library.NewArchive(root), nil
+	var times library.ModTimes
+	if dir := a.config.Archive.Dir; network.IsRemote(dir) {
+		times = func() (map[string]time.Time, error) { return network.ModTimes(dir) }
+	}
+	return library.NewArchive(root, a.archiveIndex, times), nil
 }
 
 // GetArchiveStatus reports the network storage settings, its space and the
@@ -99,13 +106,31 @@ func (a *App) GetArchiveStatus() ArchiveStatus {
 		status.Error = err.Error()
 		return status
 	}
-	stat := statDisk(root)
+	stat := a.targetSpace(root)
 	if !stat.ok {
 		status.Error = "cannot reach " + status.Dir
 		return status
 	}
 	status.Online, status.Total, status.Free = true, stat.total, stat.free
 	return status
+}
+
+// targetSpaceAge is how long a target drive's space answer is reused: a
+// network folder answers slowly, and the page asks often.
+const targetSpaceAge = 30 * time.Second
+
+// targetSpace is the space of the target drive folder root, asked at most
+// every targetSpaceAge.
+func (a *App) targetSpace(root string) diskStat {
+	cache := &a.targetSpaceCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.root == root && cache.stat.ok && time.Since(cache.at) < targetSpaceAge {
+		return cache.stat
+	}
+	cache.root, cache.at = root, time.Now()
+	cache.stat = statDisk(root, networkStatTimeout)
+	return cache.stat
 }
 
 // UpdateArchive saves the network storage settings.
@@ -125,6 +150,30 @@ func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
 	a.config.Archive = settings
 	a.emitArchive()
 	return nil
+}
+
+// SetTargetFolder sets the target drive folder, keeping the other
+// settings.
+func (a *App) SetTargetFolder(dir string) error {
+	settings := a.config.Archive
+	settings.Dir = dir
+	return a.UpdateArchive(settings)
+}
+
+// SetAutoSend turns sending each movie to the target drive once it is
+// encoded on or off.
+func (a *App) SetAutoSend(on bool) error {
+	settings := a.config.Archive
+	settings.AutoSend = on
+	return a.UpdateArchive(settings)
+}
+
+// SetDeleteRaw turns deleting each raw rip once its encode checks out on
+// or off. It works with or without a target drive.
+func (a *App) SetDeleteRaw(on bool) error {
+	settings := a.config.Archive
+	settings.DeleteRaw = on
+	return a.UpdateArchive(settings)
 }
 
 // GetArchive lists the movies on the network storage.
@@ -416,6 +465,9 @@ func (a *App) send(task *MovieTask) error {
 	if movie.EncodedPath == "" {
 		return nil // already sent
 	}
+	a.archiveTasks.mu.Lock()
+	task.Uploading = true
+	a.archiveTasks.mu.Unlock()
 	a.setTaskStep(task, "Checking space", 0)
 	size, err := a.lib().SendSize(movie.ID)
 	if err != nil {
@@ -425,7 +477,7 @@ func (a *App) send(task *MovieTask) error {
 	if err != nil {
 		return err
 	}
-	stat := statDisk(root)
+	stat := statDisk(root, networkStatTimeout)
 	if !stat.ok {
 		return fmt.Errorf("cannot reach %s", a.config.Archive.Dir)
 	}

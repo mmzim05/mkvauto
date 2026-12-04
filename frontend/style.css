@@ -383,22 +383,6 @@ header h1 {
   color: var(--text-dim);
 }
 
-.folder-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;
-  text-align: left;
-}
-
-.folder-path {
-  font-size: 11px;
-  color: var(--text-dim);
-}
-
-
-
-
 .net-task + .net-task {
   margin-top: 6px;
 }
@@ -1385,8 +1369,11 @@ a {
   color: var(--held);
 }
 
-/* The On Hold tab stands beside the stage tab, so the stage stays shown. */
-.step-tag {
+/* Tabs beside the stage tab (step, On Hold, Raw, Uploading, Uploaded),
+   so the stage stays shown. */
+.step-tag,
+.hold-tag,
+.card-tag {
   height: 16px;
   padding: 0 8px;
   border-radius: 4px 4px 0 0;
@@ -1398,18 +1385,19 @@ a {
   letter-spacing: 0.1em;
   white-space: nowrap;
 }
-
 .hold-tag {
-  height: 16px;
-  padding: 0 8px;
-  border-radius: 4px 4px 0 0;
   background: var(--held);
-  color: #000;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-  letter-spacing: 0.1em;
-  white-space: nowrap;
+}
+/* Raw: the raw rip is still on this computer. */
+.card-tag.tag-raw {
+  background: #b08cff;
+}
+/* Uploading / Uploaded: on its way to, or on, the target drive. */
+.card-tag.tag-uploading {
+  background: #ffb74d;
+}
+.card-tag.tag-uploaded {
+  background: #4dd0e1;
 }
 /* The rightmost tab sets the outline: a held card is outlined in the On
    Hold colour while its stage tab keeps the stage's. */
@@ -1638,7 +1626,8 @@ a {
   flex-shrink: 0.2;
 }
 .card-tags > .step-tag,
-.card-tags > .hold-tag {
+.card-tags > .hold-tag,
+.card-tags > .card-tag {
   pointer-events: auto; /* the title shows a cut name in full */
 }
 
@@ -2076,12 +2065,6 @@ button.legend-chip:hover {
 
 .folder-browser[hidden] {
   display: none;
-}
-
-.folder-places {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .folder-drives {

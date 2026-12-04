@@ -22,6 +22,10 @@ type StorageInfo struct {
 // GVFS) that stops answering must not hang the page that asks.
 const storageTimeout = 2 * time.Second
 
+// networkStatTimeout bounds asking a network folder its space: an SMB
+// share over a VPN took 1.7 s for statfs alone.
+const networkStatTimeout = 20 * time.Second
+
 // diskStat is what statDisk reads.
 type diskStat struct {
 	device      uint64
@@ -43,7 +47,7 @@ func (a *App) GetStorage() []StorageInfo {
 		if d.path == "" {
 			continue
 		}
-		stat := statDisk(d.path)
+		stat := statDisk(d.path, storageTimeout)
 		if !stat.ok || devices[stat.device] {
 			continue
 		}
@@ -57,7 +61,7 @@ func (a *App) GetStorage() []StorageInfo {
 
 // statDisk reads the device, size and free space of the disk holding path,
 // giving up after storageTimeout.
-func statDisk(path string) diskStat {
+func statDisk(path string, timeout time.Duration) diskStat {
 	result := make(chan diskStat, 1)
 	go func() {
 		var stat syscall.Stat_t
@@ -73,7 +77,7 @@ func statDisk(path string) diskStat {
 	select {
 	case stat := <-result:
 		return stat
-	case <-time.After(storageTimeout):
+	case <-time.After(timeout):
 		return diskStat{}
 	}
 }

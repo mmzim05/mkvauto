@@ -213,6 +213,8 @@ function mediaCard({
   id = '',
   hold = null,
   step = '',
+  // tags are more tabs after the stage's: {text, kind, title}.
+  tags = [],
   draggable = false,
   archive = false
 } = {}) {
@@ -267,7 +269,12 @@ function mediaCard({
         : ''
     }${
       hold?.held ? '<span class="hold-tag" title="On Hold">On Hold</span>' : ''
-    }</div>
+    }${tags
+      .map(
+        t => `<span class="card-tag tag-${t.kind}"
+      title="${escapeHTML(t.title || t.text)}">${escapeHTML(t.text)}</span>`
+      )
+      .join('')}</div>
     <div class="card-body">
       <div class="drive-id">${escapeHTML(label)}</div>
       ${title ? `<div class="drive-disc-name">${escapeHTML(title)}</div>` : ''}
@@ -1151,27 +1158,38 @@ function createNetworkCard() {
     </div>
     <div class="side-card-line net-status"></div>
     <div class="net-space"></div>
+    <label class="worker-auto net-send"><input type="checkbox">
+      Send when encoded ${infoTip(
+        'Moves each encode, its artwork and extras to the target drive ' +
+          'once it is encoded. The raw rip stays here unless Settings ' +
+          '\u203a Library deletes it.'
+      )}</label>
     <div class="net-tasks"></div>`;
   netCard = {
     status: el.querySelector('.net-status'),
     space: el.querySelector('.net-space'),
+    send: el.querySelector('.net-send input'),
     tasks: el.querySelector('.net-tasks')
   };
   el.querySelector('.net-gear').addEventListener('click', openTargetSettings);
+  netCard.send.addEventListener('change', async () => {
+    try {
+      await go()?.SetAutoSend(netCard.send.checked);
+    } catch (e) {
+      console.error('send when encoded:', e);
+    }
+    refreshArchiveStatus();
+  });
 }
 
 // ---- Target drive dialog: settings and the folder browser ----
 
 const byID = id => document.getElementById(id);
 
-// browsing is the folder the browser shows.
-let browsing = '';
 
 function openTargetSettings() {
   const status = state.archiveStatus;
   byID('target-dir').value = status.dir || '';
-  byID('target-auto').checked = !!status.auto_send;
-  byID('target-raw').checked = !!status.delete_raw;
   byID('target-browser').hidden = true;
   byID('target-error').textContent = '';
   showModal('modal-target');
@@ -1185,24 +1203,17 @@ function setupTargetSettings() {
       'dav://). Browse to pick one; a server that asks for a login gets ' +
       'one there, saved on this computer only.'
   );
-  byID('target-auto-tip').innerHTML = infoTip(
-    'Moves the encode, artwork and extras there once encoded; the raw ' +
-      'stays here.'
-  );
-  byID('target-raw-tip').innerHTML = infoTip(
-    'Deletes the raw rip once the encode checks out: it has the ' +
-      'raw\u2019s length and decodes cleanly at 5 spots from start to end.'
-  );
   byID('btn-target-browse').addEventListener('click', () => {
     const browser = byID('target-browser');
     browser.hidden = !browser.hidden;
     if (!browser.hidden) openFolderBrowser();
   });
-  byID('btn-target-address').addEventListener('click', openAddress);
-  byID('target-address').addEventListener('keydown', e => {
+  // Enter in the folder box opens what was typed in the browser.
+  byID('target-dir').addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      openAddress();
+      byID('target-browser').hidden = false;
+      openFolderBrowser();
     }
   });
   byID('btn-target-login').addEventListener('click', logInFolder);
@@ -1212,19 +1223,11 @@ function setupTargetSettings() {
       logInFolder();
     }
   });
-  byID('btn-target-use').addEventListener('click', () => {
-    byID('target-dir').value = browsing;
-    byID('target-browser').hidden = true;
-  });
   byID('btn-target-cancel').addEventListener('click', hideModal);
   byID('target-form').addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      await go()?.UpdateArchive(
-        byID('target-dir').value.trim(),
-        byID('target-auto').checked,
-        byID('target-raw').checked
-      );
+      await go()?.SetTargetFolder(byID('target-dir').value.trim());
       hideModal();
     } catch (err) {
       byID('target-error').textContent = String(err);
@@ -1232,13 +1235,6 @@ function setupTargetSettings() {
     await refreshArchiveStatus();
     refreshArchiveMovies();
   });
-}
-
-function openAddress() {
-  let address = byID('target-address').value.trim();
-  if (!address) return;
-  if (!address.includes('://')) address = 'smb://' + address;
-  browseFolder(address);
 }
 
 // isNetworkPath: a network address (smb://, nfs://, sftp:// ...) rather
@@ -1279,15 +1275,16 @@ async function logInFolder() {
   }
 }
 
-// The folder browser lists folders of the computer running mkvauto, or of
-// a network share, from the typed folder (else the home folder), with this
-// computer's drives as shortcuts.
+// The folder browser lists the folders in the folder box: of the computer
+// running mkvauto, or of a network address (a bare host is taken as SMB).
+// Picking a folder fills the box, so Save keeps what is shown. This
+// computer's other drives are shortcuts.
 async function openFolderBrowser() {
-  const typed = byID('target-dir').value.trim();
-  const start = typed.startsWith('/') || isNetworkPath(typed);
-  if (!(await browseFolder(start ? typed : '')) && typed) {
-    await browseFolder('');
+  let typed = byID('target-dir').value.trim();
+  if (typed && !typed.startsWith('/') && !isNetworkPath(typed)) {
+    typed = 'smb://' + typed;
   }
+  await browseFolder(typed);
   try {
     const drives = (await go()?.GetTargetDrives()) || [];
     byID('target-drives').replaceChildren(
@@ -1328,13 +1325,7 @@ async function browseFolder(path) {
 // showFolders lists a folder in the folder browser.
 function showFolders(list) {
   byID('target-login').hidden = true;
-  browsing = list.path;
-  // The mark keeps the leading / in front under direction: rtl.
-  byID('target-path').textContent = '\u200e' + list.path;
-  byID('target-path').title = list.path;
-  if (isNetworkPath(list.path)) {
-    byID('target-address').value = list.path;
-  }
+  byID('target-dir').value = list.path;
   const join = name => (list.path === '/' ? '' : list.path) + '/' + name;
   const rows = list.folders.map(name =>
     folderButton(name, join(name), join(name))
@@ -1373,6 +1364,8 @@ function renderNetworkCard() {
   netCard.status.textContent = '\u200e' + line[0];
   netCard.status.title = line[0];
   netCard.status.className = `side-card-line net-status ${line[1]}`;
+  netCard.send.checked = !!status.auto_send;
+  netCard.send.disabled = !status.dir;
   const used = status.total ? 100 * (1 - status.free / status.total) : 0;
   morphChildren(
     netCard.space,
@@ -1652,8 +1645,28 @@ function renderRipCard(rip) {
   actions.push({ name: 'delete', title: 'Delete from disk' });
   actions.push({ name: 'folder', title: 'File location' });
   actions.push({ name: 'logs', title: 'Logs' });
+  const tags = [];
+  if (status === 'Encoded' && rip.path) {
+    tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
+  }
+  if (task?.kind === 'send' || task?.uploading) {
+    tags.push({
+      text: 'Uploading',
+      kind: 'uploading',
+      title: task.running
+        ? `Sending to the target drive: ${task.step} ${task.progress.toFixed(0)}%`
+        : 'Waiting to be sent to the target drive'
+    });
+  } else if (rip.archived_to) {
+    tags.push({
+      text: 'Uploaded',
+      kind: 'uploaded',
+      title: `On the target drive: ${rip.archived_to}`
+    });
+  }
   return mediaCard({
     actions,
+    tags,
     kind: 'rip',
     id: rip.id,
     state: 'complete',
@@ -3603,6 +3616,10 @@ function setupControls() {
       };
       try {
         await go()?.UpdateAllSettings(s);
+        await go()?.SetDeleteRaw(
+          document.getElementById('setting-delete-raw').checked
+        );
+        refreshArchiveStatus();
         // Sync local state
         state.config = {
           ...state.config,
@@ -3693,6 +3710,8 @@ function openSettingsModal() {
   const c = state.config;
   document.getElementById('setting-raw-dir').value = c.rawDir || '';
   document.getElementById('setting-encoded-dir').value = c.encodedDir || '';
+  document.getElementById('setting-delete-raw').checked =
+    !!state.archiveStatus.delete_raw;
   document.getElementById('setting-hb-binary').value = c.hbBinary || '';
   document.getElementById('setting-hb-threads').value = c.hbThreads ?? 0;
   if (c.maxCores) {

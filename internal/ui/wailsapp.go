@@ -390,11 +390,20 @@ func (w *WailsApp) LogInNetwork(address, user, domain, password string) (app.Fol
 	return w.backend.LogInNetwork(address, user, domain, password)
 }
 
-// UpdateArchive saves the network storage settings.
-func (w *WailsApp) UpdateArchive(dir string, autoSend, deleteRaw bool) error {
-	return w.backend.UpdateArchive(config.ArchiveConfig{
-		Dir: dir, AutoSend: autoSend, DeleteRaw: deleteRaw,
-	})
+// SetTargetFolder sets the target drive folder.
+func (w *WailsApp) SetTargetFolder(dir string) error {
+	return w.backend.SetTargetFolder(dir)
+}
+
+// SetAutoSend turns sending encoded movies to the target drive on or off.
+func (w *WailsApp) SetAutoSend(on bool) error {
+	return w.backend.SetAutoSend(on)
+}
+
+// SetDeleteRaw turns deleting raw rips once their encode checks out on or
+// off.
+func (w *WailsApp) SetDeleteRaw(on bool) error {
+	return w.backend.SetDeleteRaw(on)
 }
 
 // GetArchive lists the movies on the network storage.

@@ -171,7 +171,7 @@ func TestRemoveArtworkOnlyKeepsRealMovies(t *testing.T) {
 
 func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
 	lib := New(t.TempDir())
-	archive := NewArchive(t.TempDir())
+	archive := NewArchive(t.TempDir(), NewArchiveIndex(filepath.Join(t.TempDir(), "index.json")), nil)
 	staging := t.TempDir()
 	const name = "Heat (1995) [tmdbid-949]"
 	if _, err := lib.AddRaw(name, writeTemp(t, staging, "t.mkv"), Info{TMDBID: 949}, false); err != nil {
@@ -230,5 +230,50 @@ func TestRemoveRawKeepsUnsentEncode(t *testing.T) {
 	movie, err := lib.Get("Up")
 	if err != nil || movie.Path != "" || movie.EncodedPath == "" {
 		t.Fatalf("after RemoveRaw = %+v, %v; want encode only", movie, err)
+	}
+}
+
+// TestArchiveIndex: a second listing takes unchanged folders from the
+// index, and a folder whose files changed is read again.
+func TestArchiveIndex(t *testing.T) {
+	root := t.TempDir()
+	indexPath := filepath.Join(t.TempDir(), "index.json")
+	dir := filepath.Join(root, "Film (2000)")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Film (2000).mkv"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	movies, err := NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
+	if err != nil || len(movies) != 1 || movies[0].Artwork != "" {
+		t.Fatalf("first listing: %+v, %v", movies, err)
+	}
+
+	// The folder's time stays: a new index from the file still answers
+	// from what it saved, without seeing the cover.
+	cover := filepath.Join(dir, "cover.webp")
+	if err := os.WriteFile(cover, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	movies, _ = NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
+	if len(movies) != 1 || movies[0].Artwork != "" {
+		t.Fatalf("unchanged folder was read again: %+v", movies)
+	}
+
+	// Now the folder's time moves: it is read again and the cover counts.
+	if err := os.Chtimes(dir, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	movies, _ = NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
+	if len(movies) != 1 || movies[0].Artwork != "Film (2000)" {
+		t.Fatalf("changed folder: %+v", movies)
 	}
 }

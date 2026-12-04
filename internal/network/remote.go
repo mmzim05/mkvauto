@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -383,4 +384,44 @@ func parseShares(out string) []string {
 func lastLine(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	return lines[len(lines)-1]
+}
+
+// ModTimes gives the modification time of every entry in the folder at a
+// network address, by name, in one request (gio list): through the GVFS
+// mount each entry would cost a round trip of its own.
+func ModTimes(address string) (map[string]time.Time, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gio", "list",
+		"-a", "time::modified,time::modified-usec", address).Output()
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", address, err)
+	}
+	return parseModTimes(string(out)), nil
+}
+
+// parseModTimes reads gio list lines: name, size and type, then the
+// attributes, separated by tabs.
+func parseModTimes(out string) map[string]time.Time {
+	times := map[string]time.Time{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 4 {
+			continue
+		}
+		var seconds, micros int64
+		for _, attr := range strings.Fields(fields[len(fields)-1]) {
+			key, value, _ := strings.Cut(attr, "=")
+			switch key {
+			case "time::modified":
+				seconds, _ = strconv.ParseInt(value, 10, 64)
+			case "time::modified-usec":
+				micros, _ = strconv.ParseInt(value, 10, 64)
+			}
+		}
+		if seconds > 0 {
+			times[fields[0]] = time.Unix(seconds, micros*1000)
+		}
+	}
+	return times
 }

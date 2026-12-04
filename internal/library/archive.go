@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,11 +41,78 @@ type ArchiveMovie struct {
 
 // Archive is the movie folders under a network storage folder.
 type Archive struct {
-	root string
+	root  string
+	index *ArchiveIndex
+	times ModTimes
 }
 
-func NewArchive(root string) *Archive {
-	return &Archive{root: root}
+// ModTimes gives the modification time of every folder in the archive
+// root at once, by name: a network folder answers that in one request,
+// where asking folder by folder takes about 100 ms each.
+type ModTimes func() (map[string]time.Time, error)
+
+// NewArchive is the archive in root. index (may be nil) remembers its
+// movie folders between listings; times (may be nil: each folder is
+// asked) gives their modification times.
+func NewArchive(root string, index *ArchiveIndex, times ModTimes) *Archive {
+	return &Archive{root: root, index: index, times: times}
+}
+
+// ArchiveIndex remembers what Movies read from each movie folder, with the
+// folder's modification time, so a listing reads again only the folders
+// that changed: an SMB share over a VPN listed 61 movies in 25 s, and in
+// under a second from the index. It is kept on this machine, never on the
+// target drive, where other programs add movies.
+// A folder's time changes whenever a file in it is added, removed or
+// renamed, which is how mkvauto and Jellyfin tools write.
+type ArchiveIndex struct {
+	mu   sync.Mutex
+	path string
+	data indexData
+	read bool
+}
+
+type indexData struct {
+	Root    string                `json:"root"`
+	Folders map[string]indexEntry `json:"folders"`
+}
+
+type indexEntry struct {
+	ModTime time.Time    `json:"mod_time"`
+	Movie   ArchiveMovie `json:"movie"`
+}
+
+// NewArchiveIndex keeps the index in the file at path.
+func NewArchiveIndex(path string) *ArchiveIndex {
+	return &ArchiveIndex{path: path}
+}
+
+// folders loads the index for root: one for another root starts empty.
+// Callers hold mu.
+func (x *ArchiveIndex) folders(root string) map[string]indexEntry {
+	if !x.read {
+		x.read = true
+		if data, err := os.ReadFile(x.path); err == nil {
+			_ = json.Unmarshal(data, &x.data)
+		}
+	}
+	if x.data.Root != root || x.data.Folders == nil {
+		x.data = indexData{Root: root, Folders: map[string]indexEntry{}}
+	}
+	return x.data.Folders
+}
+
+// save writes the index through a temporary file. Callers hold mu.
+func (x *ArchiveIndex) save() error {
+	data, err := json.Marshal(x.data)
+	if err != nil {
+		return err
+	}
+	temp := x.path + ".new"
+	if err := os.WriteFile(temp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(temp, x.path)
 }
 
 // Dir is the folder of the movie called name.
@@ -79,8 +147,7 @@ func (a *Archive) Get(name string) (ArchiveMovie, error) {
 				movie.Size = info.Size()
 				movie.AddedAt = info.ModTime()
 			}
-		case strings.HasPrefix(file, "poster.") ||
-			strings.HasPrefix(file, "backdrop."):
+		case isArtwork(file):
 			movie.Artwork = name
 		}
 	}
@@ -93,14 +160,59 @@ func (a *Archive) Movies() ([]ArchiveMovie, error) {
 	if err != nil {
 		return nil, err
 	}
+	var known map[string]indexEntry
+	if a.index != nil {
+		a.index.mu.Lock()
+		defer a.index.mu.Unlock()
+		known = a.index.folders(a.root)
+	}
+	var times map[string]time.Time
+	if a.times != nil && known != nil {
+		times, _ = a.times() // without them each folder is asked
+	}
+	// Folders are read one by one: reading several at once through a
+	// GVFS mount was four times slower.
 	movies := []ArchiveMovie{}
+	changed := false
+	seen := map[string]bool{}
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(name, ".") || name == "lost+found" {
 			continue
 		}
-		if movie, err := a.Get(entry.Name()); err == nil {
-			movies = append(movies, movie)
+		modTime, ok := times[name]
+		if !ok && known != nil {
+			info, err := os.Stat(a.Dir(name))
+			if err != nil {
+				continue
+			}
+			modTime = info.ModTime()
 		}
+		if saved, ok := known[name]; ok && saved.ModTime.Equal(modTime) {
+			movies = append(movies, saved.Movie)
+			seen[name] = true
+			continue
+		}
+		movie, err := a.Get(name)
+		if err != nil {
+			continue
+		}
+		movies = append(movies, movie)
+		seen[name] = true
+		if known != nil {
+			known[name] = indexEntry{ModTime: modTime, Movie: movie}
+			changed = true
+		}
+	}
+	for name := range known {
+		if !seen[name] {
+			delete(known, name)
+			changed = true
+		}
+	}
+	if changed {
+		// A lost index only makes the next listing slower.
+		_ = a.index.save()
 	}
 	sort.Slice(movies, func(i, j int) bool {
 		return strings.ToLower(movies[i].ID) < strings.ToLower(movies[j].ID)

@@ -64,12 +64,21 @@ type App struct {
 	update         updater
 	vision         visionModel
 	archiveTasks   archiveRunner
-	drivesMu       sync.Mutex
-	drives         map[string]bool // connected optical drives (watchDrives)
-	interactionMu  sync.Mutex
-	scanMu         sync.Mutex
-	logFile        *os.File
-	emit           func(string, interface{})
+	// archiveIndex speeds up listing the target drive's movies.
+	archiveIndex *library.ArchiveIndex
+	// targetSpaceCache keeps the target drive's last space answer.
+	targetSpaceCache struct {
+		mu   sync.Mutex
+		root string
+		at   time.Time
+		stat diskStat
+	}
+	drivesMu      sync.Mutex
+	drives        map[string]bool // connected optical drives (watchDrives)
+	interactionMu sync.Mutex
+	scanMu        sync.Mutex
+	logFile       *os.File
+	emit          func(string, interface{})
 }
 
 func New(cfg *config.Config, configPath string) (*App, error) {
@@ -106,6 +115,7 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		drives:          make(map[string]bool),
 		logs:            newLogStore(),
 		cluster:         newCluster(filepath.Join(stateDir, "workers.json")),
+		archiveIndex:    library.NewArchiveIndex(filepath.Join(stateDir, "archive-index.json")),
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},

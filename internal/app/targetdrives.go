@@ -57,7 +57,7 @@ func (a *App) GetTargetDrives() []TargetDrive {
 		if seen[device] {
 			return
 		}
-		stat := statDisk(path)
+		stat := statDisk(path, storageTimeout)
 		if !stat.ok {
 			return
 		}
@@ -65,9 +65,11 @@ func (a *App) GetTargetDrives() []TargetDrive {
 		drives = append(drives, TargetDrive{Path: path, Name: name,
 			Free: stat.free, Total: stat.total})
 	}
+	// The disk holding the home folder (often /home) is this computer's
+	// own, not a drive to send movies to.
 	if home, err := os.UserHomeDir(); err == nil {
 		if device := deviceOf(mounts, home); device != "" {
-			add(home, "This computer (home folder)", device)
+			seen[device] = true
 		}
 	}
 	for _, m := range mounts {
@@ -265,7 +267,8 @@ func readFolders(dir string) ([]string, error) {
 	folders := []string{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") {
+		// Hidden folders, and the file system's own lost+found.
+		if strings.HasPrefix(name, ".") || name == "lost+found" {
 			continue
 		}
 		isDir := entry.IsDir()

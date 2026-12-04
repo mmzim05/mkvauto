@@ -3,6 +3,7 @@ package network
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseShares(t *testing.T) {
@@ -38,5 +39,15 @@ func TestConnectAnyway(t *testing.T) {
 	}
 	if _, ok := connectAnyway("[1] Cancel\nChoice: "); ok {
 		t.Fatal("answered a question without an Anyway choice")
+	}
+}
+
+func TestParseModTimes(t *testing.T) {
+	out := "Wreck-It Ralph (2012)\t0\t(directory)\ttime::modified=1772723022 time::modified-usec=326562\n" +
+		"bad line\n"
+	times := parseModTimes(out)
+	want := time.Unix(1772723022, 326562000)
+	if len(times) != 1 || !times["Wreck-It Ralph (2012)"].Equal(want) {
+		t.Fatalf("got %v", times)
 	}
 }

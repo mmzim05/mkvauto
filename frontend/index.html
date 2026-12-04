@@ -362,15 +362,7 @@
             </span>
           </label>
           <div id="target-browser" class="folder-browser" hidden>
-            <div class="folder-places">
-              <span id="target-drives" class="folder-drives"></span>
-              <span class="folder-row">
-                <input type="text" id="target-address"
-                  placeholder="Network: smb://nas, sftp://user@host, nfs://nas/export"
-                  aria-label="Network address">
-                <button type="button" id="btn-target-address">Open</button>
-              </span>
-            </div>
+            <span id="target-drives" class="folder-drives"></span>
             <div id="target-login" class="folder-login" hidden>
               <span id="target-login-server" class="folder-login-server"></span>
               <span class="folder-row">
@@ -383,17 +375,9 @@
                 <button type="button" id="btn-target-login">Log in</button>
               </span>
             </div>
-            <div id="target-path" class="folder-path"></div>
             <div id="target-folders" class="folder-list"></div>
             <div id="target-browse-error" class="worker-error"></div>
-            <button type="button" id="btn-target-use">Use this folder</button>
           </div>
-          <label class="inline">
-            <input type="checkbox" id="target-auto"> Send when encoded
-            <span id="target-auto-tip"></span></label>
-          <label class="inline">
-            <input type="checkbox" id="target-raw"> Delete the raw
-            <span id="target-raw-tip"></span></label>
           <div id="target-error" class="worker-error"></div>
           <div class="btn-row">
             <button type="button" id="btn-target-cancel">Cancel</button>
@@ -472,6 +456,19 @@
                 Queues every rip in the library that has no encoded version yet.
               </p>
             </div>
+            <div class="settings-section-title">After encoding</div>
+            <div class="setting-checks" style="margin-bottom: 8px">
+              <label
+                ><input type="checkbox" id="setting-delete-raw" /> Delete the
+                raw rip</label
+              >
+            </div>
+            <p class="setting-desc">
+              Once a movie is encoded, its raw rip is deleted if the encode
+              checks out: it has the raw’s length, video and audio, and
+              decodes cleanly at 5 spots from start to end. A failed check
+              keeps the raw. Off: raw rips stay (cards show a Raw tab).
+            </p>
           </div>
 
           <div class="settings-section" data-tab="encoding" role="tabpanel">

@@ -269,6 +269,27 @@ func (l *Library) FindDuplicates(discName string, tmdbID int) ([]Movie, error) {
 
 // artworkFile reports whether a file name is one of the artwork files saved
 // for a movie (poster, backdrop, logo in any image format, movie.txt).
+// ArtworkNames are the file names (without extension) a movie folder's
+// cover and backdrop go by: mkvauto and Jellyfin write poster and
+// backdrop; Kodi, Plex and others use cover, folder, fanart, background.
+var ArtworkNames = map[string][]string{
+	"cover":    {"poster", "cover", "folder"},
+	"backdrop": {"backdrop", "fanart", "background"},
+}
+
+// isArtwork reports whether file is a cover or backdrop (ArtworkNames).
+func isArtwork(file string) bool {
+	base := strings.ToLower(strings.TrimSuffix(file, filepath.Ext(file)))
+	for _, names := range ArtworkNames {
+		for _, name := range names {
+			if base == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func artworkFile(name string) bool {
 	if name == "movie.txt" {
 		return true
