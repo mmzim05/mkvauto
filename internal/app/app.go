@@ -124,7 +124,8 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},
-		archiveTasks:    archiveRunner{wake: make(chan struct{}, 1)},
+		archiveTasks: archiveRunner{wake: make(chan struct{}, 1),
+			path: filepath.Join(stateDir, "movie-tasks.json")},
 	}, nil
 }
 
@@ -246,6 +247,7 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	go a.handlePresetAssignments(ctx, logCh)
 	go a.handleSettingsChanges(ctx, logCh)
 	go a.watchPower(ctx)
+	a.archiveTasks.load()
 	go a.runMovieTasks(ctx)
 
 	<-ctx.Done()

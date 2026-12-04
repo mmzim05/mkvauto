@@ -430,6 +430,12 @@ function discTypeLabel(discType = 0) {
   return discType === 1 ? 'BluRay' : discType === 2 ? '4K UHD' : 'DVD';
 }
 
+// resolutionLabel is a movie card's one stat line: the picture size its
+// disc type carries.
+function resolutionLabel(discType = 0) {
+  return discType === 1 ? '1080p' : discType === 2 ? '2160p (4K)' : '480p';
+}
+
 function renderQueueCard(item) {
   const status = queueStatus(item);
   const [cardState, badge, badgeClass] = QUEUE_CARDS[status];
@@ -488,7 +494,7 @@ function renderQueueCard(item) {
     kind: 'encode',
     id: item.id,
     state: cardState,
-    label: item.preset_label || discTypeLabel(item.disc_type),
+    label: resolutionLabel(item.disc_type),
     badge: paused
       ? 'Paused'
       : detecting
@@ -1016,24 +1022,9 @@ function stopPowerCountdown() {
   document.getElementById('btn-power-cancel').hidden = true;
 }
 
-// showWhenDone shows the chosen power action on its button and in its list.
+// showWhenDone shows the chosen power action.
 function showWhenDone(action = '') {
-  document.querySelectorAll('#when-done-menu [role="option"]').forEach(o => {
-    const chosen = o.dataset.value === (action || '');
-    o.setAttribute('aria-selected', String(chosen));
-    if (chosen)
-      document.getElementById('when-done').textContent = o.textContent;
-  });
-}
-
-// toggleWhenDoneMenu opens or closes the power choice's list.
-function toggleWhenDoneMenu(open) {
-  const menu = document.getElementById('when-done-menu');
-  const show = open ?? menu.hidden;
-  menu.hidden = !show;
-  document
-    .getElementById('when-done')
-    .setAttribute('aria-expanded', String(show));
+  document.getElementById('when-done').value = action || '';
 }
 
 async function setWhenDone(action) {
@@ -1118,22 +1109,6 @@ function renderStats() {
       );
     }
   });
-  // Drives show on their storage bar; the others get a line here.
-  const shown = new Set(state.storage.map(disk => disk.temp?.id));
-  const drives = temps.filter(t => t.id && !shown.has(t.id));
-  if (drives.length) {
-    const grid = document.createElement('div');
-    grid.className = 'temp-grid';
-    grid.innerHTML = drives
-      .map(
-        t => `<span class="temp${t.c >= t.hot ? ' temp-hot' : ''}"
-          title="${escapeHTML(t.title || t.name)}">
-          <span class="temp-name">${escapeHTML(t.name)}</span>
-          <span>${t.c.toFixed(0)}\u00b0C</span></span>`
-      )
-      .join('');
-    rows.push(grid);
-  }
   const head = document.createElement('div');
   head.className = 'side-card-head';
   head.textContent = 'THIS MACHINE';
@@ -1444,7 +1419,7 @@ function showArchiveStatus(status) {
   const hadDir = state.archiveStatus.dir;
   state.archiveStatus = { ...status, tasks: status.tasks || [] };
   renderNetworkCard();
-  if (view.mode === 'archive' && hadDir !== status.dir) {
+  if (view.page === 'archive' && hadDir !== status.dir) {
     refreshArchiveMovies();
   }
   scheduleBoard(); // the Done cards show their tasks
@@ -1462,21 +1437,15 @@ async function refreshStorage() {
   renderStorage();
 }
 
-// renderStorage draws the disk bars, each with its drive's temperature
-// as the stats last read it.
+// renderStorage draws the disk bars (no drive temperatures: not wanted).
 function renderStorage() {
-  const temps = state.stats?.temps || [];
   const rows = state.storage.map(disk => {
     const used = disk.total ? 100 * (1 - disk.free / disk.total) : 0;
-    const temp = disk.temp
-      ? temps.find(t => t.id === disk.temp.id) || disk.temp
-      : null;
     return usageBar(
       disk.label,
       `${formatBytes(disk.free)} free of ${formatBytes(disk.total)}`,
       used,
-      disk.path + (temp?.title ? ` (${temp.title})` : ''),
-      temp
+      disk.path + (disk.temp?.title ? ` (${disk.temp.title})` : '')
     );
   });
   morphChildren(document.getElementById('storage'), rows);
@@ -1656,7 +1625,6 @@ function uploadingTask() {
 }
 
 function renderRipCard(rip) {
-  const when = new Date(rip.ripped_at).toLocaleString();
   const status = ripEncodeStatus(rip);
   const actions = [];
   // A Done movie's after-encode job (check and raw delete, or upload)
@@ -1704,13 +1672,7 @@ function renderRipCard(rip) {
     kind: 'rip',
     id: rip.id,
     state: 'complete',
-    label: [
-      discTypeLabel(rip.disc_type),
-      (rip.drive || '').replace('/dev/', ''),
-      when
-    ]
-      .filter(Boolean)
-      .join(' · '),
+    label: resolutionLabel(rip.disc_type),
     // The badge says how far the movie got; the line below only adds the
     // encode state while it is not done yet.
     badge: status === 'Encoded' ? 'Done' : 'Ripped',
@@ -1772,9 +1734,19 @@ const SORTS = {
 
 // How the board looks; a per-viewer convenience kept in localStorage.
 // hidden lists the stages switched off in the legend.
-const view = { sort: 'stage', mode: 'cards', size: 'm', hidden: [] };
+// page: 'library' (rips, queue and encodes) or 'archive' (the target
+// drive); mode and size: how the library shows.
+const view = {
+  page: 'library',
+  sort: 'stage',
+  mode: 'cards',
+  size: 'm',
+  hidden: []
+};
 try {
   Object.assign(view, JSON.parse(localStorage.getItem('mkvauto.view') || '{}'));
+  // The archive was once a view mode; it is a page of its own now.
+  if (view.page === 'archive') Object.assign(view, { page: 'archive', mode: 'cards' });
 } catch (e) {
   /* storage blocked: defaults */
 }
@@ -1824,7 +1796,7 @@ function boardEntries(withWorking = false) {
       held: !!item.held,
       title: item.movie_title || item.title_name || item.disc_name || 'Unknown',
       date: time(item.created_at),
-      type: discTypeLabel(item.disc_type),
+      type: resolutionLabel(item.disc_type),
       disc: item.disc_name || '',
       progress: null,
       worker: '',
@@ -1844,7 +1816,7 @@ function boardEntries(withWorking = false) {
       stage: rip.encoded_path || rip.archived_to ? 'encoded' : 'ripped',
       title: rip.movie_title || rip.id,
       date: time(rip.ripped_at),
-      type: discTypeLabel(rip.disc_type),
+      type: resolutionLabel(rip.disc_type),
       disc: rip.disc_name || '',
       progress: null,
       worker: '',
@@ -1926,11 +1898,13 @@ function renderBoard() {
   );
   const drivesTitle = document.getElementById('drives-title');
   drivesTitle.textContent = `DRIVES (${drives.length})`;
-  drivesTitle.hidden = drives.length === 0;
+  // The target drive page shows only what is on the target drive.
+  drivesTitle.hidden = drives.length === 0 || view.page === 'archive';
+  driveGrid.hidden = view.page === 'archive';
 
   const board = document.getElementById('board');
   renderViewControls();
-  if (view.mode === 'archive') {
+  if (view.page === 'archive') {
     renderArchive(board);
     return;
   }
@@ -2022,7 +1996,7 @@ function renderArchive(board) {
       (state.archiveMovies.length === 0
         ? 'No movies on the target drive yet.'
         : '');
-  setBoardTitle(`ARCHIVE (${state.archiveMovies.length})`);
+  setBoardTitle(`TARGET DRIVE (${state.archiveMovies.length})`);
   if (message) {
     const empty = document.createElement('div');
     empty.className = 'board-empty';
@@ -2047,12 +2021,12 @@ function renderArchive(board) {
         kind: 'archive',
         id: movie.id,
         state: 'waiting', // a plain outline: archive cards have no stage
-        label: [
-          movie.path ? formatBytes(movie.size) : 'No movie file',
-          movie.added_at ? new Date(movie.added_at).toLocaleDateString() : ''
-        ]
-          .filter(Boolean)
-          .join(' \u00b7 '),
+        // Only a movie mkvauto sent knows its disc, so its resolution.
+        label: movie.disc_name
+          ? resolutionLabel(movie.disc_type)
+          : movie.path
+            ? ''
+            : 'No movie file',
         title,
         artwork: movie.artwork,
         archive: true,
@@ -2167,17 +2141,20 @@ function renderLegend(entries) {
 }
 
 function renderViewControls() {
+  const archive = view.page === 'archive';
   document.getElementById('board-sort').value = view.sort;
-  document
-    .querySelectorAll('#board-modes button')
-    .forEach(b => b.classList.toggle('active', b.dataset.mode === view.mode));
-  document
-    .querySelectorAll('#board-sizes button')
-    .forEach(b => b.classList.toggle('active', b.dataset.size === view.size));
-  document.getElementById('board-sizes').hidden = ![
-    'cards',
-    'archive'
-  ].includes(view.mode);
+  // The target drive shows cards only: its choices are their sizes.
+  const select = document.getElementById('board-view');
+  for (const option of select.options) {
+    option.hidden = archive && !option.value.startsWith('cards:');
+  }
+  select.value =
+    archive || view.mode === 'cards' ? `cards:${view.size}` : view.mode;
+  document.getElementById('board-sort-field').hidden = archive;
+  document.getElementById('board-legend').hidden = archive;
+  document.querySelectorAll('#page-tabs [role="tab"]').forEach(tab => {
+    tab.setAttribute('aria-selected', String(tab.dataset.page === view.page));
+  });
 }
 
 // detailsTable is the detailed list view: one row per film, with the same
@@ -2185,8 +2162,8 @@ function renderViewControls() {
 function detailsTable(entries) {
   const table = document.createElement('table');
   table.className = 'details-table';
-  table.innerHTML = `<thead><tr><th>Stage</th><th>Title</th><th>Disc</th>
-    <th>Type</th><th>Progress</th><th>Worker</th><th>Added</th><th></th>
+  table.innerHTML = `<thead><tr><th>Stage</th><th>Title</th>
+    <th>Resolution</th><th>Progress</th><th>Worker</th><th></th>
     </tr></thead>`;
   const body = document.createElement('tbody');
   entries.forEach(entry => {
@@ -2196,19 +2173,13 @@ function detailsTable(entries) {
     row.dataset.kind = entry.kind;
     row.dataset.id = entry.id;
     row.draggable = card.draggable;
-    const added =
-      entry.kind === 'drive' || !entry.date
-        ? ''
-        : new Date(entry.date).toLocaleString();
     row.innerHTML = `
       <td><span class="legend-chip stage-${entry.stage}">
         ${STAGES[entry.stage].label}</span></td>
       <td class="details-title">${escapeHTML(entry.title)}</td>
-      <td>${escapeHTML(entry.disc)}</td>
       <td>${escapeHTML(entry.type)}</td>
       <td>${entry.progress === null ? '' : entry.progress.toFixed(1) + '%'}</td>
       <td>${escapeHTML(entry.worker)}</td>
-      <td>${escapeHTML(added)}</td>
       <td class="details-icons"></td>`;
     const icons = card.querySelector('.card-icons');
     const hold = card.querySelector('.card-hold');
@@ -3172,7 +3143,7 @@ function setupEvents() {
 
   on('archive:update', showArchiveStatus);
   on('archive:changed', () => {
-    if (view.mode === 'archive') refreshArchiveMovies();
+    if (view.page === 'archive') refreshArchiveMovies();
   });
   on('rips:update', () => {
     refreshRips();
@@ -3377,7 +3348,6 @@ function setupControls() {
       location.reload();
     }
     if (e.key === 'Escape') {
-      toggleWhenDoneMenu(false);
       closeMovieSelection();
     }
   });
@@ -3448,18 +3418,19 @@ function setupControls() {
     saveView();
     renderBoard();
   });
-  document.querySelectorAll('#board-modes button').forEach(b =>
-    b.addEventListener('click', () => {
-      view.mode = b.dataset.mode;
+  document.getElementById('board-view').addEventListener('change', e => {
+    const [mode, size] = e.target.value.split(':');
+    if (size) view.size = size;
+    // On the target drive page only the size changes.
+    if (view.page !== 'archive') view.mode = mode;
+    saveView();
+    renderBoard();
+  });
+  document.querySelectorAll('#page-tabs [role="tab"]').forEach(tab =>
+    tab.addEventListener('click', () => {
+      view.page = tab.dataset.page;
       saveView();
-      if (view.mode === 'archive') refreshArchiveMovies();
-      renderBoard();
-    })
-  );
-  document.querySelectorAll('#board-sizes button').forEach(b =>
-    b.addEventListener('click', () => {
-      view.size = b.dataset.size;
-      saveView();
+      if (view.page === 'archive') refreshArchiveMovies();
       renderBoard();
     })
   );
@@ -3478,19 +3449,9 @@ function setupControls() {
     .addEventListener('click', hideModal);
   setupWorkerSettings();
   setupTargetSettings();
-  // The whole bubble opens the list, not only the chosen value.
-  document.querySelector('.when-done').addEventListener('click', e => {
-    e.stopPropagation();
-    if (!e.target.closest('#when-done-menu')) toggleWhenDoneMenu();
-  });
-  document.getElementById('when-done-menu').addEventListener('click', e => {
-    const option = e.target.closest('[role="option"]');
-    if (!option) return;
-    toggleWhenDoneMenu(false);
-    showWhenDone(option.dataset.value);
-    setWhenDone(option.dataset.value);
-  });
-  document.addEventListener('click', () => toggleWhenDoneMenu(false));
+  document
+    .getElementById('when-done')
+    .addEventListener('change', e => setWhenDone(e.target.value));
   document.getElementById('btn-update').addEventListener('click', updateAction);
   document
     .getElementById('btn-power-cancel')
@@ -4021,7 +3982,7 @@ async function init() {
     setInterval(refreshStats, 2000);
     await refreshArchiveStatus();
     setInterval(refreshArchiveStatus, 30000);
-    if (view.mode === 'archive') refreshArchiveMovies();
+    if (view.page === 'archive') refreshArchiveMovies();
     showWhenDone(await go()?.GetWhenDone());
     // Updates are optional: a failed check must not stop the page loading.
     go()

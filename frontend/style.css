@@ -6,7 +6,7 @@
   --bg3: #2a2a2a;
   --border: #333;
   --text: #e0e0e0;
-  --text-dim: #888;
+  --text-dim: #b4b4b4;
   --accent: #4fc3f7;
   --accent2: #81c784;
   --warn: #ffb74d;
@@ -61,7 +61,35 @@ header h1 {
 
 #header-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+/* The pages: the library and the target drive. */
+#page-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 24px;
+  flex: 1;
+}
+/* Same look as the Settings tabs. */
+#page-tabs [role='tab'] {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+#page-tabs [role='tab']:hover {
+  color: var(--text);
+  background: none;
+}
+#page-tabs [role='tab'][aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
 }
 
 /* Drives */
@@ -660,21 +688,52 @@ header h1 {
   word-break: break-all;
 }
 
-/* Buttons */
-button {
-  padding: 4px 10px;
+/* Buttons and drop-downs: one look everywhere. */
+button,
+select {
+  min-height: 28px;
+  padding: 4px 12px;
   background: var(--bg3);
   border: 1px solid var(--border);
   color: var(--text);
-  border-radius: 3px;
+  border-radius: 4px;
   cursor: pointer;
   font-family: inherit;
   font-size: 12px;
   transition: background 0.15s;
 }
 
-button:hover {
+button:hover,
+select:hover {
   background: #3a3a3a;
+}
+
+button:focus-visible,
+select:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+select {
+  padding-right: 8px;
+}
+
+/* A drop-down with its name before it. */
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.field[hidden] {
+  display: none;
+}
+
+#btn-pause-all.paused {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #000;
 }
 
 #rip-exists-files {
@@ -1458,97 +1517,9 @@ a {
   overflow-wrap: anywhere;
 }
 
-/* Pause all and the power choice, at the bottom of the Workers panel */
-#side-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.fab {
-  padding: 8px 14px;
-  border-radius: 20px;
-}
-.fab.paused {
-  background: var(--warn);
-  color: #000;
-}
-.when-done {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--bg3);
-  font-size: 12px;
-}
-.when-done {
-  position: relative;
-  cursor: pointer;
-}
-
-/* The choice blends into its bubble: no border or box of its own. */
-#when-done {
-  border: none;
-  border-radius: 20px;
-  padding: 0 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-/* A small chevron after the choice. */
-#when-done::after {
-  content: '';
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  margin: 0 2px 3px 8px;
-  border-right: 1.5px solid #999;
-  border-bottom: 1.5px solid #999;
-  transform: rotate(45deg);
-}
-#when-done:focus-visible {
-  outline: 1px solid var(--accent);
-}
-
-/* The open list is roomier than the bubble it opens from. */
-#when-done-menu {
-  position: absolute;
-  left: 0;
-  z-index: 50;
-  bottom: calc(100% + 8px);
-  min-width: 200px;
-  padding: 6px;
-  border-radius: 16px;
-  background: var(--bg3);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
-}
-#when-done-menu[hidden] {
-  display: none;
-}
-#when-done-menu button {
-  display: block;
-  width: 100%;
-  padding: 10px 16px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text);
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
-#when-done-menu button:hover,
-#when-done-menu button:focus-visible {
-  background: var(--bg2);
-}
-#when-done-menu button[aria-selected='true'] {
-  color: var(--accent);
-}
-
 #power-pending {
-  padding: 8px 12px;
-  border-radius: 20px;
+  padding: 5px 12px;
+  border-radius: 4px;
   background: var(--warn);
   color: #000;
   font-size: 12px;
@@ -1583,8 +1554,15 @@ a {
   border-color: var(--accent);
   color: var(--accent);
 }
+/* The title on its own line, the two buttons side by side under it. */
 #workers-header {
   flex-wrap: wrap;
+}
+#workers-header h2 {
+  flex-basis: 100%;
+}
+#workers-header button {
+  flex: 1;
 }
 #workers-header button[hidden],
 .worker-icon[hidden] {
@@ -1657,50 +1635,12 @@ a {
   flex: 1;
 }
 #board-controls {
+  margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.board-sort {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-dim);
-}
-.board-sort select {
-  background: var(--bg3);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 3px 6px;
-  font: inherit;
-}
-.seg {
-  display: inline-flex;
-}
-.seg button {
-  border-radius: 0;
-  padding: 3px 10px;
-  margin-left: -1px;
-}
-.seg button:first-child {
-  border-radius: 4px 0 0 4px;
-  margin-left: 0;
-}
-.seg button:last-child {
-  border-radius: 0 4px 4px 0;
-}
-.seg button.active {
-  border-color: var(--accent);
-  color: var(--accent);
-  position: relative;
-}
-.seg[hidden] {
-  display: none;
-}
-
 /* Each stage has its own outline, and its badge takes the same colour. */
 .stage-drive {
   --stage: var(--border);

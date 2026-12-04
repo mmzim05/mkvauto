@@ -50,6 +50,9 @@ type MovieTask struct {
 	// Uploading is set once the task copies the movie to the target drive
 	// (a send, or a finish with auto_send).
 	Uploading bool `json:"uploading"`
+	// detached: the copying runs in the upload process (upload.go), which
+	// a restart leaves running.
+	detached bool
 }
 
 // archiveRunner holds the movie tasks; the first one runs.
@@ -57,6 +60,8 @@ type archiveRunner struct {
 	mu    sync.Mutex
 	tasks []*MovieTask
 	wake  chan struct{}
+	// path is where the tasks are saved, so a restart keeps them.
+	path string
 	// emitted is when progress was last sent to the page.
 	emitted time.Time
 }
@@ -409,6 +414,7 @@ func (a *App) addMovieTask(id, kind string) {
 		}
 	}
 	r.tasks = append(r.tasks, &MovieTask{ID: id, Kind: kind, Step: "Waiting"})
+	r.save()
 	r.mu.Unlock()
 	select {
 	case r.wake <- struct{}{}:
@@ -434,6 +440,16 @@ func (a *App) tasksPending() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.tasks) > 0
+}
+
+// taskWorking reports whether a movie task works inside this process. The
+// waiting tasks are saved and an upload runs in a process of its own, so
+// neither holds back a restart.
+func (a *App) taskWorking() bool {
+	r := &a.archiveTasks
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.tasks) > 0 && r.tasks[0].Running && !r.tasks[0].detached
 }
 
 func (a *App) emitArchive() {
@@ -463,7 +479,8 @@ func (a *App) runMovieTasks(ctx context.Context) {
 	for {
 		r.mu.Lock()
 		var task *MovieTask
-		if len(r.tasks) > 0 {
+		// No task starts while a restart for an update waits.
+		if len(r.tasks) > 0 && !a.update.restarting.Load() {
 			task = r.tasks[0]
 			task.Running = true
 		}
@@ -473,16 +490,24 @@ func (a *App) runMovieTasks(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-r.wake:
-				continue
+			case <-time.After(taskIdlePoll):
 			}
+			continue
 		}
 		a.emitArchive()
-		if err := a.runMovieTask(ctx, task); err != nil {
+		err := a.runMovieTask(ctx, task)
+		if ctx.Err() != nil {
+			// The session ends: the task stays saved, and the next session
+			// runs it again (an upload it follows).
+			return
+		}
+		if err != nil {
 			a.recordLog(fmt.Sprintf("%s: %v", task.ID, err))
 			a.notifier.SendError("After encode", fmt.Sprintf("%s: %v", task.ID, err))
 		}
 		r.mu.Lock()
 		r.tasks = r.tasks[1:]
+		r.save()
 		r.mu.Unlock()
 		a.emitArchive()
 		a.emit("rips:update", map[string]interface{}{})
@@ -615,6 +640,17 @@ func (a *App) send(ctx context.Context, task *MovieTask) error {
 	if movie.EncodedPath == "" {
 		return nil // already sent
 	}
+	// An upload an earlier session started is followed, not asked again.
+	if plan, ok := a.savedUpload(movie.ID); ok {
+		a.archiveTasks.mu.Lock()
+		task.Uploading = true
+		a.archiveTasks.mu.Unlock()
+		removed, err := a.upload(ctx, task, plan)
+		if err != nil {
+			return fmt.Errorf("send to the target drive: %w", err)
+		}
+		return a.sent(movie, removed, plan.Dest)
+	}
 	dest, err := a.sendDestination(ctx, movie.ID)
 	if err != nil {
 		return err
@@ -639,21 +675,24 @@ func (a *App) send(ctx context.Context, task *MovieTask) error {
 		return fmt.Errorf("not enough space on %s: %s needs %.1f GB, %.1f GB free",
 			a.config.Archive.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
 	}
-	a.setTaskStep(task, "Sending", 0)
-	removed, err := a.lib().Send(movie.ID, archive, dest, func(done, total int64) {
-		progress := 100.0
-		if total > 0 {
-			progress = 100 * float64(done) / float64(total)
-		}
-		a.setTaskStep(task, "Sending", progress)
-	})
+	plan, err := a.lib().SendPlan(movie.ID, archive, dest)
+	if err != nil {
+		return err
+	}
+	removed, err := a.upload(ctx, task, plan)
 	if err != nil {
 		return fmt.Errorf("send to the target drive: %w", err)
 	}
+	return a.sent(movie, removed, plan.Dest)
+}
+
+// sent records a finished send of movie into the target drive folder dest.
+func (a *App) sent(movie library.Movie, removed bool, dest string) error {
 	if removed {
 		a.queue.RemoveFinished(movie.Path)
 	}
-	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.config.Archive.Dir, dest))
+	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.config.Archive.Dir,
+		filepath.Base(dest)))
 	a.emit("archive:changed", map[string]interface{}{})
 	return nil
 }

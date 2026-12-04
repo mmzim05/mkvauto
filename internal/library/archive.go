@@ -1,12 +1,9 @@
 package library
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -377,64 +374,16 @@ var videoExts = map[string]bool{
 // (removed). progress gets the bytes copied so far and in all.
 func (l *Library) Send(name string, archive *Archive, dest string,
 	progress func(done, total int64)) (removed bool, err error) {
-	movie, err := l.Get(name)
+	plan, err := l.SendPlan(name, archive, dest)
 	if err != nil {
 		return false, err
 	}
-	if movie.EncodedPath == "" {
-		return false, fmt.Errorf("%s has no encode to send", name)
-	}
-	if err := validName(dest); err != nil {
+	if err := RunUpload(plan, func(_ string, done, total int64) {
+		progress(done, total)
+	}); err != nil {
 		return false, err
 	}
-	files, err := l.sendFiles(movie)
-	if err != nil {
-		return false, err
-	}
-	// The encode takes the name of the folder it goes into.
-	files[0].rel = dest + filepath.Ext(files[0].rel)
-	var total, done int64
-	for _, f := range files {
-		total += f.size
-	}
-	destName := dest
-	dest = archive.Dir(destName)
-	for _, f := range files {
-		base := done
-		err := copyChecked(f.src, filepath.Join(dest, f.rel), func(n int64) {
-			progress(base+n, total)
-		})
-		if err != nil {
-			return false, err
-		}
-		done += f.size
-	}
-	info := movie.Info
-	info.ArchivedTo = ""
-	if err := writeInfo(dest, info); err != nil {
-		return false, err
-	}
-	if err := removeOldVersions(dest, files[0].rel); err != nil {
-		return false, err
-	}
-	// While the raw rip stays, so does a copy of the artwork: the movie
-	// keeps its card here.
-	for _, f := range files {
-		if movie.Path != "" && artworkFile(f.rel) {
-			continue
-		}
-		if err := os.Remove(f.src); err != nil {
-			return false, fmt.Errorf("remove sent %s: %w", f.rel, err)
-		}
-	}
-	os.RemoveAll(filepath.Join(l.Dir(name), extrasDir)) // now empty
-	if movie.Path == "" {
-		if removed, err := l.removeSent(name); removed || err != nil {
-			return removed, err
-		}
-	}
-	info.ArchivedTo = dest
-	return false, writeInfo(l.Dir(name), info)
+	return l.FinishSend(plan)
 }
 
 // removeOldVersions deletes the movie files in dir other than keep: the
@@ -523,64 +472,4 @@ func (l *Library) sendFiles(movie Movie) ([]sendFile, error) {
 		return err
 	})
 	return files, err
-}
-
-// copyChecked copies src to dest through dest.part, then reads the copy
-// back and renames it into place only when its size and SHA-256 match
-// what was read from src. written gets the bytes copied so far.
-func copyChecked(src, dest string, written func(int64)) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-		return fmt.Errorf("create %s: %w", filepath.Dir(dest), err)
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	part := dest + ".part"
-	out, err := os.Create(part)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", part, err)
-	}
-	sum := sha256.New()
-	size, copyErr := io.Copy(io.MultiWriter(out, sum, &counter{report: written}), in)
-	closeErr := out.Close()
-	if err := errors.Join(copyErr, closeErr); err != nil {
-		os.Remove(part)
-		return fmt.Errorf("copy %s: %w", filepath.Base(src), err)
-	}
-	got, gotSize, err := fileSum(part)
-	if err != nil {
-		os.Remove(part)
-		return fmt.Errorf("read back %s: %w", filepath.Base(dest), err)
-	}
-	if gotSize != size || !bytes.Equal(got, sum.Sum(nil)) {
-		os.Remove(part)
-		return fmt.Errorf("%s did not arrive intact (size or SHA-256 differs)",
-			filepath.Base(dest))
-	}
-	return os.Rename(part, dest)
-}
-
-func fileSum(path string) ([]byte, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer f.Close()
-	sum := sha256.New()
-	n, err := io.Copy(sum, f)
-	return sum.Sum(nil), n, err
-}
-
-// counter reports how many bytes went through it.
-type counter struct {
-	n      int64
-	report func(int64)
-}
-
-func (c *counter) Write(p []byte) (int, error) {
-	c.n += int64(len(p))
-	c.report(c.n)
-	return len(p), nil
 }

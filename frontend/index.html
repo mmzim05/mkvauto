@@ -11,7 +11,33 @@
     <div id="app">
       <header>
         <h1>mkvauto</h1>
+        <nav id="page-tabs" role="tablist" aria-label="Pages">
+          <button type="button" role="tab" data-page="library">Library</button>
+          <button
+            type="button"
+            role="tab"
+            data-page="archive"
+            title="Movies on the target drive"
+          >
+            Target drive
+          </button>
+        </nav>
         <div id="header-actions">
+          <span id="power-pending" role="status" hidden></span>
+          <button id="btn-power-cancel" hidden>Cancel</button>
+          <label
+            class="field"
+            title="What this computer does once all rips and encodes are done"
+            >When all done
+            <select id="when-done">
+              <option value="">Do nothing</option>
+              <option value="suspend">Suspend</option>
+              <option value="poweroff">Shut down</option>
+            </select>
+          </label>
+          <button id="btn-pause-all" title="Pause every rip and encode">
+            Pause all
+          </button>
           <button id="btn-update" hidden></button>
           <button id="btn-settings" title="Settings">Settings</button>
         </div>
@@ -66,48 +92,6 @@
           </div>
           <div id="workers-list"></div>
           <div id="sidebar-bottom">
-            <div id="side-actions">
-              <span id="power-pending" role="status" hidden></span>
-              <button id="btn-power-cancel" hidden>Cancel</button>
-              <div
-                class="fab when-done"
-                title="What this computer does once all rips and encodes are done"
-              >
-                When all done
-                <button
-                  id="when-done"
-                  type="button"
-                  aria-haspopup="listbox"
-                  aria-expanded="false"
-                  aria-controls="when-done-menu"
-                >
-                  Do Nothing
-                </button>
-                <div
-                  id="when-done-menu"
-                  role="listbox"
-                  aria-label="When all done"
-                  hidden
-                >
-                  <button type="button" role="option" data-value="">
-                    Do Nothing
-                  </button>
-                  <button type="button" role="option" data-value="suspend">
-                    Suspend
-                  </button>
-                  <button type="button" role="option" data-value="poweroff">
-                    Shut Down
-                  </button>
-                </div>
-              </div>
-              <button
-                id="btn-pause-all"
-                class="fab"
-                title="Pause every rip and encode"
-              >
-                Pause all
-              </button>
-            </div>
             <div id="system-stats" aria-label="This machine"></div>
             <div id="network-card" aria-label="Target drive"></div>
             <div id="storage" aria-label="Storage"></div>
@@ -122,45 +106,27 @@
               <h2 id="board-title" class="board-heading">MOVIES</h2>
               <div id="board-legend" aria-label="Stage colours"></div>
               <div id="board-controls">
-                <label class="board-sort"
+                <label class="field" id="board-sort-field"
                   >Sort
                   <select id="board-sort">
                     <option value="stage">Stage</option>
                     <option value="title">Title</option>
                     <option value="newest">Newest first</option>
                     <option value="oldest">Oldest first</option>
-                    <option value="type">Disc type</option>
+                    <option value="type">Resolution</option>
                   </select>
                 </label>
-                <div
-                  id="board-modes"
-                  class="seg"
-                  role="group"
-                  aria-label="View"
-                >
-                  <button type="button" data-mode="cards">Cards</button>
-                  <button type="button" data-mode="list">List</button>
-                  <button type="button" data-mode="details">Details</button>
-                  <button type="button" data-mode="kanban">Kanban</button>
-                  <button type="button" data-mode="archive"
-                    title="Movies on the target drive">Archive</button>
-                </div>
-                <div
-                  id="board-sizes"
-                  class="seg"
-                  role="group"
-                  aria-label="Card size"
-                >
-                  <button type="button" data-size="s" title="Small cards">
-                    S
-                  </button>
-                  <button type="button" data-size="m" title="Medium cards">
-                    M
-                  </button>
-                  <button type="button" data-size="l" title="Large cards">
-                    L
-                  </button>
-                </div>
+                <label class="field"
+                  >View
+                  <select id="board-view">
+                    <option value="cards:s">Small cards</option>
+                    <option value="cards:m">Cards</option>
+                    <option value="cards:l">Large cards</option>
+                    <option value="list">List</option>
+                    <option value="details">Details</option>
+                    <option value="kanban">Kanban</option>
+                  </select>
+                </label>
               </div>
             </div>
             <div id="board" class="card-grid"></div>
@@ -357,8 +323,8 @@
             <span id="ws-adaptive-tip"></span></label>
           <div id="ws-error" class="worker-error"></div>
           <div class="btn-row">
+            <button type="submit" class="btn-primary">Save</button>
             <button type="button" id="btn-ws-cancel">Cancel</button>
-            <button type="submit">Save</button>
           </div>
         </form>
       </div>
@@ -394,8 +360,8 @@
           </div>
           <div id="target-error" class="worker-error"></div>
           <div class="btn-row">
+            <button type="submit" class="btn-primary">Save</button>
             <button type="button" id="btn-target-cancel">Cancel</button>
-            <button type="submit">Save</button>
           </div>
         </form>
       </div>
