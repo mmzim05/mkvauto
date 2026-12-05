@@ -1451,9 +1451,13 @@ a {
 .card-tag.tag-raw {
   background: #b08cff;
 }
-/* Uploading / Uploaded: on its way to, or on, the target drive. */
+/* Upload Queued / Uploading / Uploaded: waiting for, on its way to, or on,
+   the target drive. */
 .card-tag.tag-uploading {
   background: #ffb74d;
+}
+.card-tag.tag-upload-queued {
+  background: #8a8f98;
 }
 .card-tag.tag-uploaded {
   background: #4dd0e1;

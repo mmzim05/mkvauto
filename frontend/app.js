@@ -1183,7 +1183,45 @@ function openTargetSettings() {
   byID('target-dir').value = status.dir || '';
   byID('target-browser').hidden = true;
   byID('target-error').textContent = '';
+  byID('target-login').hidden = true;
   showModal('modal-target');
+  if (String(status.error || '').startsWith('login needed:')) {
+    showLogin(status.dir, status.error);
+  }
+}
+
+// probeSeq numbers the folder box's login checks, so a late answer for
+// text since changed is dropped.
+let probeSeq = 0;
+let probeTimer = 0;
+
+// probeLogin asks a typed network address's server, after a pause in
+// typing, whether it wants a login, and shows the login form if so.
+function probeLogin() {
+  clearTimeout(probeTimer);
+  const typed = byID('target-dir').value.trim();
+  const seq = ++probeSeq;
+  if (!/^[a-z]+:\/\/[^/]+/i.test(typed)) return;
+  probeTimer = setTimeout(async () => {
+    try {
+      await go()?.ListFolders(typed);
+      if (seq === probeSeq && loginFor !== typed) {
+        byID('target-login').hidden = true;
+      }
+    } catch (e) {
+      const message = String(e);
+      if (seq === probeSeq && message.startsWith('login needed:')) {
+        showLogin(typed, message);
+      }
+    }
+  }, 800);
+}
+
+// showLogin opens the folder browser at its login form.
+function showLogin(address, message) {
+  byID('target-browser').hidden = false;
+  byID('target-browse-error').textContent = '';
+  askLogin(address, message);
 }
 
 function setupTargetSettings() {
@@ -1199,6 +1237,7 @@ function setupTargetSettings() {
     browser.hidden = !browser.hidden;
     if (!browser.hidden) openFolderBrowser();
   });
+  byID('target-dir').addEventListener('input', probeLogin);
   // Enter in the folder box opens what was typed in the browser.
   byID('target-dir').addEventListener('keydown', e => {
     if (e.key === 'Enter') {
@@ -1221,7 +1260,12 @@ function setupTargetSettings() {
       await go()?.SetTargetFolder(byID('target-dir').value.trim());
       hideModal();
     } catch (err) {
-      byID('target-error').textContent = String(err);
+      const message = String(err);
+      if (message.startsWith('login needed:')) {
+        showLogin(byID('target-dir').value.trim(), message);
+      } else {
+        byID('target-error').textContent = message;
+      }
     }
     await refreshArchiveStatus();
     refreshArchiveMovies();
@@ -1245,7 +1289,10 @@ function askLogin(address, message) {
   byID('target-login-domain').hidden = !address.toLowerCase().startsWith('smb://');
   byID('target-login-password').value = '';
   byID('target-login').hidden = false;
-  byID('target-login-user').focus();
+  // Typing in the folder box keeps its focus.
+  if (document.activeElement !== byID('target-dir')) {
+    byID('target-login-user').focus();
+  }
 }
 
 async function logInFolder() {
@@ -1651,13 +1698,19 @@ function renderRipCard(rip) {
   if (status === 'Encoded' && rip.path) {
     tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
   }
-  if (task?.kind === 'send' || task?.uploading) {
+  if (task?.uploading) {
     tags.push({
       text: 'Uploading',
       kind: 'uploading',
-      title: task.running
-        ? `Sending to the target drive: ${task.step} ${task.progress.toFixed(0)}%`
-        : 'Waiting to be sent to the target drive'
+      title: `Sending to the target drive: ${task.step} ${task.progress.toFixed(0)}%`
+    });
+  } else if (
+    state.archiveStatus.tasks.some(t => t.id === rip.id && t.kind === 'send')
+  ) {
+    tags.push({
+      text: 'Upload Queued',
+      kind: 'upload-queued',
+      title: 'Waiting to be sent to the target drive'
     });
   } else if (rip.archived_to) {
     tags.push({
