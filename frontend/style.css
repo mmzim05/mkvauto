@@ -552,6 +552,12 @@ header h1 {
   margin-top: 4px;
 }
 
+/* Update: offered when a worker runs another version than the app. */
+.worker-update {
+  margin-top: 6px;
+  font-size: 11px;
+}
+
 /* The movie a worker is on sits in its card, below the stage tab. */
 .worker-slot {
   margin-top: 26px;

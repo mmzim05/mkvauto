@@ -15,6 +15,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/notify"
 	"github.com/mmzim/mkvauto/internal/worker"
 )
@@ -518,5 +519,75 @@ func TestEncodeFirstWorkerTakesEncodeBeforeDetection(t *testing.T) {
 	other := &workerRecord{ID: "w2", Name: "rohan"}
 	if got := a.claimFor(r, other); got == nil || got.ID != "detect" {
 		t.Fatalf("default worker claimed %+v, want the detection", got)
+	}
+}
+
+func TestWorkerIsAskedToUpdateBetweenJobs(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	claim := func(version, failed string) *http.Response {
+		req, _ := http.NewRequest("POST", srv.URL+"/worker/claim", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Mkvauto-Version", version)
+		if failed != "" {
+			req.Header.Set("X-Mkvauto-Update-Error", failed)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	worker := func() WorkerInfo {
+		for _, w := range a.GetWorkers() {
+			if w.ID == id {
+				return w
+			}
+		}
+		t.Fatalf("no worker %s", id)
+		return WorkerInfo{}
+	}
+
+	// An older worker is shown as outdated; it takes jobs until asked.
+	if resp := claim("0.0.1", ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("claim: %s, want a job", resp.Status)
+	}
+	if w := worker(); w.Version != "0.0.1" || !w.Outdated || w.Updating {
+		t.Fatalf("worker = %+v, want outdated 0.0.1", w)
+	}
+	a.queue.Release(item.ID, id)
+
+	if err := a.UpdateWorkerVersion(id); err != nil {
+		t.Fatal(err)
+	}
+	resp := claim("0.0.1", "")
+	if resp.StatusCode != http.StatusNoContent ||
+		resp.Header.Get("X-Mkvauto-Update") != update.Version {
+		t.Fatalf("claim: %s update %q, want 204 asking for %s",
+			resp.Status, resp.Header.Get("X-Mkvauto-Update"), update.Version)
+	}
+	if !worker().Updating {
+		t.Fatal("worker not shown as updating")
+	}
+
+	// A failed update is shown and not asked again.
+	resp = claim("0.0.1", "download: 404 Not Found")
+	if resp.Header.Get("X-Mkvauto-Update") != "" {
+		t.Fatal("asked again after a failed update")
+	}
+	if w := worker(); w.Updating || w.UpdateError != "download: 404 Not Found" {
+		t.Fatalf("worker = %+v, want the update error", w)
+	}
+
+	// Asked again, the worker comes back on the new version.
+	a.UpdateWorkerVersion(id)
+	claim("0.0.1", "")
+	claim(update.Version, "")
+	if w := worker(); w.Outdated || w.Updating || w.UpdateError != "" {
+		t.Fatalf("worker = %+v, want up to date", w)
+	}
+	if err := a.UpdateWorkerVersion(localWorkerID); err == nil {
+		t.Error("this machine's encoder accepted a worker update")
 	}
 }

@@ -201,6 +201,12 @@ func (w *WailsApp) UpdateWorker(id string, s app.WorkerSettings) error {
 	return w.backend.UpdateWorker(id, s)
 }
 
+// UpdateWorkerVersion asks an encode worker to update to this app's
+// version between jobs.
+func (w *WailsApp) UpdateWorkerVersion(id string) error {
+	return w.backend.UpdateWorkerVersion(id)
+}
+
 // RevokeWorker removes an encode worker; its job goes back to the queue.
 func (w *WailsApp) RevokeWorker(id string) error {
 	return w.backend.RevokeWorker(id)

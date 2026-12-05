@@ -689,6 +689,7 @@ function createWorkerCard(w) {
         aria-label="Remove this worker">${workerIcon('close')}</button>
     </div>
     <div class="worker-status"></div>
+    <button type="button" class="worker-update" hidden></button>
     <label class="worker-auto"
       title="${AUTO_ENCODE_HINT}">
       <input type="checkbox" class="ws-auto"> Auto encode</label>
@@ -701,9 +702,19 @@ function createWorkerCard(w) {
     slot: el.querySelector('.worker-slot'),
     inAuto: el.querySelector('.ws-auto'),
     pause: el.querySelector('.worker-pause'),
+    update: el.querySelector('.worker-update'),
     error: el.querySelector('.worker-error')
   };
   const entry = { el, ref };
+  ref.update.addEventListener('click', async () => {
+    try {
+      await go()?.UpdateWorkerVersion(w.id);
+      ref.error.textContent = '';
+    } catch (e) {
+      ref.error.textContent = String(e);
+    }
+    refreshWorkers();
+  });
   ref.pause.addEventListener('click', () => {
     const cur = workerById(w.id);
     if (cur) {
@@ -737,6 +748,26 @@ function createWorkerCard(w) {
     saveWorker(w.id, { auto_encode: ref.inAuto.checked }, ref.error)
   );
   return entry;
+}
+
+// renderWorkerUpdate offers a remote worker that runs another version
+// than this app an update to the app's version. It updates between jobs:
+// a running job finishes first.
+function renderWorkerUpdate(ref, w) {
+  const target = updateState.current ? ` to v${updateState.current}` : '';
+  const runs = w.version ? `It runs v${w.version}.` : 'Its version is unknown.';
+  ref.update.hidden = !!w.local || !w.outdated;
+  ref.update.disabled = !!w.updating;
+  ref.update.textContent = w.updating
+    ? `Updating${target}\u2026`
+    : w.update_error
+      ? `Update failed: try again`
+      : `Update${target}`;
+  ref.update.title = w.updating
+    ? `${runs} It updates once its current job is done.`
+    : w.update_error
+      ? `${runs} ${w.update_error}`
+      : `${runs} It updates between jobs and restarts itself.`;
 }
 
 // saveWorker saves changes to a worker's settings, keeping the rest as
@@ -864,6 +895,7 @@ function updateWorkerCard(entry, w) {
             : w.auto_encode
               ? 'Idle'
               : 'Idle, auto encode off');
+  renderWorkerUpdate(ref, w);
   const card = job ? renderQueueCard(job) : null;
   card?.classList.add(detecting ? 'stage-analyzing' : 'stage-encoding');
   morphChildren(ref.slot, card ? [card] : []);
@@ -945,6 +977,7 @@ let updateState = {};
 
 function renderUpdate(update = {}) {
   updateState = update;
+  renderWorkers(); // their Update buttons name this app's version
   const button = document.getElementById('btn-update');
   const self = update.kind === 'self';
   const how =

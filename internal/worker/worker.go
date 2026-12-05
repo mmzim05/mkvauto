@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
@@ -33,6 +34,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/update"
 )
 
 const (
@@ -110,6 +112,10 @@ type Worker struct {
 	hbMu   sync.Mutex
 	hb     *encode.HandBrake
 	paused bool
+
+	// updateErr is why the last update the server asked for failed; the
+	// next claim reports it.
+	updateErr string
 }
 
 // setHandBrake records the running encode (nil when it ends).
@@ -288,12 +294,20 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.releaseLeftover()
 	log.Printf("worker %q waiting for jobs from %s", w.opts.Name, w.opts.Server)
 	for {
-		job, err := w.claim(ctx)
+		job, version, err := w.claim(ctx)
 		if err != nil {
 			if errors.Is(err, errAuth) || ctx.Err() != nil {
 				return err
 			}
 			log.Printf("claim: %v", err)
+		}
+		if version != "" {
+			if err := w.update(ctx, version); err != nil {
+				log.Printf("update to %s: %v", version, err)
+				// One header line, short enough for any server.
+				text := strings.Join(strings.Fields(err.Error()), " ")
+				w.updateErr = text[:min(len(text), 300)]
+			}
 		}
 		if job == nil {
 			select {
@@ -335,30 +349,54 @@ func (w *Worker) releaseLeftover() {
 	w.saveState()
 }
 
-func (w *Worker) claim(ctx context.Context) (*Job, error) {
-	resp, err := w.do(ctx, http.MethodPost, "/worker/claim", nil, http.Header{
-		"X-Mkvauto-Cores":  {strconv.Itoa(runtime.NumCPU())},
-		"X-Mkvauto-Detect": {"1"},
-		"X-Mkvauto-Have":   {w.state.Have},
-	})
-	if err != nil {
-		return nil, err
+// update installs the worker build of version, which the server asked
+// for, and starts it in place of this process (same PID, arguments and
+// environment; the saved token and kept source carry over). It returns
+// only when that fails. It runs between jobs, so no work is cut short.
+func (w *Worker) update(ctx context.Context, version string) error {
+	log.Printf("updating to mkvauto %s", version)
+	if err := update.InstallWorker(ctx, version); err != nil {
+		return err
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(exe, os.Args, os.Environ())
+}
+
+// claim asks for a job. With none, the server may name a version to
+// update to instead.
+func (w *Worker) claim(ctx context.Context) (*Job, string, error) {
+	header := http.Header{
+		"X-Mkvauto-Cores":   {strconv.Itoa(runtime.NumCPU())},
+		"X-Mkvauto-Detect":  {"1"},
+		"X-Mkvauto-Have":    {w.state.Have},
+		"X-Mkvauto-Version": {update.Version},
+	}
+	if w.updateErr != "" {
+		header.Set("X-Mkvauto-Update-Error", w.updateErr)
+	}
+	resp, err := w.do(ctx, http.MethodPost, "/worker/claim", nil, header)
+	if err != nil {
+		return nil, "", err
+	}
+	w.updateErr = ""
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNoContent {
-		return nil, nil
+		return nil, resp.Header.Get("X-Mkvauto-Update"), nil
 	}
 	if err := expect(resp, http.StatusOK); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var job Job
 	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if job.ID == "" || strings.ContainsAny(job.ID, `/\.`) {
-		return nil, fmt.Errorf("bad job id %q", job.ID)
+		return nil, "", fmt.Errorf("bad job id %q", job.ID)
 	}
-	return &job, nil
+	return &job, "", nil
 }
 
 // progress is what heartbeats report; step says what a settings

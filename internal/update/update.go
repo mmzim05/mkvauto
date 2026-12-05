@@ -8,7 +8,9 @@
 // the expected version, then renames it over the old one. The running
 // process keeps its open copy, so rips and encodes go on; the new page
 // files wait in <web dir>.next until the next start (ApplyStaged), so the
-// running backend never serves a page made for a newer one.
+// running backend never serves a page made for a newer one. Workers
+// install the worker build of a release (InstallWorker) when their main
+// server asks.
 //
 // Only a copy installed in the user's home updates itself: a system
 // package (under /usr) updates with the system, and a source checkout
@@ -36,7 +38,7 @@ import (
 )
 
 // Version is this build's version; scripts/release.sh tags releases with it.
-const Version = "0.2.19"
+const Version = "0.2.20"
 
 // Repo is the GitHub repository releases come from.
 const Repo = "https://github.com/mmzim05/mkvauto"
@@ -153,8 +155,18 @@ func executable() (string, error) {
 
 // asset is the release file for version on this machine.
 func asset(version string) string {
-	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-	return fmt.Sprintf("mkvauto-%s-linux-%s.tar.gz", version, arch)
+	return fmt.Sprintf("mkvauto-%s-linux-%s.tar.gz", version, arch())
+}
+
+// workerAsset is the release file of the worker build for version: the
+// headless binary alone, built on the Docker image's Debian so it runs
+// there and on newer systems.
+func workerAsset(version string) string {
+	return fmt.Sprintf("mkvauto-worker-%s-linux-%s.tar.gz", version, arch())
+}
+
+func arch() string {
+	return map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 }
 
 // Install downloads version and puts it in place: the binary at once, the
@@ -175,21 +187,8 @@ func Install(ctx context.Context, version, webDir string) (err error) {
 
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
-	name := asset(version)
-	base := repoURL + "/releases/download/v" + version + "/" + name
-	archive := filepath.Join(work, name)
-	if err := download(ctx, base, archive); err != nil {
-		return err
-	}
-	if err := checkSum(ctx, base+".sha256", archive); err != nil {
-		return err
-	}
-	extracted := filepath.Join(work, "files")
-	if err := extract(archive, extracted); err != nil {
-		return err
-	}
-	binary := filepath.Join(extracted, "mkvauto")
-	if err := checkStarts(ctx, binary, version); err != nil {
+	extracted, err := fetch(ctx, asset(version), version, work)
+	if err != nil {
 		return err
 	}
 	next := webDir + ".next"
@@ -199,10 +198,58 @@ func Install(ctx context.Context, version, webDir string) (err error) {
 	if err := move(filepath.Join(extracted, "frontend"), next); err != nil {
 		return fmt.Errorf("stage the new page: %w", err)
 	}
-	if err := os.Rename(binary, exe); err != nil {
+	if err := os.Rename(filepath.Join(extracted, "mkvauto"), exe); err != nil {
 		return fmt.Errorf("replace the binary: %w", err)
 	}
 	return nil
+}
+
+// InstallWorker puts the worker build of version over the running binary,
+// wherever it is installed (in the Docker image, /usr/local/bin). The
+// caller starts it in place of itself.
+func InstallWorker(ctx context.Context, version string) (err error) {
+	exe, err := executable()
+	if err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(filepath.Dir(exe), ".mkvauto-update-")
+	if err != nil {
+		return fmt.Errorf("update folder: %w", err)
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
+
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+	extracted, err := fetch(ctx, workerAsset(version), version, work)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(filepath.Join(extracted, "mkvauto"), exe); err != nil {
+		return fmt.Errorf("replace the binary: %w", err)
+	}
+	return nil
+}
+
+// fetch downloads the release file name of version into work, checks its
+// SHA-256, unpacks it and makes sure its binary starts and reports
+// version. It returns the folder it unpacked into.
+func fetch(ctx context.Context, name, version, work string) (string, error) {
+	base := repoURL + "/releases/download/v" + version + "/" + name
+	archive := filepath.Join(work, name)
+	if err := download(ctx, base, archive); err != nil {
+		return "", err
+	}
+	if err := checkSum(ctx, base+".sha256", archive); err != nil {
+		return "", err
+	}
+	extracted := filepath.Join(work, "files")
+	if err := extract(archive, extracted); err != nil {
+		return "", err
+	}
+	if err := checkStarts(ctx, filepath.Join(extracted, "mkvauto"), version); err != nil {
+		return "", err
+	}
+	return extracted, nil
 }
 
 // ApplyStaged swaps in page files an update left beside each web dir; it

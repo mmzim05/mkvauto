@@ -36,6 +36,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/update"
 )
 
 const (
@@ -75,6 +76,12 @@ type workerRecord struct {
 	// EncodeFirst makes the worker encode queued movies before it detects
 	// the settings of others; by default detection comes first.
 	EncodeFirst bool `json:"encode_first,omitempty"`
+	// Version is the mkvauto version the worker runs, as it reported.
+	// UpdateTo is the version it was asked to update to (UpdateWorker),
+	// UpdateError why its last update failed.
+	Version     string `json:"version,omitempty"`
+	UpdateTo    string `json:"update_to,omitempty"`
+	UpdateError string `json:"update_error,omitempty"`
 }
 
 // workerColors are the default outline colours, one per worker in turn.
@@ -118,6 +125,13 @@ type WorkerInfo struct {
 	Adaptive bool `json:"adaptive"`
 	// EncodeFirst: it encodes queued movies before detecting settings.
 	EncodeFirst bool `json:"encode_first"`
+	// Version is what it runs ("" for a worker too old to say); Outdated
+	// when that is not this app's version. Updating: it was asked to
+	// update and has not yet; UpdateError: why its last update failed.
+	Version     string `json:"version,omitempty"`
+	Outdated    bool   `json:"outdated,omitempty"`
+	Updating    bool   `json:"updating,omitempty"`
+	UpdateError string `json:"update_error,omitempty"`
 }
 
 // Job kinds: a worker encodes a movie, or detects its encoder settings.
@@ -436,9 +450,61 @@ func (a *App) GetWorkers() []WorkerInfo {
 			Color:  w.Color, Threads: w.Threads,
 			Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
 			EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
+			Version: w.Version, Outdated: w.Version != update.Version,
+			Updating: w.UpdateTo != "", UpdateError: w.UpdateError,
 		})
 	}
 	return infos
+}
+
+// UpdateWorkerVersion asks a worker to update to this app's version: its next
+// claim, between jobs, is answered with the version instead of a job,
+// and it installs the worker build of that release and restarts itself.
+func (a *App) UpdateWorkerVersion(id string) error {
+	if id == localWorkerID {
+		return fmt.Errorf("this machine's encoder updates with the app")
+	}
+	err := a.cluster.update(id, func(w *workerRecord) {
+		w.UpdateTo, w.UpdateError = update.Version, ""
+	})
+	if err != nil {
+		return err
+	}
+	a.emit("workers:update", map[string]interface{}{})
+	return nil
+}
+
+// clip cuts text a worker sent to at most n bytes.
+func clip(text string, n int) string {
+	return text[:min(len(text), n)]
+}
+
+// noteVersion records the version a worker reports on claim, and how the
+// update it was asked for went. It returns the version the worker should
+// update to now ("" for none).
+func (a *App) noteVersion(r *http.Request, worker *workerRecord) string {
+	version := clip(r.Header.Get("X-Mkvauto-Version"), 32)
+	failed := clip(r.Header.Get("X-Mkvauto-Update-Error"), 300)
+	if version == worker.Version && failed == "" &&
+		(worker.UpdateTo == "" || worker.UpdateTo != version) {
+		return worker.UpdateTo
+	}
+	var next string
+	a.cluster.update(worker.ID, func(w *workerRecord) {
+		w.Version = version
+		switch {
+		case failed != "":
+			w.UpdateTo, w.UpdateError = "", failed
+		case w.UpdateTo == version:
+			w.UpdateTo, w.UpdateError = "", ""
+		}
+		next = w.UpdateTo
+	})
+	if failed != "" {
+		a.recordLog(fmt.Sprintf("worker %s could not update: %s", worker.Name, failed))
+	}
+	a.emit("workers:update", map[string]interface{}{})
+	return next
 }
 
 // UpdateWorker saves a worker's name, colour, cores and whether it takes
@@ -705,6 +771,12 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 		n > 0 && n <= 4096 && n != worker.Cores {
 		a.cluster.update(worker.ID, func(rec *workerRecord) { rec.Cores = n })
 		a.emit("workers:update", map[string]interface{}{})
+	}
+	if version := a.noteVersion(r, worker); version != "" {
+		// Between jobs: update instead of taking one.
+		w.Header().Set("X-Mkvauto-Update", version)
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	if worker.Paused || worker.Manual || a.update.restarting.Load() {
 		w.WriteHeader(http.StatusNoContent)

@@ -4,7 +4,10 @@ set -euo pipefail
 # Publishes the version in internal/update/update.go as a GitHub release:
 # builds the desktop binary, packs it with frontend/ into
 # mkvauto-<version>-linux-x86_64.tar.gz plus its .sha256 (what the in-app
-# updater downloads), tags v<version> and creates the release with gh.
+# updater downloads), and the worker build: the headless binary built in
+# the Docker image's Debian (mkvauto-worker-<version>-linux-x86_64.tar.gz
+# plus .sha256, what encode workers install when the app asks), tags
+# v<version> and creates the release with gh.
 # Raise the version in internal/update/update.go and commit it first.
 
 readonly VERSION_FILE="internal/update/update.go"
@@ -49,6 +52,24 @@ build_archive() {
     sha256sum "$(basename "$archive")" >"$(basename "$archive").sha256")
 }
 
+# build_worker_archive packs the headless binary of the Docker image's
+# app stage, which runs in the worker image and on newer systems.
+build_worker_archive() {
+  local version="$1" stage="$2" archive="$3" image="mkvauto-release-worker"
+  local container
+  docker build --quiet --target app -t "$image" . >/dev/null
+  container="$(docker create "$image")"
+  docker cp "$container:/out/mkvauto" "$stage/mkvauto"
+  docker rm "$container" >/dev/null
+  if [[ "$("$stage/mkvauto" --version)" != "mkvauto $version" ]]; then
+    echo "Error: the worker build does not report mkvauto $version" >&2
+    exit 1
+  fi
+  tar -C "$stage" -czf "$archive" mkvauto
+  (cd "$(dirname "$archive")" &&
+    sha256sum "$(basename "$archive")" >"$(basename "$archive").sha256")
+}
+
 main() {
   local version archive
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -59,9 +80,13 @@ main() {
   mkdir -p dist
   archive="dist/mkvauto-$version-linux-x86_64.tar.gz"
   build_archive "$version" "$stage" "$archive"
+  worker="dist/mkvauto-worker-$version-linux-x86_64.tar.gz"
+  mkdir "$stage/worker"
+  build_worker_archive "$version" "$stage/worker" "$worker"
   git tag -a "v$version" -m "mkvauto $version"
   git push origin "v$version"
   gh release create "v$version" "$archive" "$archive.sha256" \
+    "$worker" "$worker.sha256" \
     --title "mkvauto $version" --generate-notes
   echo "Released mkvauto $version"
 }
