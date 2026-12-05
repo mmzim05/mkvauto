@@ -64,6 +64,7 @@ internal/setup/system.go  Startup checks (programs, sg module, drive access) and
 internal/ui/              WailsApp: methods bound to the frontend
 internal/subtitle/        PGS decoding, OCR (Tesseract + PP-OCR), vision model, ASS text tracks
 internal/update/          GitHub release check, download and self-install
+internal/sysstats/        CPU, memory, GPU and temperature readings (worker cards)
 scripts/release.sh        Builds and publishes a release (gh)
 ```
 
@@ -105,7 +106,8 @@ scripts/release.sh        Builds and publishes a release (gh)
 - **Phones** (`style.css`, the last two `@media` blocks): at 640 px and below the page scrolls as a whole (no inner scroll areas), the header is sticky on two rows (When all done's label is visually hidden), the workers panel becomes rows of the page (`display: contents`: workers, then the board, then `#sidebar-bottom`), cards and dialogs take the screen's width (small cards two per row). On touch screens (`hover: none`) card icons and the hold button are always shown. Queue drag and drop is mouse-only.
 - **Hints** on cards are `infoTip` (i) icons whose text shows on hover (title, aria-label), never written out; a click on one inside a label never toggles its checkbox.
 - **Header:** the page tabs, then **When all done** (a drop-down) and **Pause all**, then Settings. Buttons and drop-downs share one style (`button, select` in `style.css`); dialogs put the blue Save first.
-- **Sidebar bottom** (`#sidebar-bottom`): THIS MACHINE (`GetSystemStats`: CPU from `/proc/stat` deltas, RAM, GPU/VRAM and GPU temperature from `nvidia-smi` or AMD sysfs, CPU and RAM temperatures from hwmon (`readTemps`; red at the sensor's critical value, else 85 °C, 95 °C for CPUs), each on its own usage bar; drive (NVMe) temperatures are read but not shown; polled every 2 s), the target drive card, then the local disks.
+- **Machine stats** (`internal/sysstats`): each worker card shows the bars of the machine it runs on (`renderWorkerStats`): CPU from `/proc/stat` deltas, RAM, GPU/VRAM and GPU temperature from `nvidia-smi` or AMD sysfs, CPU and RAM temperatures from hwmon (`ReadTemps`; red at the sensor's critical value, else 85 °C, 95 °C for CPUs); drive (NVMe) temperatures are read but not shown. This machine's come from `GetSystemStats` every 2 s; a remote worker sends its own as JSON in `X-Mkvauto-Stats` on every claim and heartbeat, kept in memory (`cluster.noteStats`, never in `workers.json`) and shown while it is online (`WorkerInfo.Stats`; the page polls workers every 5 s). A worker too old to send them shows none.
+- **Sidebar bottom** (`#sidebar-bottom`): the target drive card, then the local disks.
 - **Stale answers:** `refreshWorkers`/`refreshQueue`/`refreshRips`/`refreshArchiveMovies` drop answers older than the newest request, and a worker settings change makes in-flight `GetWorkers` answers stale, so a toggle is never flipped back on screen.
 - **When all done** (header drop-down, next to Pause all; `SetWhenDone`, `internal/app/power.go`): do nothing, suspend or shut down (`systemctl`) once no drive is busy and no unheld movie waits or runs. It arms only after work was seen since it was set, then waits `powerGrace` (1 min, UI countdown with Cancel); it clears itself after running. Not saved across restarts.
 - **Storage:** the bottom of the Workers panel shows the free space of the library's disk, and the rips' disk when `raw_dir` is on another one (`GetStorage`, `statfs`; refreshed every 30 s and after each encode; red at 90% used).

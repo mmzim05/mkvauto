@@ -1,4 +1,4 @@
-package app
+package sysstats
 
 import (
 	"os"
@@ -7,9 +7,8 @@ import (
 )
 
 func TestSystemStatsReadsThisMachine(t *testing.T) {
-	a := &App{}
-	a.GetSystemStats()
-	stats := a.GetSystemStats()
+	Read()
+	stats := Read()
 	if stats.Cores == 0 || stats.MemTotal == 0 || stats.MemUsed > stats.MemTotal {
 		t.Fatalf("stats = %+v; want cores and memory", stats)
 	}

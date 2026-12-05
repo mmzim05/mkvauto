@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/mmzim/mkvauto/internal/sysstats"
 )
 
 // StorageInfo is the space on a disk the library or the rips use.
@@ -15,7 +17,7 @@ type StorageInfo struct {
 	Free  uint64 `json:"free"`  // bytes this user can still write
 	// Temp is the drive's temperature, when it is an NVMe drive with a
 	// sensor (the warmest, for a folder spread over several).
-	Temp *Temp `json:"temp,omitempty"`
+	Temp *sysstats.Temp `json:"temp,omitempty"`
 }
 
 // storageTimeout bounds one disk's reading: a network share (SMB through
@@ -39,7 +41,7 @@ func (a *App) GetStorage() []StorageInfo {
 	disks := []StorageInfo{}
 	devices := map[uint64]bool{}
 	mounts := readMounts()
-	temps := readTemps()
+	temps := sysstats.ReadTemps()
 	for _, d := range []struct{ label, path string }{
 		{"Library", a.config.EncodedDir},
 		{"Rips", a.config.RawDir},
@@ -83,11 +85,11 @@ func statDisk(path string, timeout time.Duration) diskStat {
 }
 
 // driveTemp is the warmest of temps whose drive is one of controllers.
-func driveTemp(temps []Temp, controllers map[string]bool) *Temp {
-	var warmest *Temp
+func driveTemp(temps []sysstats.Temp, controllers map[string]bool) *sysstats.Temp {
+	var warmest *sysstats.Temp
 	for i := range temps {
 		t := &temps[i]
-		if t.device != "" && controllers[t.device] &&
+		if t.Device != "" && controllers[t.Device] &&
 			(warmest == nil || t.C > warmest.C) {
 			warmest = t
 		}

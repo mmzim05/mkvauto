@@ -34,6 +34,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
 )
 
@@ -365,6 +366,14 @@ func (w *Worker) update(ctx context.Context, version string) error {
 	return syscall.Exec(exe, os.Args, os.Environ())
 }
 
+// setStats adds how busy this machine is (X-Mkvauto-Stats), which the
+// server shows on this worker's card.
+func setStats(header http.Header) {
+	if stats, err := json.Marshal(sysstats.Read()); err == nil {
+		header.Set("X-Mkvauto-Stats", string(stats))
+	}
+}
+
 // claim asks for a job. With none, the server may name a version to
 // update to instead.
 func (w *Worker) claim(ctx context.Context) (*Job, string, error) {
@@ -374,6 +383,7 @@ func (w *Worker) claim(ctx context.Context) (*Job, string, error) {
 		"X-Mkvauto-Have":    {w.state.Have},
 		"X-Mkvauto-Version": {update.Version},
 	}
+	setStats(header)
 	if w.updateErr != "" {
 		header.Set("X-Mkvauto-Update-Error", w.updateErr)
 	}
@@ -608,9 +618,11 @@ func (w *Worker) heartbeat(ctx context.Context, cancel context.CancelCauseFunc,
 		if frozen && stage == "encoding" {
 			stage = "paused"
 		}
+		header := http.Header{}
+		setStats(header)
 		resp, err := w.do(ctx, http.MethodPost, "/worker/jobs/"+id+"/heartbeat",
 			jsonBody(map[string]interface{}{"stage": stage, "progress": value,
-				"step": status.getStep()}), nil)
+				"step": status.getStep()}), header)
 		if errors.Is(err, errGone) || errors.Is(err, errAuth) {
 			log.Printf("server stopped this job: %v", err)
 			cancel(errGone)

@@ -36,6 +36,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
 )
 
@@ -82,6 +83,32 @@ type workerRecord struct {
 	Version     string `json:"version,omitempty"`
 	UpdateTo    string `json:"update_to,omitempty"`
 	UpdateError string `json:"update_error,omitempty"`
+}
+
+// maxStatsHeader bounds the stats a worker sends with a request.
+const maxStatsHeader = 8 << 10
+
+// noteStats keeps the stats a worker sent with a claim or heartbeat
+// (X-Mkvauto-Stats, JSON). A missing or unreadable header changes nothing.
+func (c *cluster) noteStats(r *http.Request, worker *workerRecord) {
+	raw := r.Header.Get("X-Mkvauto-Stats")
+	if raw == "" || len(raw) > maxStatsHeader {
+		return
+	}
+	var stats sysstats.Stats
+	if json.Unmarshal([]byte(raw), &stats) != nil {
+		return
+	}
+	c.mu.Lock()
+	c.stats[worker.ID] = &stats
+	c.mu.Unlock()
+}
+
+// statsOf is what worker id last reported, nil if nothing.
+func (c *cluster) statsOf(id string) *sysstats.Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stats[id]
 }
 
 // workerColors are the default outline colours, one per worker in turn.
@@ -132,6 +159,9 @@ type WorkerInfo struct {
 	Outdated    bool   `json:"outdated,omitempty"`
 	Updating    bool   `json:"updating,omitempty"`
 	UpdateError string `json:"update_error,omitempty"`
+	// Stats is how busy a remote worker's machine is, while it is online.
+	// The page reads this machine's own from GetSystemStats.
+	Stats *sysstats.Stats `json:"stats,omitempty"`
 }
 
 // Job kinds: a worker encodes a movie, or detects its encoder settings.
@@ -173,10 +203,15 @@ type cluster struct {
 	codes   map[string]time.Time
 	// uploadMu serializes writes to one job's upload file.
 	uploadMu sync.Map
+	// stats is how busy each remote worker's machine is, as it last
+	// reported (X-Mkvauto-Stats). Kept in memory only: it changes every
+	// few seconds and means nothing after a restart.
+	stats map[string]*sysstats.Stats
 }
 
 func newCluster(path string) *cluster {
-	return &cluster{path: path, codes: map[string]time.Time{}}
+	return &cluster{path: path, codes: map[string]time.Time{},
+		stats: map[string]*sysstats.Stats{}}
 }
 
 func (c *cluster) load() error {
@@ -343,6 +378,7 @@ func (c *cluster) update(id string, change func(*workerRecord)) error {
 func (c *cluster) revoke(id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.stats, id)
 	kept := c.workers[:0]
 	found := false
 	for _, w := range c.workers {
@@ -443,11 +479,16 @@ func (a *App) GetWorkers() []WorkerInfo {
 			})
 			continue
 		}
+		online := time.Since(w.LastSeen) < workerLease
+		var stats *sysstats.Stats
+		if online {
+			stats = a.cluster.statsOf(w.ID)
+		}
 		infos = append(infos, WorkerInfo{
 			ID: w.ID, Name: w.Name, LastSeen: w.LastSeen,
-			Online: time.Since(w.LastSeen) < workerLease,
-			Job:    jobs[w.ID],
-			Color:  w.Color, Threads: w.Threads,
+			Online: online, Stats: stats,
+			Job:   jobs[w.ID],
+			Color: w.Color, Threads: w.Threads,
 			Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
 			EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
 			Version: w.Version, Outdated: w.Version != update.Version,
@@ -766,6 +807,7 @@ func (a *App) handleProfile(w http.ResponseWriter, r *http.Request, worker *work
 }
 
 func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
+	a.cluster.noteStats(r, worker)
 	// The worker says how many cores its machine has, for the core setting.
 	if n, err := strconv.Atoi(r.Header.Get("X-Mkvauto-Cores")); err == nil &&
 		n > 0 && n <= 4096 && n != worker.Cores {
@@ -945,6 +987,7 @@ func (a *App) handlePreset(w http.ResponseWriter, r *http.Request, worker *worke
 }
 
 func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *workerRecord) {
+	a.cluster.noteStats(r, worker)
 	var req struct {
 		Stage    string  `json:"stage"`
 		Progress float64 `json:"progress"`

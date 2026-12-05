@@ -15,8 +15,9 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
-	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/notify"
+	"github.com/mmzim/mkvauto/internal/sysstats"
+	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/worker"
 )
 
@@ -589,5 +590,44 @@ func TestWorkerIsAskedToUpdateBetweenJobs(t *testing.T) {
 	}
 	if err := a.UpdateWorkerVersion(localWorkerID); err == nil {
 		t.Error("this machine's encoder accepted a worker update")
+	}
+}
+
+func TestWorkerStatsShowOnItsCard(t *testing.T) {
+	a, srv, _ := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	claim := func(stats string) {
+		req, _ := http.NewRequest("POST", srv.URL+"/worker/claim", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Mkvauto-Stats", stats)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	statsOf := func() *sysstats.Stats {
+		for _, w := range a.GetWorkers() {
+			if w.ID == id {
+				return w.Stats
+			}
+		}
+		t.Fatalf("no worker %s", id)
+		return nil
+	}
+
+	claim(`{"cpu":42,"cores":8,"mem_used":3,"mem_total":16}`)
+	if s := statsOf(); s == nil || s.CPU != 42 || s.Cores != 8 || s.MemTotal != 16 {
+		t.Fatalf("stats = %+v, want the reported ones", s)
+	}
+	// Unreadable stats keep the last good ones.
+	claim(`not json`)
+	if s := statsOf(); s == nil || s.CPU != 42 {
+		t.Fatalf("stats after a bad header = %+v, want the last good ones", s)
+	}
+	// An offline worker shows none.
+	a.cluster.update(id, func(w *workerRecord) { w.LastSeen = time.Time{} })
+	if s := statsOf(); s != nil {
+		t.Fatalf("offline worker stats = %+v, want none", s)
 	}
 }

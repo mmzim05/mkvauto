@@ -702,6 +702,7 @@ function createWorkerCard(w) {
         aria-label="Remove this worker">${workerIcon('close')}</button>
     </div>
     <div class="worker-status"></div>
+    <div class="worker-stats" aria-label="How busy this machine is"></div>
     <button type="button" class="worker-update" hidden></button>
     <label class="worker-auto"
       title="${AUTO_ENCODE_HINT}">
@@ -712,6 +713,7 @@ function createWorkerCard(w) {
     dot: el.querySelector('.worker-dot'),
     name: el.querySelector('.worker-name'),
     status: el.querySelector('.worker-status'),
+    stats: el.querySelector('.worker-stats'),
     slot: el.querySelector('.worker-slot'),
     inAuto: el.querySelector('.ws-auto'),
     pause: el.querySelector('.worker-pause'),
@@ -881,6 +883,7 @@ function updateWorkerCard(entry, w) {
   el.classList.toggle('offline', !w.online);
   el.classList.toggle('working', !!job);
   el.classList.toggle('paused', !w.enabled);
+  renderWorkerStats(ref, w);
   const pauseIcon = workerIcon(w.enabled ? 'pause' : 'play');
   if (ref.pause.dataset.icon !== pauseIcon) {
     ref.pause.innerHTML = pauseIcon;
@@ -1104,22 +1107,34 @@ function usageBar(label, value, percent, tooltip = '', temp = null) {
   return row;
 }
 
-// ---- This machine: CPU, memory and GPU use ----
+// ---- Machine stats: CPU, memory and GPU use on each worker card ----
 
+// This machine's stats are polled here; a remote worker's come with its
+// claims and heartbeats (WorkerInfo.stats).
 async function refreshStats() {
   try {
     state.stats = await go()?.GetSystemStats();
   } catch (e) {
     return;
   }
-  renderStats();
+  const local = localWorker();
+  const entry = local && workerCards.get(local.id);
+  if (entry) {
+    renderWorkerStats(entry.ref, local);
+  }
+  renderStorage(); // its drive temperatures follow the stats
 }
 
-function renderStats() {
-  const box = document.getElementById('system-stats');
-  const stats = state.stats;
-  if (!stats) return;
-  box.className = 'side-card';
+// renderWorkerStats draws the bars of the machine a worker runs on; a
+// worker that reports none (offline, or too old to send them) shows none.
+function renderWorkerStats(ref, w) {
+  const stats = w.local ? state.stats : w.stats;
+  ref.stats.hidden = !stats;
+  morphChildren(ref.stats, stats ? statRows(stats) : []);
+}
+
+// statRows are the usage bars of one machine's stats.
+function statRows(stats) {
   const percent = (used, total) => (total ? (100 * used) / total : 0);
   const temps = stats.temps || [];
   const sensor = name => temps.find(t => t.name === name) || null;
@@ -1155,12 +1170,8 @@ function renderStats() {
       );
     }
   });
-  const head = document.createElement('div');
-  head.className = 'side-card-head';
-  head.textContent = 'THIS MACHINE';
   rows.forEach(row => row.classList.add('stat-row'));
-  morphChildren(box, [head, ...rows]);
-  renderStorage(); // its drive temperatures follow the stats
+  return rows;
 }
 
 // ---- Target drive card: settings, space and the upload ----
@@ -4075,7 +4086,7 @@ async function init() {
     state.rips = (await go()?.GetRippedMovies()) || [];
     renderQueue();
     refreshWorkers();
-    setInterval(refreshWorkers, 15000);
+    setInterval(refreshWorkers, 5000); // remote workers' stats
     refreshStorage();
     setInterval(refreshStorage, 30000);
     refreshStats();

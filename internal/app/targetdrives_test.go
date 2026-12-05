@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/sysstats"
 )
 
 // Saving a local target folder makes it, but never its missing parent (a
@@ -78,8 +79,8 @@ func TestListFolders(t *testing.T) {
 }
 
 func TestDriveTemp(t *testing.T) {
-	temps := []Temp{{Name: "CPU", C: 70}, {Name: "SSD 1", C: 40, device: "/sys/nvme1"},
-		{Name: "SSD 2", C: 50, device: "/sys/nvme0"}}
+	temps := []sysstats.Temp{{Name: "CPU", C: 70}, {Name: "SSD 1", C: 40, Device: "/sys/nvme1"},
+		{Name: "SSD 2", C: 50, Device: "/sys/nvme0"}}
 	if got := driveTemp(temps, map[string]bool{"/sys/nvme1": true}); got == nil || got.Name != "SSD 1" {
 		t.Fatalf("drive temp = %+v, want SSD 1", got)
 	}

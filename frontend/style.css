@@ -419,8 +419,15 @@ header h1 {
   margin-top: 6px;
 }
 
-#storage:empty,
-#system-stats:empty {
+#storage:empty {
+  display: none;
+}
+
+.worker-stats {
+  margin: 6px 0;
+}
+
+.worker-stats[hidden] {
   display: none;
 }
 

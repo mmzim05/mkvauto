@@ -15,6 +15,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/setup"
+	"github.com/mmzim/mkvauto/internal/sysstats"
 )
 
 // EmitFunc pushes a named event with a payload to the frontend.
@@ -368,7 +369,7 @@ func (w *WailsApp) ClearCompleted() error {
 }
 
 // GetSystemStats reports this machine's CPU, memory and GPU use.
-func (w *WailsApp) GetSystemStats() app.SystemStats {
+func (w *WailsApp) GetSystemStats() sysstats.Stats {
 	return w.backend.GetSystemStats()
 }
 
