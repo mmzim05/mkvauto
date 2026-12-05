@@ -25,17 +25,18 @@ type Settings struct {
 	AudioLanguage string `json:"audio_language,omitempty"`
 	// SubtitleTracks holds the language of each subtitle track of the
 	// source, in order. SubtitleDefault (1-based) is the track shown by
-	// default, and SubtitleForcedFrom the track whose forced captions get a
-	// track of their own, shown by default (see chooseSubtitles). 0 means
-	// none.
-	SubtitleTracks []string `json:"subtitle_tracks,omitempty"`
-	// SubtitleCodecs holds each track's codec, to name the tracks (a
-	// picture or text track); settings from before it name none.
-	SubtitleCodecs     []string `json:"subtitle_codecs,omitempty"`
+	// default, SubtitleForcedFrom the track whose forced captions get a
+	// track of their own, shown by default, and SubtitleForcedOnly a
+	// track that holds only forced captions (see chooseSubtitles).
+	// SubtitleDropped are tracks the encode leaves out. 0 means none.
+	SubtitleTracks     []string `json:"subtitle_tracks,omitempty"`
 	SubtitleDefault    int      `json:"subtitle_default,omitempty"`
 	SubtitleForcedFrom int      `json:"subtitle_forced_from,omitempty"`
+	SubtitleForcedOnly int      `json:"subtitle_forced_only,omitempty"`
+	SubtitleDropped    []int    `json:"subtitle_dropped,omitempty"`
 	// TextSubtitles are subtitle tracks OCR read into text, added after
-	// the source's; TextDefault (1-based) is the one shown by default.
+	// the source's in place of the picture tracks they were read from;
+	// TextDefault (1-based) is the one shown by default.
 	TextSubtitles []TextSubtitle `json:"text_subtitles,omitempty"`
 	TextDefault   int            `json:"text_default,omitempty"`
 	// GrainTable is a film grain table (MatchGrain) that grav1synth writes
@@ -46,13 +47,13 @@ type Settings struct {
 	Reasons    []string `json:"reasons"` // why each choice was made
 }
 
-// TextSubtitle is a subtitle track read into text: an Advanced SubStation
-// Alpha script, written beside the encode for HandBrake to add.
+// TextSubtitle is a subtitle track read into text: a SubRip (SRT) file,
+// written beside the encode for HandBrake to add.
 type TextSubtitle struct {
 	Source   int    `json:"source"` // the 1-based subtitle track it was read from
 	Language string `json:"language"`
 	Forced   bool   `json:"forced,omitempty"` // only the forced captions
-	ASS      string `json:"ass"`
+	SRT      string `json:"srt"`
 }
 
 // The numbers below are the tuning surface. They start from community
@@ -292,103 +293,97 @@ func (s Settings) Args(audioLangs, subtitleLangs, textFiles []string) []string {
 		}
 		args = append(args, "--audio-lang-list", strings.Join(audioLangs, ","))
 	}
-	args = append(args, s.subtitleArgs(subtitleLangs)...)
 	text := s.textArgs(textFiles)
+	withText := text != nil
+	args = append(args, s.subtitleArgs(subtitleLangs, withText)...)
 	args = append(args, text...)
-	return append(args, s.nameArgs(subtitleLangs, text != nil)...)
+	return append(args, s.nameArgs(subtitleLangs, withText)...)
 }
 
-// pictureCodecs are subtitle codecs drawn as pictures.
-var pictureCodecs = map[string]bool{"hdmv_pgs_subtitle": true,
-	"dvd_subtitle": true, "dvb_subtitle": true}
-
-// nameArgs names every subtitle track by language and kind, "English
-// (picture)" beside "English (text)", so a player tells a disc's
-// picture track from the text one read from it.
+// nameArgs names every subtitle track by its language alone ("English"),
+// and the one holding only forced captions "English (foreign parts)", so
+// the player's menu reads plainly. Jellyfin adds the format and Default
+// itself. A name that repeats gets a number ("English 2").
 func (s Settings) nameArgs(subtitleLangs []string, withText bool) []string {
-	if len(s.SubtitleCodecs) != len(s.SubtitleTracks) || len(s.SubtitleTracks) == 0 {
+	if len(s.SubtitleTracks) == 0 {
 		return nil
 	}
 	var names []string
-	kept, forcedFrom := s.keptSubtitles(subtitleLangs)
-	// A language's second kept track (Nightmare Before Christmas' English
-	// commentary captions) is "English 2", and so are the copies made of it.
-	number := map[int]int{}
-	seen := map[string]int{}
+	kept, forcedFrom := s.keptSubtitles(subtitleLangs, withText)
 	for _, track := range kept {
-		seen[s.SubtitleTracks[track-1]]++
-		number[track] = seen[s.SubtitleTracks[track-1]]
-	}
-	for _, track := range kept {
-		names = append(names, trackName(s.SubtitleTracks[track-1], number[track],
-			pictureCodecs[s.SubtitleCodecs[track-1]], false))
+		names = append(names, trackName(s.SubtitleTracks[track-1],
+			track == s.SubtitleForcedOnly))
 	}
 	if forcedFrom > 0 {
-		names = append(names, trackName(s.SubtitleTracks[forcedFrom-1],
-			number[forcedFrom], pictureCodecs[s.SubtitleCodecs[forcedFrom-1]], true))
+		names = append(names, trackName(s.SubtitleTracks[forcedFrom-1], true))
 	}
 	if withText {
 		for _, text := range s.TextSubtitles {
-			names = append(names, trackName(text.Language, number[text.Source],
-				false, text.Forced))
+			names = append(names, trackName(text.Language, text.Forced))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	seen := map[string]int{}
+	for index, name := range names {
+		seen[name]++
+		if seen[name] > 1 {
+			names[index] = fmt.Sprintf("%s %d", name, seen[name])
 		}
 	}
 	return []string{"--subname", strings.Join(names, ",")}
 }
 
-// trackName is a subtitle track's name: its language, numbered from its
-// language's second track on, forced when it holds only the forced
-// captions, and whether it is a picture or text.
-func trackName(code string, number int, picture, forced bool) string {
+// trackName is a subtitle track's name: its language in English, and
+// "(foreign parts)" when it holds only the forced captions.
+func trackName(code string, forced bool) string {
 	name := strings.ToUpper(code)
 	if tag, err := language.Parse(code); err == nil && code != "und" {
 		if english := display.English.Languages().Name(tag); english != "" {
 			name = english
 		}
 	}
-	if number > 1 {
-		name += " " + strconv.Itoa(number)
-	}
 	if forced {
-		name += " forced"
+		return name + " (foreign parts)"
 	}
-	if picture {
-		return name + " (picture)"
-	}
-	return name + " (text)"
+	return name
 }
 
-// textArgs adds the text subtitle files after the source's tracks.
+// textArgs adds the text subtitle files (SRT, UTF-8) after the source's
+// tracks.
 func (s Settings) textArgs(textFiles []string) []string {
 	if len(textFiles) == 0 || len(textFiles) != len(s.TextSubtitles) {
 		return nil
 	}
 	languages := make([]string, len(s.TextSubtitles))
+	codesets := make([]string, len(s.TextSubtitles))
 	for index, text := range s.TextSubtitles {
-		languages[index] = text.Language
+		languages[index], codesets[index] = text.Language, "UTF-8"
 	}
-	args := []string{"--ssa-file", strings.Join(textFiles, ","),
-		"--ssa-lang", strings.Join(languages, ",")}
+	args := []string{"--srt-file", strings.Join(textFiles, ","),
+		"--srt-lang", strings.Join(languages, ","),
+		"--srt-codeset", strings.Join(codesets, ",")}
 	if s.TextDefault > 0 {
-		args = append(args, "--ssa-default="+strconv.Itoa(s.TextDefault))
+		args = append(args, "--srt-default="+strconv.Itoa(s.TextDefault))
 	}
 	return args
 }
 
-// subtitleArgs keeps every subtitle track (or those in subtitleLangs, when
-// the config limits them, plus the planned ones) and marks the one to show
-// by default: either a track of the source, or a copy of one holding only
-// its forced captions, added after the others.
-func (s Settings) subtitleArgs(subtitleLangs []string) []string {
-	if len(s.SubtitleTracks) == 0 ||
-		s.SubtitleDefault == 0 && s.SubtitleForcedFrom == 0 {
+// subtitleArgs picks the source's subtitle tracks the encode keeps (see
+// keptSubtitles) and marks the one to show by default: either a track of
+// the source, or a copy of one holding only its forced captions, added
+// after the others. Settings from before the tracks were known keep
+// every track (or those in subtitleLangs).
+func (s Settings) subtitleArgs(subtitleLangs []string, withText bool) []string {
+	if len(s.SubtitleTracks) == 0 {
 		if len(subtitleLangs) > 0 {
 			return []string{"--all-subtitles", "--subtitle-lang-list",
 				strings.Join(subtitleLangs, ",")}
 		}
 		return []string{"--all-subtitles"}
 	}
-	kept, forcedFrom := s.keptSubtitles(subtitleLangs)
+	kept, forcedFrom := s.keptSubtitles(subtitleLangs, withText)
 	tracks := make([]string, 0, len(kept)+1)
 	shown := 0 // position of SubtitleDefault among the kept tracks
 	for _, track := range kept {
@@ -403,20 +398,34 @@ func (s Settings) subtitleArgs(subtitleLangs []string) []string {
 		return []string{"--subtitle", strings.Join(tracks, ","),
 			"--subtitle-forced=" + added, "--subtitle-default=" + added}
 	}
-	return []string{"--subtitle", strings.Join(tracks, ","),
-		"--subtitle-default=" + strconv.Itoa(shown)}
+	if len(tracks) == 0 {
+		return []string{"--subtitle", "none"}
+	}
+	args := []string{"--subtitle", strings.Join(tracks, ",")}
+	if shown > 0 {
+		args = append(args, "--subtitle-default="+strconv.Itoa(shown))
+	}
+	return args
 }
 
 // keptSubtitles lists the source tracks the encode keeps (1-based, in
 // order) and the track a forced-only copy is made from (0: none): every
-// track, or those in subtitleLangs plus the planned default and forced
-// source.
-func (s Settings) keptSubtitles(subtitleLangs []string) (kept []int, forcedFrom int) {
-	planned := s.SubtitleDefault != 0 || s.SubtitleForcedFrom != 0
+// track but the dropped ones and, withText, those a text track replaces;
+// with subtitleLangs, only those languages plus the planned default and
+// forced tracks.
+func (s Settings) keptSubtitles(subtitleLangs []string, withText bool) (kept []int, forcedFrom int) {
+	replaced := map[int]bool{}
+	if withText {
+		for _, text := range s.TextSubtitles {
+			replaced[text.Source] = true
+		}
+	}
 	for index, language := range s.SubtitleTracks {
 		track := index + 1
-		if len(subtitleLangs) > 0 && !slices.Contains(subtitleLangs, language) &&
-			(!planned || track != s.SubtitleDefault && track != s.SubtitleForcedFrom) {
+		planned := track == s.SubtitleDefault || track == s.SubtitleForcedFrom ||
+			track == s.SubtitleForcedOnly
+		if replaced[track] || slices.Contains(s.SubtitleDropped, track) ||
+			len(subtitleLangs) > 0 && !slices.Contains(subtitleLangs, language) && !planned {
 			continue
 		}
 		kept = append(kept, track)

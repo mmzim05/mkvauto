@@ -28,10 +28,10 @@ type Options struct {
 
 // Result is a subtitle track turned into text.
 type Result struct {
-	// ASS holds every caption; ForcedASS only those the disc flags
+	// SRT holds every caption; ForcedSRT only those the disc flags
 	// forced (empty when none are).
-	ASS       string
-	ForcedASS string
+	SRT       string
+	ForcedSRT string
 	Captions  int
 	Forced    int
 	// Starts is when each caption starts.
@@ -106,8 +106,7 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 	texts := make([]textCaption, len(captions))
 	for index, caption := range captions {
 		texts[index] = textCaption{start: caption.Start, end: caption.End,
-			forced: caption.Forced, screenWidth: caption.ScreenWidth,
-			screenHeight: caption.ScreenHeight}
+			forced: caption.Forced}
 	}
 	for index, ink := range lines {
 		owner := &texts[owners[index]]
@@ -115,7 +114,7 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 			newTextLine(straightQuotes.Replace(readings[index]), ink))
 	}
 	result.SoundOnly = soundOnly(texts)
-	result.ASS = writeASS(texts)
+	result.SRT = writeSRT(texts)
 	var forced []textCaption
 	for _, caption := range texts {
 		if caption.forced {
@@ -123,7 +122,7 @@ func Convert(ctx context.Context, sup io.Reader, opts Options,
 		}
 	}
 	if len(forced) > 0 {
-		result.ForcedASS = writeASS(forced)
+		result.ForcedSRT = writeSRT(forced)
 	}
 	return result, nil
 }

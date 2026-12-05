@@ -1,7 +1,6 @@
 package subtitle
 
 import (
-	"image"
 	"strings"
 	"testing"
 	"time"
@@ -45,25 +44,21 @@ func TestSoundOnly(t *testing.T) {
 	}
 }
 
-func TestWriteASS(t *testing.T) {
-	bottom := textLine{words: []string{"...ikran", "will", "fly."},
-		italic: []bool{true, false, false},
-		bounds: image.Rect(800, 950, 1100, 1004)}
-	top := textLine{words: []string{"(CHUCKLES)"}, italic: []bool{false},
-		bounds: image.Rect(860, 110, 1060, 160)}
-	script := writeASS([]textCaption{
+func TestWriteSRT(t *testing.T) {
+	first := textLine{words: []string{"...ikran", "will", "fly."},
+		italic: []bool{true, false, false}}
+	second := textLine{words: []string{"♪", "Golden", "♪"},
+		italic: []bool{false, true, false}}
+	got := writeSRT([]textCaption{
 		{start: 1500 * time.Millisecond, end: 3 * time.Second,
-			lines: []textLine{bottom}, screenWidth: 1920, screenHeight: 1080},
-		{start: time.Hour, end: time.Hour + time.Second,
-			lines: []textLine{top}, screenWidth: 1920, screenHeight: 1080},
+			lines: []textLine{first, second}},
+		{start: time.Hour, end: time.Hour + time.Second}, // no text: skipped
+		{start: time.Hour + 2*time.Second, end: time.Hour + 3*time.Second,
+			lines: []textLine{{words: []string{"<sigh>"}, italic: []bool{false}}}},
 	})
-	for _, want := range []string{
-		"PlayResX: 1920", "PlayResY: 1080",
-		`Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\i1}...ikran{\i0} will fly.`,
-		`Dialogue: 0,1:00:00.00,1:00:01.00,Default,,0,0,0,,{\an8\pos(960,110)}(CHUCKLES)`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("script lacks %q:\n%s", want, script)
-		}
+	want := "1\n00:00:01,500 --> 00:00:03,000\n<i>...ikran</i> will fly.\n♪ <i>Golden</i> ♪\n\n" +
+		"2\n01:00:02,000 --> 01:00:03,000\n‹sigh›\n\n"
+	if got != want {
+		t.Errorf("srt =\n%q\nwant\n%q", got, want)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/proc"
@@ -193,7 +194,7 @@ func readTrack(ctx context.Context, sup string, ocr *subtitle.Options,
 			track.Captions, track.Forced = result.Captions, result.Forced
 			track.Starts = result.Starts
 			track.SoundOnly = result.SoundOnly
-			track.Text, track.ForcedText = result.ASS, result.ForcedASS
+			track.Text, track.ForcedText = result.SRT, result.ForcedSRT
 			track.OCR = result.Describe()
 			return nil
 		}
@@ -219,16 +220,16 @@ func readTrack(ctx context.Context, sup string, ocr *subtitle.Options,
 	return nil
 }
 
-// chooseSubtitles sets which subtitle track shows by default, adds a
-// forced-only track when the disc flags forced captions, and adds the
-// text tracks OCR read (see above).
+// chooseSubtitles keeps one English track, the fullest (else one that
+// only describes sounds), and one that holds only the forced captions
+// when the film has some; the other English tracks (commentary, trivia,
+// copies) are dropped. It sets which track shows by default and adds the
+// text tracks OCR read (see addTextSubtitles).
 func chooseSubtitles(a *Analysis, s *Settings) {
 	s.AudioLanguage = a.AudioLanguage
 	s.SubtitleTracks = make([]string, len(a.Subtitles))
-	s.SubtitleCodecs = make([]string, len(a.Subtitles))
 	for index, track := range a.Subtitles {
 		s.SubtitleTracks[index] = track.Language
-		s.SubtitleCodecs[index] = track.Codec
 	}
 	fullest, mostForced, soundOnly := -1, -1, -1
 	for index, track := range a.Subtitles {
@@ -247,13 +248,15 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 			mostForced = index
 		}
 	}
+	main := fullest
 	switch {
 	case fullest < 0 && soundOnly >= 0:
+		main = soundOnly
 		s.Reasons = append(s.Reasons, fmt.Sprintf(
-			"English track %d only describes sounds (the dialogue is subtitled in the picture): all subtitle tracks kept, none shown by default",
+			"English track %d only describes sounds (the dialogue is subtitled in the picture): kept, not shown by default",
 			soundOnly+1))
 	case fullest < 0:
-		s.Reasons = append(s.Reasons, "no English Blu-ray subtitles: all subtitle tracks kept, none shown by default")
+		s.Reasons = append(s.Reasons, "no English Blu-ray subtitles: none shown by default")
 	case a.AudioLanguage != "" && a.AudioLanguage != subtitleLanguage:
 		s.SubtitleDefault = fullest + 1
 		s.Reasons = append(s.Reasons, fmt.Sprintf(
@@ -270,17 +273,34 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 				track.Captions > 0 && !track.SoundOnly &&
 				float64(track.Captions) <= forcedTrackShare*float64(a.Subtitles[fullest].Captions) &&
 				repeats(track, a.Subtitles[fullest]) {
-				s.SubtitleDefault = index + 1
+				s.SubtitleForcedOnly, s.SubtitleDefault = index+1, index+1
 				s.Reasons = append(s.Reasons, fmt.Sprintf(
-					"English track %d has %d captions against %d: a forced-only track, shown by default",
+					"English track %d has %d captions against %d: only the foreign parts, shown by default",
 					index+1, track.Captions, a.Subtitles[fullest].Captions))
-				addTextSubtitles(a, s)
-				return
+				break
 			}
 		}
-		s.Reasons = append(s.Reasons, "no forced English captions: all subtitle tracks kept, none shown by default")
+		if s.SubtitleForcedOnly == 0 {
+			s.Reasons = append(s.Reasons, fmt.Sprintf(
+				"no forced English captions: English track %d kept, not shown by default",
+				fullest+1))
+		}
 	}
-	addTextSubtitles(a, s)
+	if main >= 0 {
+		var dropped []string
+		for index, track := range a.Subtitles {
+			if track.Language == subtitleLanguage && index != main &&
+				index+1 != s.SubtitleForcedOnly {
+				s.SubtitleDropped = append(s.SubtitleDropped, index+1)
+				dropped = append(dropped, strconv.Itoa(index+1))
+			}
+		}
+		if len(dropped) > 0 {
+			s.Reasons = append(s.Reasons, "other English tracks dropped "+
+				"(commentary, trivia, copies): "+strings.Join(dropped, ", "))
+		}
+	}
+	addTextSubtitles(a, s, main)
 }
 
 // repeats reports whether most captions of short start with one of full:
@@ -302,34 +322,34 @@ func repeats(short, full SubtitleTrack) bool {
 	return float64(matched) >= repeatShare*float64(len(short.Starts))
 }
 
-// addTextSubtitles adds a text track for every subtitle track OCR read,
-// and a forced-only one for the forced captions that get a track of
-// their own. The text track of the planned default takes the default
-// from its picture track.
-func addTextSubtitles(a *Analysis, s *Settings) {
+// addTextSubtitles adds the text OCR read of the kept English track
+// (main, 0-based; -1 for none) and of the forced captions. Each text
+// track takes the place of the picture track it was read from, the
+// default included.
+func addTextSubtitles(a *Analysis, s *Settings, main int) {
 	for index, track := range a.Subtitles {
 		if track.OCR != "" {
 			s.Reasons = append(s.Reasons, fmt.Sprintf(
 				"subtitle track %d: %s", index+1, track.OCR))
 		}
-		if track.Text == "" {
-			continue
-		}
+	}
+	add := func(source int, text string, forced bool) {
 		s.TextSubtitles = append(s.TextSubtitles, TextSubtitle{
-			Source: index + 1, Language: track.Language, ASS: track.Text})
-		if s.SubtitleDefault == index+1 {
+			Source: source, Language: a.Subtitles[source-1].Language,
+			Forced: forced, SRT: text})
+	}
+	if main >= 0 && a.Subtitles[main].Text != "" {
+		add(main+1, a.Subtitles[main].Text, false)
+		if s.SubtitleDefault == main+1 {
 			s.SubtitleDefault, s.TextDefault = 0, len(s.TextSubtitles)
 		}
 	}
-	if s.SubtitleForcedFrom == 0 {
-		return
+	if from := s.SubtitleForcedFrom; from > 0 && a.Subtitles[from-1].ForcedText != "" {
+		add(from, a.Subtitles[from-1].ForcedText, true)
+		s.SubtitleForcedFrom, s.TextDefault = 0, len(s.TextSubtitles)
 	}
-	track := a.Subtitles[s.SubtitleForcedFrom-1]
-	if track.ForcedText == "" {
-		return
+	if only := s.SubtitleForcedOnly; only > 0 && a.Subtitles[only-1].Text != "" {
+		add(only, a.Subtitles[only-1].Text, true)
+		s.SubtitleDefault, s.TextDefault = 0, len(s.TextSubtitles)
 	}
-	s.TextSubtitles = append(s.TextSubtitles, TextSubtitle{
-		Source: s.SubtitleForcedFrom, Language: track.Language, Forced: true,
-		ASS: track.ForcedText})
-	s.SubtitleForcedFrom, s.TextDefault = 0, len(s.TextSubtitles)
 }

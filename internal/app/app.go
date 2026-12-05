@@ -364,7 +364,7 @@ func (a *App) GetQueueItems() []*encode.QueueItem {
 		settings.TextSubtitles = make([]profile.TextSubtitle,
 			len(item.Settings.TextSubtitles))
 		for track, text := range item.Settings.TextSubtitles {
-			text.ASS = ""
+			text.SRT = ""
 			settings.TextSubtitles[track] = text
 		}
 		light.Settings = &settings

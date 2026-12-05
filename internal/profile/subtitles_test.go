@@ -29,21 +29,21 @@ func TestChooseSubtitles(t *testing.T) {
 	}{
 		{"foreign film shows English", "arc", []SubtitleTrack{english(639, 0)},
 			1, 0, "--subtitle 1 --subtitle-default=1"},
-		{"forced captions get their own track", "eng",
+		{"forced captions get their own track; the other English track goes", "eng",
 			[]SubtitleTrack{english(1900, 0), french, english(1950, 120)},
-			0, 3, "--subtitle 1,2,3,3 --subtitle-forced=4 --subtitle-default=4"},
+			0, 3, "--subtitle 2,3,3 --subtitle-forced=3 --subtitle-default=3"},
 		{"short English track is forced-only", "eng",
 			[]SubtitleTrack{full, timed(english(90, 0), 100*time.Second, 40*time.Second)},
 			2, 0, "--subtitle 1,2 --subtitle-default=2"},
-		{"short track of other lines (trivia) is not forced-only", "eng",
+		{"short track of other lines (trivia) is dropped", "eng",
 			[]SubtitleTrack{full, timed(english(63, 0), 33*time.Second+2*time.Second, 90*time.Second)},
-			0, 0, "--all-subtitles"},
-		{"English film, no foreign parts", "eng",
-			[]SubtitleTrack{english(1257, 0), english(807, 0)}, 0, 0, "--all-subtitles"},
-		{"no English subtitles", "eng", []SubtitleTrack{french}, 0, 0, "--all-subtitles"},
+			0, 0, "--subtitle 1"},
+		{"English film, no foreign parts: one English track", "eng",
+			[]SubtitleTrack{english(1257, 0), english(807, 0)}, 0, 0, "--subtitle 1"},
+		{"no English subtitles", "eng", []SubtitleTrack{french}, 0, 0, "--subtitle 1"},
 		{"sound descriptions are never the default", "arc",
 			[]SubtitleTrack{{Language: "eng", Codec: "hdmv_pgs_subtitle",
-				Captions: 639, SoundOnly: true}}, 0, 0, "--all-subtitles"},
+				Captions: 639, SoundOnly: true}}, 0, 0, "--subtitle 1"},
 	}
 	for _, c := range cases {
 		settings := Settings{}
@@ -52,29 +52,30 @@ func TestChooseSubtitles(t *testing.T) {
 			t.Errorf("%s: default %d, forced from %d; want %d, %d", c.name,
 				settings.SubtitleDefault, settings.SubtitleForcedFrom, c.wantDefault, c.wantSet)
 		}
-		if got := strings.Join(settings.subtitleArgs(nil), " "); got != c.wantArgs {
+		if got := strings.Join(settings.subtitleArgs(nil, false), " "); got != c.wantArgs {
 			t.Errorf("%s: args %q, want %q", c.name, got, c.wantArgs)
 		}
-		if len(settings.Reasons) != 1 {
-			t.Errorf("%s: reasons %v", c.name, settings.Reasons)
-		}
 	}
-	unplanned := Settings{SubtitleTracks: []string{"eng", "fra"}}
-	if got := strings.Join(unplanned.subtitleArgs([]string{"eng"}), " "); got !=
+	unplanned := Settings{}
+	if got := strings.Join(unplanned.subtitleArgs([]string{"eng"}, false), " "); got !=
 		"--all-subtitles --subtitle-lang-list eng" {
 		t.Errorf("language list ignored: %q", got)
 	}
 	limited := Settings{SubtitleTracks: []string{"fra", "eng", "eng"},
-		SubtitleDefault: 3}
-	if got := strings.Join(limited.subtitleArgs([]string{"eng"}), " "); got !=
-		"--subtitle 2,3 --subtitle-default=2" {
+		SubtitleDefault: 3, SubtitleDropped: []int{2}}
+	if got := strings.Join(limited.subtitleArgs([]string{"eng"}, false), " "); got !=
+		"--subtitle 3 --subtitle-default=1" {
 		t.Errorf("default with a language list: %q", got)
 	}
 	forced := Settings{SubtitleTracks: []string{"fra", "eng"},
 		SubtitleForcedFrom: 2}
-	if got := strings.Join(forced.subtitleArgs([]string{"eng"}), " "); got !=
+	if got := strings.Join(forced.subtitleArgs([]string{"eng"}, false), " "); got !=
 		"--subtitle 2,2 --subtitle-forced=2 --subtitle-default=2" {
 		t.Errorf("forced with a language list: %q", got)
+	}
+	if got := strings.Join((Settings{SubtitleTracks: []string{"fra"}}).subtitleArgs(
+		[]string{"eng"}, false), " "); got != "--subtitle none" {
+		t.Errorf("no kept track: %q", got)
 	}
 	aramaic := Settings{AudioLanguage: "arc"}
 	if got := strings.Join(aramaic.Args([]string{"eng"}, nil, nil), " "); !strings.Contains(got,
@@ -83,22 +84,33 @@ func TestChooseSubtitles(t *testing.T) {
 	}
 }
 
-func TestTextSubtitlesTakeTheDefault(t *testing.T) {
+func TestTextSubtitlesReplaceTheirPictureTracks(t *testing.T) {
 	read := SubtitleTrack{Language: "eng", Codec: "hdmv_pgs_subtitle",
 		Captions: 2131, Forced: 40, OCR: "read", Text: "all",
 		ForcedText: "forced"}
+	commentary := SubtitleTrack{Language: "eng", Codec: "hdmv_pgs_subtitle",
+		Captions: 300, OCR: "read", Text: "talk"}
 	other := SubtitleTrack{Language: "fra", Codec: "hdmv_pgs_subtitle"}
 	settings := Settings{}
 	chooseSubtitles(&Analysis{AudioLanguage: "eng",
-		Subtitles: []SubtitleTrack{read, other}}, &settings)
+		Subtitles: []SubtitleTrack{read, commentary, other}}, &settings)
 	if settings.SubtitleForcedFrom != 0 || settings.TextDefault != 2 ||
 		len(settings.TextSubtitles) != 2 || !settings.TextSubtitles[1].Forced {
 		t.Fatalf("forced text track not the default: %+v", settings)
 	}
-	got := strings.Join(settings.Args(nil, nil, []string{"a.ass", "b.ass"}), " ")
-	if !strings.Contains(got, "--all-subtitles --ssa-file a.ass,b.ass "+
-		"--ssa-lang eng,eng --ssa-default=2") {
-		t.Errorf("args %q", got)
+	// Only French stays as a picture; the English tracks are text.
+	got := strings.Join(settings.Args(nil, nil, []string{"a.srt", "b.srt"}), " ")
+	for _, want := range []string{"--subtitle 3 --srt-file a.srt,b.srt " +
+		"--srt-lang eng,eng --srt-codeset UTF-8,UTF-8 --srt-default=2",
+		"--subname French,English,English (foreign parts)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("args %q lack %q", got, want)
+		}
+	}
+	// Without the text files the English picture track stays.
+	if got := strings.Join(settings.Args([]string{"eng"}, []string{"eng"}, nil), " "); !strings.Contains(got,
+		"--subtitle 1 --subname English") || strings.Contains(got, "--srt") {
+		t.Errorf("no text files: %q", got)
 	}
 
 	foreign := Settings{}
@@ -108,43 +120,17 @@ func TestTextSubtitlesTakeTheDefault(t *testing.T) {
 	if foreign.SubtitleDefault != 0 || foreign.TextDefault != 1 {
 		t.Errorf("full text track not the default: %+v", foreign)
 	}
-	if got := strings.Join(foreign.Args(nil, nil, nil), " "); strings.Contains(got, "--ssa") {
-		t.Errorf("text tracks added without files: %q", got)
-	}
 }
 
 func TestSubtitleNames(t *testing.T) {
-	s := Settings{SubtitleTracks: []string{"eng", "spa", "eng"},
-		SubtitleCodecs:     []string{"hdmv_pgs_subtitle", "hdmv_pgs_subtitle", "subrip"},
-		SubtitleForcedFrom: 1,
-		TextSubtitles: []TextSubtitle{{Source: 1, Language: "eng"},
-			{Source: 1, Language: "eng", Forced: true}}}
-	got := strings.Join(s.nameArgs(nil, true), " ")
-	want := "--subname English (picture),Spanish (picture),English 2 (text)," +
-		"English forced (picture),English (text),English forced (text)"
-	if got != want {
-		t.Errorf("names = %q, want %q", got, want)
-	}
-	// A language list drops the Spanish track from the names too.
-	got = strings.Join(s.nameArgs([]string{"eng"}, false), " ")
-	if want := "--subname English (picture),English 2 (text),English forced (picture)"; got != want {
-		t.Errorf("names = %q, want %q", got, want)
-	}
-	if got := trackName("arc", 1, true, false); got != "Aramaic (picture)" {
+	if got := trackName("arc", false); got != "Aramaic" {
 		t.Errorf("Aramaic = %q", got)
 	}
-	// Nightmare Before Christmas: two English picture tracks, each read.
-	two := Settings{SubtitleTracks: []string{"eng", "spa", "eng"},
-		SubtitleCodecs: []string{"hdmv_pgs_subtitle", "hdmv_pgs_subtitle", "hdmv_pgs_subtitle"},
-		TextSubtitles: []TextSubtitle{{Source: 1, Language: "eng"},
-			{Source: 3, Language: "eng"}}}
-	got = strings.Join(two.nameArgs(nil, true), " ")
-	if want := "--subname English (picture),Spanish (picture),English 2 (picture)," +
-		"English (text),English 2 (text)"; got != want {
-		t.Errorf("names = %q, want %q", got, want)
+	if got := trackName("eng", true); got != "English (foreign parts)" {
+		t.Errorf("forced = %q", got)
 	}
-	// Settings from before the codecs were kept name nothing.
-	if args := (Settings{SubtitleTracks: []string{"eng"}}).nameArgs(nil, false); args != nil {
-		t.Errorf("old settings named %q", args)
+	two := Settings{SubtitleTracks: []string{"spa", "spa"}}
+	if got := strings.Join(two.nameArgs(nil, false), " "); got != "--subname Spanish,Spanish 2" {
+		t.Errorf("names = %q", got)
 	}
 }

@@ -216,8 +216,13 @@ func writeTextSubtitles(item *QueueItem, partial string) ([]string, error) {
 	}
 	var files []string
 	for index, text := range item.Settings.TextSubtitles {
-		file := fmt.Sprintf("%s.sub%d.ass", partial, index+1)
-		if err := os.WriteFile(file, []byte(text.ASS), 0o644); err != nil {
+		if text.SRT == "" {
+			// Settings from before SRT carry ASS text only: keep the
+			// picture tracks instead.
+			return nil, nil
+		}
+		file := fmt.Sprintf("%s.sub%d.srt", partial, index+1)
+		if err := os.WriteFile(file, []byte(text.SRT), 0o644); err != nil {
 			return files, fmt.Errorf("write text subtitles: %w", err)
 		}
 		files = append(files, file)
