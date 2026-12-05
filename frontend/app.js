@@ -312,12 +312,25 @@ function mediaCard({
   return card;
 }
 
+// artworkRev counts the artwork saves made from this page. It rides on
+// every artwork URL, so a card whose folder keeps its name after an edit
+// loads the new image instead of keeping the old one on screen.
+let artworkRev = 0;
+
 // artworkURL is where a movie's artwork is served; archive asks for the
 // copy on the target drive.
 function artworkURL(folder, kind, archive = false) {
+  const query = new URLSearchParams();
+  if (archive) {
+    query.set('archive', '1');
+  }
+  if (artworkRev) {
+    query.set('v', artworkRev);
+  }
+  const search = query.toString();
   return (
     `/artwork/${encodeURIComponent(folder)}/${kind}` +
-    (archive ? '?archive=1' : '')
+    (search ? `?${search}` : '')
   );
 }
 
@@ -3623,6 +3636,7 @@ function setupControls() {
           ...uploads
         );
         state.editTarget = null;
+        artworkRev++;
         hideModal();
         refreshRips();
         refreshQueue();
