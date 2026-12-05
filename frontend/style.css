@@ -2054,3 +2054,105 @@ button.legend-chip:hover {
   padding: 8px;
   color: var(--text-dim);
 }
+
+/* Touch screens have no hover: card icons and the hold button are always
+   shown, so a tap never hits an icon it cannot see. */
+@media (hover: none) {
+  .card-icons,
+  .card-hold {
+    opacity: 1;
+  }
+}
+
+/* Phones: one page that scrolls as a whole (no panels scrolling inside
+   it), the header on two rows and staying on top, cards and dialogs as
+   wide as the screen. */
+@media (max-width: 640px) {
+  body,
+  #app {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+  }
+  #page-tabs {
+    justify-content: flex-end;
+    margin: 0;
+  }
+  #header-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+  /* The drop-down keeps its name for screen readers. */
+  .when-done-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Workers first, then the movies, then this machine and the disks:
+     the panel's parts become rows of the page. */
+  #workers-panel {
+    display: contents;
+  }
+  #workers-header,
+  #workers-list {
+    padding: 0 12px;
+    background: var(--bg2);
+  }
+  #workers-header {
+    padding-top: 12px;
+  }
+  #workers-list {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  #content {
+    order: 1;
+  }
+  #sidebar-bottom {
+    order: 2;
+    margin-top: 0;
+    padding: 12px;
+    background: var(--bg2);
+    border-top: 1px solid var(--border);
+  }
+  #content {
+    overflow: visible;
+  }
+  #board-section {
+    padding: 12px;
+  }
+  #keydb-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  #setup-banner {
+    margin: 8px 12px 0;
+  }
+  .size-s .drive-card {
+    width: calc(50% - 4px);
+  }
+  .size-m .drive-card,
+  .size-l .drive-card,
+  #drives-grid .drive-card {
+    width: 100%;
+  }
+  .modal,
+  .modal-wide {
+    width: calc(100vw - 16px) !important;
+    min-width: 0;
+    max-height: 90vh;
+    padding: 16px;
+  }
+}
