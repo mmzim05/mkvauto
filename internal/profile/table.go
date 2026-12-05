@@ -148,3 +148,45 @@ func scaleGrainTable(table string, scale float64) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// shapeGrainTable multiplies the luma strength (sY) of a table by
+// brightness: factors holds one factor per compareBands band, applied at
+// the band's middle and blended linearly between them. The table's
+// brightness is 8-bit, the bands' full-range 10-bit.
+func shapeGrainTable(table string, factors []float64) string {
+	centers := make([]float64, len(compareBands))
+	for index, band := range compareBands {
+		centers[index] = (band[0] + band[1]) / 8 // middle, in 8 bits
+	}
+	factorAt := func(luma float64) float64 {
+		if luma <= centers[0] {
+			return factors[0]
+		}
+		for index := 1; index < len(centers); index++ {
+			if luma <= centers[index] {
+				share := (luma - centers[index-1]) / (centers[index] - centers[index-1])
+				return factors[index-1] + share*(factors[index]-factors[index-1])
+			}
+		}
+		return factors[len(factors)-1]
+	}
+	lines := strings.Split(table, "\n")
+	for index, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "sY" {
+			continue
+		}
+		// name, point count, then brightness/strength pairs.
+		for at := 3; at < len(fields); at += 2 {
+			luma, errLuma := strconv.ParseFloat(fields[at-1], 64)
+			value, err := strconv.ParseFloat(fields[at], 64)
+			if errLuma != nil || err != nil {
+				continue
+			}
+			fields[at] = strconv.Itoa(int(min(255, max(0,
+				math.Round(value*factorAt(luma))))))
+		}
+		lines[index] = "\t" + strings.Join(fields, " ")
+	}
+	return strings.Join(lines, "\n")
+}

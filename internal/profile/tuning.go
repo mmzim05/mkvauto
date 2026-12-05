@@ -3,7 +3,9 @@ package profile
 // Tuning says how the grain table is tuned on spots of the film before
 // the encode (MatchGrain): each pass trial-encodes Spots short clips,
 // measures their grain against the source and corrects the table's
-// strength, until the mean error is within Tolerance or after Passes.
+// strength, for Passes passes (fewer when a pass gains under
+// tuningPlateau). Tolerance is no longer used: every pass sweeps
+// strengths and keeps the best fit.
 type Tuning struct {
 	Spots     int     `json:"spots,omitempty"`
 	Passes    int     `json:"passes,omitempty"`

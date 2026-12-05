@@ -224,13 +224,13 @@ func TestNextLevel(t *testing.T) {
 		want  int
 		ok    bool
 	}{
-		{[]levelTry{{10, 0.8}}, 18, true},              // too little: step up
-		{[]levelTry{{10, 1.3}}, 2, true},               // too much: step down
-		{[]levelTry{{8, 0.78}, {16, 1.06}}, 14, true},  // Flyboys: secant
-		{[]levelTry{{20, 0.97}, {28, 0.97}}, 0, false}, // levelled off
-		{[]levelTry{{48, 0.5}}, 50, true},              // capped
-		{[]levelTry{{50, 0.5}}, 0, false},              // capped and tried
-		{[]levelTry{{0, 1.2}}, 0, false},               // none needed
+		{[]levelTry{{10, 0.8, 0.3}}, 18, true},                                // too little: step up
+		{[]levelTry{{10, 1.3, 0.3}}, 2, true},                                 // too much: step down
+		{[]levelTry{{10, 0.8, 0.3}, {18, 0.95, 0.2}}, 26, true},               // better: go on
+		{[]levelTry{{10, 0.8, 0.3}, {18, 1.1, 0.4}}, 2, true},                 // worse: other side
+		{[]levelTry{{10, 0.8, 0.3}, {18, 1.1, 0.4}, {2, 0.6, 0.5}}, 14, true}, // halve
+		{[]levelTry{{50, 0.5, 0.3}}, 42, true},                                // capped: down only
+		{[]levelTry{{0, 1.2, 0.3}}, 8, true},                                  // none: try a little
 	}
 	for _, c := range cases {
 		got, ok := nextLevel(c.tries)

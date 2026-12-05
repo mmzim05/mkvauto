@@ -361,6 +361,7 @@ func (a *App) GetQueueItems() []*encode.QueueItem {
 		light := *item
 		settings := *item.Settings
 		settings.GrainTable = ""
+		settings.GrainScenes = nil
 		settings.TextSubtitles = make([]profile.TextSubtitle,
 			len(item.Settings.TextSubtitles))
 		for track, text := range item.Settings.TextSubtitles {

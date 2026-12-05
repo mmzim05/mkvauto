@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os/exec"
 	"sort"
 	"strconv"
 	"time"
@@ -190,51 +191,99 @@ func bin2(frame []uint16, width, height int) []uint16 {
 // 10 bits so 8-bit, 10-bit and encoded files are measured on one scale.
 func measureGrain(ctx context.Context, path string, at, seconds float64,
 	fps int) (Grain, float64, error) {
-	width, height, err := frameSize(ctx, path)
+	frames, err := openFrames(ctx, path, at, seconds, fps)
 	if err != nil {
 		return Grain{}, 0, err
 	}
-	cmd := command(ctx, "ffmpeg", "-v", "error",
-		"-ss", strconv.FormatFloat(at, 'f', 2, 64),
-		"-t", strconv.FormatFloat(seconds, 'f', 2, 64),
-		"-i", path, "-an", "-sn", "-dn",
-		"-vf", fmt.Sprintf("fps=%d,format=gray10le", fps),
-		"-f", "rawvideo", "-")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return Grain{}, 0, fmt.Errorf("ffmpeg pipe: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return Grain{}, 0, fmt.Errorf("start ffmpeg: %w", err)
-	}
 	var meter grainMeter
-	reader := bufio.NewReaderSize(stdout, 1<<20)
-	frame := make([]uint16, width*height)
 	for {
-		err := binary.Read(reader, binary.LittleEndian, frame)
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		frame, err := frames.next()
+		if err != nil {
+			return Grain{}, 0, frames.fail(err)
+		}
+		if frame == nil {
 			break
 		}
-		if err != nil {
-			// The read error is the one to report; ffmpeg's own end is
-			// added for context.
-			if killErr := cmd.Process.Kill(); killErr != nil {
-				err = fmt.Errorf("%w (stopping ffmpeg: %v)", err, killErr)
-			}
-			if waitErr := cmd.Wait(); waitErr != nil {
-				err = fmt.Errorf("%w (ffmpeg: %v)", err, waitErr)
-			}
-			return Grain{}, 0, fmt.Errorf("read frames: %w", err)
-		}
-		meter.add(frame, width, height)
+		meter.add(frame, frames.width, frames.height)
 	}
-	if err := cmd.Wait(); err != nil {
-		return Grain{}, 0, fmt.Errorf("ffmpeg: %w", err)
+	if err := frames.close(); err != nil {
+		return Grain{}, 0, err
 	}
 	if meter.frames == 0 {
 		return Grain{}, 0, errors.New("no frames decoded")
 	}
 	return meter.result(), meter.meanLuma(), nil
+}
+
+// frameReader reads the luma of a video as 10-bit frames from ffmpeg.
+type frameReader struct {
+	cmd           *exec.Cmd
+	reader        *bufio.Reader
+	width, height int
+}
+
+// openFrames starts decoding seconds of path from at, fps frames a second.
+func openFrames(ctx context.Context, path string, at, seconds float64,
+	fps int) (*frameReader, error) {
+	return openFramesWith(ctx, path, []string{
+		"-ss", strconv.FormatFloat(at, 'f', 2, 64),
+		"-t", strconv.FormatFloat(seconds, 'f', 2, 64)}, fmt.Sprintf("fps=%d", fps))
+}
+
+// openFramesWith starts decoding path with ffmpeg's input options before
+// it and the filter (frames to take) before the conversion to 10 bits.
+func openFramesWith(ctx context.Context, path string, input []string,
+	filter string) (*frameReader, error) {
+	width, height, err := frameSize(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"-v", "error"}, input...)
+	args = append(args, "-i", path, "-an", "-sn", "-dn",
+		"-vf", filter+",format=gray10le", "-f", "rawvideo", "-")
+	cmd := command(ctx, "ffmpeg", args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start ffmpeg: %w", err)
+	}
+	return &frameReader{cmd: cmd, reader: bufio.NewReaderSize(stdout, 1<<20),
+		width: width, height: height}, nil
+}
+
+// next returns the next frame, or nil at the end.
+func (f *frameReader) next() ([]uint16, error) {
+	frame := make([]uint16, f.width*f.height)
+	err := binary.Read(f.reader, binary.LittleEndian, frame)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return frame, nil
+}
+
+// close waits for ffmpeg after the last frame.
+func (f *frameReader) close() error {
+	if err := f.cmd.Wait(); err != nil {
+		return fmt.Errorf("ffmpeg: %w", err)
+	}
+	return nil
+}
+
+// fail stops ffmpeg after a read error, which is the one to report;
+// ffmpeg's own end is added for context.
+func (f *frameReader) fail(err error) error {
+	if killErr := f.cmd.Process.Kill(); killErr != nil {
+		err = fmt.Errorf("%w (stopping ffmpeg: %v)", err, killErr)
+	}
+	if waitErr := f.cmd.Wait(); waitErr != nil {
+		err = fmt.Errorf("%w (ffmpeg: %v)", err, waitErr)
+	}
+	return fmt.Errorf("read frames: %w", err)
 }
 
 // frameSize reads the first video stream's size.

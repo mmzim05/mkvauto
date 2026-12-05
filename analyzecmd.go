@@ -16,8 +16,11 @@ import (
 // the encoder settings the profile selector would choose, including the
 // grain synthesis level matched by trial encodes. Set MKVAUTO_GENRES (e.g.
 // "Animation,Family") to add what TMDB would know, MKVAUTO_HANDBRAKE
-// for a HandBrakeCLI that is not on the PATH, and MKVAUTO_NO_OCR=1 to
-// skip reading the subtitles into text.
+// for a HandBrakeCLI that is not on the PATH, MKVAUTO_NO_OCR=1 to skip
+// reading the subtitles into text, and MKVAUTO_SETTINGS_OUT to save each
+// file's settings as JSON (grain table included) at that path plus the
+// file's position (1, 2, ...) and ".json", with its HandBrake arguments
+// beside it in ".args", to encode test clips with.
 func runAnalyze(files []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -29,7 +32,7 @@ func runAnalyze(files []string) error {
 	if handbrake == "" {
 		handbrake = "HandBrakeCLI"
 	}
-	for _, file := range files {
+	for index, file := range files {
 		start := time.Now()
 		a, err := profile.Analyze(ctx, file, hints)
 		if err != nil {
@@ -47,6 +50,21 @@ func runAnalyze(files []string) error {
 		fmt.Printf("  measured: %s\n  HandBrake: %s\n", data, strings.Join(s.Args(nil, nil, nil), " "))
 		for _, reason := range s.Reasons {
 			fmt.Printf("  - %s\n", reason)
+		}
+		if out := os.Getenv("MKVAUTO_SETTINGS_OUT"); out != "" {
+			data, err := json.MarshalIndent(s, "", "  ")
+			if err != nil {
+				return err
+			}
+			path := fmt.Sprintf("%s%d.json", out, index+1)
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				return err
+			}
+			args := strings.Join(s.Args(nil, nil, nil), " ")
+			if err := os.WriteFile(strings.TrimSuffix(path, ".json")+".args",
+				[]byte(args), 0o644); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

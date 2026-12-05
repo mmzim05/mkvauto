@@ -42,9 +42,13 @@ type Settings struct {
 	// GrainTable is a film grain table (MatchGrain) that grav1synth writes
 	// into the finished encode (ApplyGrainTable); empty when the encoder's
 	// own grain settings stay.
-	GrainTable string   `json:"grain_table,omitempty"`
-	Class      string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
-	Reasons    []string `json:"reasons"` // why each choice was made
+	GrainTable string `json:"grain_table,omitempty"`
+	// GrainScenes scale the table's strength scene by scene (scenes.go);
+	// ApplyGrainTable writes it as one entry per scene. Kept apart, as
+	// the table's text per scene would be hundreds of kilobytes.
+	GrainScenes []GrainScene `json:"grain_scenes,omitempty"`
+	Class       string       `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
+	Reasons     []string     `json:"reasons"` // why each choice was made
 }
 
 // TextSubtitle is a subtitle track read into text: a SubRip (SRT) file,
@@ -302,9 +306,20 @@ func (s Settings) Args(audioLangs, subtitleLangs, textFiles []string) []string {
 
 // nameArgs names every subtitle track by its language alone ("English"),
 // and the one holding only forced captions "English (foreign parts)", so
-// the player's menu reads plainly. Jellyfin adds the format and Default
-// itself. A name that repeats gets a number ("English 2").
+// the player's menu reads plainly (see trackNames).
 func (s Settings) nameArgs(subtitleLangs []string, withText bool) []string {
+	names := s.trackNames(subtitleLangs, withText)
+	if len(names) == 0 {
+		return nil
+	}
+	return []string{"--subname", strings.Join(names, ",")}
+}
+
+// trackNames are the names of the subtitle tracks an encode keeps, in
+// order: the kept tracks of the source, the forced-only copy, then the
+// text tracks. Jellyfin adds the format and Default itself. A name that
+// repeats gets a number ("English 2").
+func (s Settings) trackNames(subtitleLangs []string, withText bool) []string {
 	if len(s.SubtitleTracks) == 0 {
 		return nil
 	}
@@ -322,9 +337,6 @@ func (s Settings) nameArgs(subtitleLangs []string, withText bool) []string {
 			names = append(names, trackName(text.Language, text.Forced))
 		}
 	}
-	if len(names) == 0 {
-		return nil
-	}
 	seen := map[string]int{}
 	for index, name := range names {
 		seen[name]++
@@ -332,7 +344,7 @@ func (s Settings) nameArgs(subtitleLangs []string, withText bool) []string {
 			names[index] = fmt.Sprintf("%s %d", name, seen[name])
 		}
 	}
-	return []string{"--subname", strings.Join(names, ",")}
+	return names
 }
 
 // trackName is a subtitle track's name: its language in English, and
