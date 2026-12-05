@@ -51,3 +51,10 @@ func TestDetectorFiresOncePerInsertion(t *testing.T) {
 		t.Fatalf("got %d removals, want 1 (the tray opening)", removals)
 	}
 }
+
+func TestNoDrivesSwitchHidesDrives(t *testing.T) {
+	t.Setenv("MKVAUTO_NO_DRIVES", "1")
+	if got := Drives(); len(got) != 0 {
+		t.Fatalf("Drives() = %v with MKVAUTO_NO_DRIVES=1, want none", got)
+	}
+}
