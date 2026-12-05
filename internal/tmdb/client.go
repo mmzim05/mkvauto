@@ -290,6 +290,23 @@ func editDistance(a, b string) int {
 	return prev[len(b)]
 }
 
+// minResemblance is how close a title must be to a disc label (squashed,
+// 1 = identical) to be taken without asking.
+const minResemblance = 0.6
+
+// Resembles reports whether title looks like the movie a disc label names:
+// their squashed forms are close, or one holds the other. Generic labels
+// ("LOGICAL_VOLUME_ID") resemble nothing TMDB finds for them.
+func Resembles(discName, title string) bool {
+	name, _ := parseDiscName(discName)
+	label, movie := squashTitle(name), squashTitle(title)
+	if label == "" || movie == "" {
+		return false
+	}
+	return strings.Contains(label, movie) || strings.Contains(movie, label) ||
+		similarity(label, movie) >= minResemblance
+}
+
 // MovieByID fetches one movie, e.g. one the user picked from a search.
 func (c *Client) MovieByID(id int) (Movie, error) {
 	var movie Movie

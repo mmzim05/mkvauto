@@ -272,3 +272,22 @@ func TestSaveArtworkReplacesOtherFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestResembles(t *testing.T) {
+	cases := []struct {
+		label, title string
+		want         bool
+	}{
+		{"LOGICAL_VOLUME_ID", "Emotional Logical", false},
+		{"THE_PASSION_OF_THE_CHRIST", "The Passion of the Christ", true},
+		{"NIGHTMAREBEFOREXMAS", "The Nightmare Before Christmas", true},
+		{"INTERSTELLAR", "Interstellar", true},
+		{"AVATAR_2009", "Avatar", true},
+		{"FLYBOYS", "Flyboys", true},
+	}
+	for _, c := range cases {
+		if got := Resembles(c.label, c.title); got != c.want {
+			t.Errorf("Resembles(%q, %q) = %v, want %v", c.label, c.title, got, c.want)
+		}
+	}
+}

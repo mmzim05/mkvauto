@@ -123,7 +123,7 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 	// The artwork question is only asked when the user is there to pick:
 	// they answered the movie question.
 	askArtwork := false
-	if len(movies) == 1 {
+	if len(movies) == 1 && tmdb.Resembles(discName, movies[0].Title) {
 		movie = movies[0]
 		logCh <- fmt.Sprintf("[%s] One TMDB match, %q: taking it and its top voted artwork",
 			device, movie.Title)
@@ -140,6 +140,10 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 		}
 		switch {
 		case !answered && len(movies) == 0:
+			return nil, artwork, nil
+		case !answered && !tmdb.Resembles(discName, movies[0].Title):
+			logCh <- fmt.Sprintf("[%s] No TMDB choice made; best match %q does not look like %q, so the disc keeps its label (Edit names it)",
+				device, movies[0].Title, discName)
 			return nil, artwork, nil
 		case !answered:
 			movie = movies[0]
