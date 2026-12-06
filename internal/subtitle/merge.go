@@ -16,10 +16,10 @@ import (
 // mergeReadings combines Tesseract's and PP-OCR's reading of one line.
 func mergeReadings(tesseract, ppocr string) string {
 	if tesseract == ppocr || tesseract == "" {
-		return pipesToI(ppocr)
+		return fixLetters(ppocr)
 	}
 	if ppocr == "" {
-		return pipesToI(tesseract)
+		return fixLetters(tesseract)
 	}
 	first, second := []rune(tesseract), []rune(ppocr)
 	var merged []rune
@@ -34,29 +34,66 @@ func mergeReadings(tesseract, ppocr string) string {
 			onlyPunctuation(part.second) &&
 			!insideWord(merged, second, part.secondEnd) &&
 			!(string(part.first) == "'" && string(part.second) == "\"")
+		if takeTesseract && len(part.second) == 0 &&
+			doubledQuote(merged, part.first, second, part.secondEnd) {
+			continue
+		}
 		if takeTesseract {
 			merged = append(merged, part.first...)
 		} else {
 			merged = append(merged, part.second...)
 		}
 	}
-	return pipesToI(strings.Join(strings.Fields(string(merged)), " "))
+	return fixLetters(strings.Join(strings.Fields(string(merged)), " "))
 }
 
-// pipesToI reads a | standing as a word (or before 'm, 'll ...) as the I
-// both engines at times take it for: Nightmare Before Christmas' sung
-// lines came out as "♪ | am the who". A | is never a word in subtitles.
-func pipesToI(text string) string {
-	if !strings.Contains(text, "|") {
-		return text
-	}
+// fixLetters reads the letters both engines take for one another by
+// where they stand in a word. A | standing as a word (or before 'm, 'll
+// ...) is the I both engines at times take it for: Nightmare Before
+// Christmas' sung lines came out as "♪ | am the who". So is a lone l
+// (Polar Express' "l-- I believe"): neither is ever a word in subtitles.
+// In a sans-serif font I and l are one glyph, and PP-OCR reads the l of
+// All as I ("AIl right"): an I between a capital and a small letter is l.
+func fixLetters(text string) string {
 	words := strings.Fields(text)
 	for index, word := range words {
-		if word == "|" || strings.HasPrefix(word, "|'") || strings.HasPrefix(word, "|’") {
-			words[index] = "I" + word[1:]
+		chars := []rune(word)
+		first := strings.IndexFunc(word, func(char rune) bool {
+			return char == '|' || unicode.IsLetter(char)
+		})
+		if first >= 0 {
+			first = len([]rune(word[:first]))
+			if (chars[first] == '|' || chars[first] == 'l') &&
+				(first+1 == len(chars) || !unicode.IsLetter(chars[first+1])) {
+				chars[first] = 'I'
+			}
 		}
+		for at := 1; at+1 < len(chars); at++ {
+			if chars[at] == 'I' && unicode.IsUpper(chars[at-1]) &&
+				unicode.IsLower(chars[at+1]) {
+				chars[at] = 'l'
+			}
+		}
+		words[index] = string(chars)
 	}
 	return strings.Join(words, " ")
+}
+
+// doubledQuote reports whether quote marks only Tesseract reads stand
+// next to another quote mark: it reads one quote as two at times (Polar
+// Express' "rebicycling."” and ["'WINTER).
+func doubledQuote(merged, extra, second []rune, end int) bool {
+	for _, char := range extra {
+		if !isQuote(char) {
+			return false
+		}
+	}
+	return (len(merged) > 0 && isQuote(merged[len(merged)-1])) ||
+		(end < len(second) && isQuote(second[end]))
+}
+
+func isQuote(char rune) bool {
+	return strings.ContainsRune("\"'“”‘’", char)
 }
 
 // onlyPunctuation reports whether text holds no letter or digit (an empty

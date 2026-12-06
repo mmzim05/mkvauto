@@ -19,6 +19,17 @@ func TestMergeReadings(t *testing.T) {
 		{"MAN: Yeah! Yeah!", "MAN:Yeah!Yeah!", "MAN: Yeah! Yeah!"},
 		{"QUARITCH: Freeze itrightthere.", "QUARITCH: Freeze it right there.",
 			"QUARITCH: Freeze it right there."},
+		// Polar Express: Tesseract reads one quote as two.
+		{`He calls it "rebicycling."”`, `He calls it "rebicycling."`,
+			`He calls it "rebicycling."`},
+		{`["'WINTER WONDERLAND" PLAYS`, `["WINTER WONDERLAND" PLAYS`,
+			`["WINTER WONDERLAND" PLAYS`},
+		{`She said, "'Tis so."`, `She said, "'Tis so."`, `She said, "'Tis so."`},
+		// PP-OCR reads the l of All as I; a lone l is I.
+		{"CONDUCTOR: All right.", "CONDUCTOR: AIl right.", "CONDUCTOR: All right."},
+		{"l-- I believe", "l-- I believe", "I-- I believe"},
+		{"-l don't know.", "-l don't know.", "-I don't know."},
+		{"Mr. McIntyre, I'm IN.", "Mr. McIntyre, I'm IN.", "Mr. McIntyre, I'm IN."},
 		{"", "Hello.", "Hello."},
 		{"Hello.", "", "Hello."},
 	}
