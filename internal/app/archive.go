@@ -621,6 +621,15 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 	if err != nil {
 		return fmt.Errorf("the encode did not check out: %w", err)
 	}
+	// Keep test clips of the raw for tuning the profile selector; a failure
+	// to cut them never keeps the raw rip.
+	a.setTaskStep(task, "Saving test clips", 0)
+	if saved, err := profile.SaveClips(ctx, movie.Path, profile.ClipsPath(movie.ID),
+		func(done float64) { a.setTaskStep(task, "Saving test clips", 100*done) }); err != nil {
+		a.recordLog(fmt.Sprintf("Test clips of %s not saved: %v", movie.ID, err))
+	} else if saved {
+		a.recordLog(fmt.Sprintf("Saved test clips of %s in %s", movie.ID, profile.ClipsDir()))
+	}
 	removed, err := a.lib().RemoveRaw(movie.ID)
 	if err != nil {
 		return err

@@ -39,6 +39,14 @@ func main() {
 		return
 	}
 
+	if len(os.Args) > 2 && os.Args[1] == "clips" {
+		if err := runClips(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Clips: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if len(os.Args) > 2 && os.Args[1] == "analyze" {
 		if err := runAnalyze(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Analyze: %v\n", err)

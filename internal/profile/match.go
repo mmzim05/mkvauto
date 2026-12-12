@@ -839,15 +839,18 @@ func denoiseLevels(estimate int) []int {
 // is how far an encode's picture is from the source's under
 // the grain: 1 - SSIM after hqdn3d smooths the grain away in both. The
 // encode's grain synthesis is not drawn (film grain side data is exported,
-// not applied).
+// not applied). Frames are paired by position, not by timestamp: a raw
+// rip such as VC-1 has frames with no timestamp, which the filter pairs
+// with the wrong frame (Robin Hood: 0.86 at every quality, 0.95 paired by
+// position).
 func structureError(ctx context.Context, encode, source string,
 	span ...string) (float64, error) {
 	args := []string{"-v", "error", "-export_side_data", "film_grain"}
 	args = append(append(args, span...), "-i", encode)
 	args = append(append(args, span...), "-i", source)
 	out, err := run(ctx, grainMatchTimeout, "ffmpeg", append(args,
-		"-lavfi", "[0:v]format=yuv420p,hqdn3d=6:4:6:4[e];"+
-			"[1:v]format=yuv420p,hqdn3d=6:4:6:4[s];[e][s]ssim=stats_file=-",
+		"-lavfi", "[0:v]setpts=N/24/TB,format=yuv420p,hqdn3d=6:4:6:4[e];"+
+			"[1:v]setpts=N/24/TB,format=yuv420p,hqdn3d=6:4:6:4[s];[e][s]ssim=stats_file=-",
 		"-f", "null", "-")...)
 	if err != nil {
 		return 0, fmt.Errorf("measure detail: %w", err)
