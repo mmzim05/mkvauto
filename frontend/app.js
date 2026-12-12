@@ -1760,6 +1760,15 @@ function renderRipCard(rip) {
   actions.push({ name: 'folder', title: 'File location' });
   actions.push({ name: 'logs', title: 'Logs' });
   const tags = [];
+  if (status === 'Encoded') {
+    tags.push({
+      text: 'Encoded',
+      kind: 'encoded',
+      title: rip.encoded_path
+        ? `Encode: ${rip.encoded_path}`
+        : `Encoded and sent: ${rip.archived_to}`
+    });
+  }
   if (status === 'Encoded' && rip.path) {
     tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
   }

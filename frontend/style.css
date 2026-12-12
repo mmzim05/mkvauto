@@ -1464,6 +1464,10 @@ a {
 .card-tag.tag-raw {
   background: #b08cff;
 }
+/* Encoded: the movie has its encode (AV1) in the library. */
+.card-tag.tag-encoded {
+  background: #5fb3a1;
+}
 /* Upload Queued / Uploading / Uploaded: waiting for, on its way to, or on,
    the target drive. */
 .card-tag.tag-uploading {
