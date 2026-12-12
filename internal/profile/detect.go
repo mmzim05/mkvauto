@@ -41,6 +41,10 @@ type Step func(text string, done float64)
 // MatchGrain's trial encodes take the rest.
 const analyzeShare = 0.35
 
+// detailShareOfBar is what MatchDetail's trial encodes take of the bar, after
+// Analyze; MatchGrain takes the rest.
+const detailShareOfBar = 0.1
+
 // Detect inspects a movie and picks its encoder settings: Analyze, Select,
 // then MatchGrain. step reports what it is doing, for the movie's card.
 // A failed inspection gives the settings of a typical disc of discType
@@ -62,8 +66,17 @@ func Detect(ctx context.Context, handbrake, path string, hints Hints,
 		return settings
 	}
 	settings := Select(analysis)
+	detailStep := func(text string, done float64) {
+		step(text, analyzeShare+done*detailShareOfBar)
+	}
+	if err := MatchDetail(ctx, handbrake, path, analysis, &settings,
+		detailStep); err != nil {
+		settings.Reasons = append(settings.Reasons,
+			"detail matching failed ("+err.Error()+"); the base quality is kept")
+	}
+	grainFrom := analyzeShare + detailShareOfBar
 	grainStep := func(text string, done float64) {
-		step(text, analyzeShare+done*(1-analyzeShare))
+		step(text, grainFrom+done*(1-grainFrom))
 	}
 	if err := MatchGrain(ctx, handbrake, path, analysis, hints.Tuning, &settings,
 		grainStep); err != nil {

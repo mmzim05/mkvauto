@@ -240,7 +240,8 @@ func openFramesWith(ctx context.Context, path string, input []string,
 	}
 	args := append([]string{"-v", "error"}, input...)
 	args = append(args, "-i", path, "-an", "-sn", "-dn",
-		"-vf", filter+",format=gray10le", "-f", "rawvideo", "-")
+		"-fps_mode", "passthrough", "-vf", filter+",format=gray10le",
+		"-f", "rawvideo", "-")
 	cmd := command(ctx, "ffmpeg", args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

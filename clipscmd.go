@@ -36,6 +36,18 @@ func runClips(args []string) error {
 			}
 		}
 		return nil
+	case "detail":
+		// mkvauto clips detail SOURCE ENCODE: the detail the encode lost,
+		// on every 12th frame (frames paired by position).
+		if len(args) != 3 {
+			return fmt.Errorf("usage: mkvauto clips detail SOURCE ENCODE")
+		}
+		loss, err := profile.DetailLoss(ctx, args[1], args[2])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("detail lost: %.3f\n", loss)
+		return nil
 	case "tune":
 		files := args[1:]
 		if len(files) == 0 {
@@ -67,6 +79,10 @@ func tuneClip(ctx context.Context, file string) error {
 		return err
 	}
 	s := profile.Select(a)
+	if err := profile.MatchDetail(ctx, handbrake, file, a, &s,
+		func(string, float64) {}); err != nil {
+		s.Reasons = append(s.Reasons, "detail matching failed ("+err.Error()+")")
+	}
 	if err := profile.MatchGrain(ctx, handbrake, file, a, profile.Tuning{}, &s,
 		func(string, float64) {}); err != nil {
 		s.Reasons = append(s.Reasons, "grain matching failed ("+err.Error()+")")
