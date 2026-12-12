@@ -3123,7 +3123,10 @@ function setupEvents() {
   const on = (name, fn) => rt()?.EventsOn?.(name, fn);
 
   on('disc:detected', ({ driveID }) => {
-    getDriveCard(driveID);
+    // A new disc starts clean: the last disc's failure no longer applies.
+    const card = getDriveCard(driveID);
+    card.errorText = '';
+    if (card.state === 'error') card.state = 'waiting';
     renderDrives();
   });
 
