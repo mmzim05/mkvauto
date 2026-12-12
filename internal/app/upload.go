@@ -90,6 +90,15 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 		a.showUpload(task, files.progress)
 		select {
 		case <-ctx.Done():
+			// A canceled task ends its copy; a session that ends leaves it
+			// running for the next one to follow.
+			a.archiveTasks.mu.Lock()
+			canceled := task.canceled
+			a.archiveTasks.mu.Unlock()
+			if canceled {
+				job.Kill()
+				removeUploadFiles(files)
+			}
 			return false, ctx.Err()
 		case <-time.After(uploadPoll):
 		}

@@ -1748,6 +1748,14 @@ function renderRipCard(rip) {
       });
     }
   }
+  if (task) {
+    actions.unshift({
+      name: 'stop',
+      title: task.running
+        ? 'Cancel the running job (an upload can be sent again later)'
+        : 'Cancel the waiting job'
+    });
+  }
   actions.push({ name: 'delete', title: 'Delete from disk' });
   actions.push({ name: 'folder', title: 'File location' });
   actions.push({ name: 'logs', title: 'Logs' });
@@ -2647,6 +2655,7 @@ async function cardAction(kind, id, action) {
       const rip = state.rips.find(r => r.id === id);
       if (action === 'encode') await go()?.EncodeRip(id);
       if (action === 'send') await go()?.SendMovie(id);
+      if (action === 'stop') await go()?.CancelMovieTask(id);
       if (
         action === 'clean' &&
         confirm(

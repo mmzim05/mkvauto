@@ -53,6 +53,10 @@ type MovieTask struct {
 	// detached: the copying runs in the upload process (upload.go), which
 	// a restart leaves running.
 	detached bool
+	// cancel ends the running task's context; canceled records that the
+	// user asked for it, so the end is not reported as a failure.
+	cancel   context.CancelFunc
+	canceled bool
 }
 
 // archiveRunner holds the movie tasks; the first one runs.
@@ -353,6 +357,39 @@ func (a *App) SendMovie(id string) error {
 	return nil
 }
 
+// CancelMovieTask cancels a movie's waiting or running task (a send, a raw
+// clean, a report). A running upload is killed; its partly copied files
+// stay on the target drive as `.part` files, which the next send continues.
+func (a *App) CancelMovieTask(id string) error {
+	r := &a.archiveTasks
+	r.mu.Lock()
+	found := false
+	kept := r.tasks[:0]
+	for _, task := range r.tasks {
+		switch {
+		case task.ID != id:
+			kept = append(kept, task)
+		case task.Running:
+			task.canceled = true
+			if task.cancel != nil {
+				task.cancel()
+			}
+			kept = append(kept, task) // runMovieTasks removes it once it ends
+			found = true
+		default:
+			found = true // a waiting task is simply dropped
+		}
+	}
+	r.tasks = kept
+	r.save()
+	r.mu.Unlock()
+	if !found {
+		return fmt.Errorf("%s has no task to cancel", id)
+	}
+	a.emitArchive()
+	return nil
+}
+
 // CleanRaw queues deleting a Done movie's raw rip, after its encode is
 // checked.
 func (a *App) CleanRaw(id string) error {
@@ -495,13 +532,23 @@ func (a *App) runMovieTasks(ctx context.Context) {
 			continue
 		}
 		a.emitArchive()
-		err := a.runMovieTask(ctx, task)
+		taskCtx, cancel := context.WithCancel(ctx)
+		r.mu.Lock()
+		task.cancel = cancel
+		r.mu.Unlock()
+		err := a.runMovieTask(taskCtx, task)
+		cancel()
 		if ctx.Err() != nil {
 			// The session ends: the task stays saved, and the next session
 			// runs it again (an upload it follows).
 			return
 		}
-		if err != nil {
+		r.mu.Lock()
+		canceled := task.canceled
+		r.mu.Unlock()
+		if canceled {
+			a.recordLog(fmt.Sprintf("%s: %s canceled", task.ID, task.Kind))
+		} else if err != nil {
 			a.recordLog(fmt.Sprintf("%s: %v", task.ID, err))
 			a.notifier.SendError("After encode", fmt.Sprintf("%s: %v", task.ID, err))
 		}

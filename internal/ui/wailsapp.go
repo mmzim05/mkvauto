@@ -446,6 +446,12 @@ func (w *WailsApp) SendMovie(id string) error {
 	return w.backend.SendMovie(id)
 }
 
+// CancelMovieTask cancels a movie's waiting or running send, clean or
+// report.
+func (w *WailsApp) CancelMovieTask(id string) error {
+	return w.backend.CancelMovieTask(id)
+}
+
 // CleanRaw queues deleting a Done movie's raw rip once its encode checks
 // out.
 func (w *WailsApp) CleanRaw(id string) error {
