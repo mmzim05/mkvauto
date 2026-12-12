@@ -151,3 +151,23 @@ SINFO:0,0,19,0,"` + tc.size + `"`
 		}
 	}
 }
+
+func TestRipOutcomeReportsUnreadableDisc(t *testing.T) {
+	var o ripOutcome
+	for _, line := range []string{
+		`MSG:2003,0,3,"Error 'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR' occurred while reading '/BDMV/STREAM/00011.m2ts' at offset '5642256384'","Error '%1' occurred while reading '%2' at offset '%3'","x","/BDMV/STREAM/00011.m2ts","5642256384"`,
+		`MSG:2023,131072,3,"Encountered 77 errors of type 'Read Error' - see http://www.makemkv.com/errors/read/","Encountered %1 errors of type '%2' - see %3","77","Read Error","http://www.makemkv.com/errors/read/"`,
+		`MSG:5004,128,2,"0 titles saved, 1 failed","%1 titles saved, %2 failed","0","1"`,
+	} {
+		o.observe(line)
+	}
+	err := o.err()
+	if err == nil || !strings.Contains(err.Error(), "77 read errors") || !strings.Contains(err.Error(), "00011.m2ts") {
+		t.Fatalf("err = %v; want the read errors and the file", err)
+	}
+	var ok ripOutcome
+	ok.observe(`MSG:5004,128,2,"1 titles saved, 0 failed","%1 titles saved, %2 failed","1","0"`)
+	if ok.err() != nil {
+		t.Fatalf("a rip with no failed titles gave %v", ok.err())
+	}
+}

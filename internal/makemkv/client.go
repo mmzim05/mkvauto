@@ -169,7 +169,10 @@ func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, o
 	}()
 
 	// Read progress from stdout
+	var outcome ripOutcome
+	outDone := make(chan struct{})
 	go func() {
+		defer close(outDone)
 		scanner := bufio.NewScanner(stdout)
 		// Increase buffer size for long lines
 		buf := make([]byte, 0, 64*1024)
@@ -177,6 +180,7 @@ func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, o
 
 		for scanner.Scan() {
 			line := scanner.Text()
+			outcome.observe(line)
 
 			// Send to log channel
 			if logCh != nil {
@@ -233,8 +237,13 @@ func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, o
 		}
 	}()
 
+	// All output must be read before Wait closes the pipe.
+	<-outDone
 	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("makemkvcon mkv failed: %w", err)
+	}
+	if err := outcome.err(); err != nil {
+		return err
 	}
 
 	// Send 100% when complete

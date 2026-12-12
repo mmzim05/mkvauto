@@ -1,6 +1,8 @@
 package makemkv
 
 import (
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -387,4 +389,57 @@ func ParseStatusMessage(line string) (status string, ok bool) {
 	}
 
 	return status, true
+}
+
+// ripOutcome collects what MakeMKV says about a rip. makemkvcon exits 0 even
+// when every title failed, so the messages are the only sign of a disc it
+// could not read.
+type ripOutcome struct {
+	failed     int    // titles reported as failed (MSG 5004)
+	readErrors int    // read errors reported at the end (MSG 2023)
+	firstFile  string // file of the first read error (MSG 2003)
+}
+
+var (
+	titlesFailedRe = regexp.MustCompile(`(\d+) titles? saved, (\d+) failed`)
+	readErrorsRe   = regexp.MustCompile(`Encountered (\d+) errors of type 'Read Error'`)
+	readingFileRe  = regexp.MustCompile(`occurred while reading '(/[^']*)'`)
+)
+
+// observe takes one makemkvcon output line.
+func (o *ripOutcome) observe(line string) {
+	msg, ok := ParseMessage(line)
+	if !ok {
+		return
+	}
+	switch msg.Code {
+	case 5004:
+		if m := titlesFailedRe.FindStringSubmatch(msg.Text); m != nil {
+			o.failed, _ = strconv.Atoi(m[2])
+		}
+	case 2023:
+		if m := readErrorsRe.FindStringSubmatch(msg.Text); m != nil {
+			o.readErrors, _ = strconv.Atoi(m[1])
+		}
+	case 2003:
+		if m := readingFileRe.FindStringSubmatch(msg.Text); m != nil && o.firstFile == "" {
+			o.firstFile = m[1]
+		}
+	}
+}
+
+// err is nil unless MakeMKV reported a failed title.
+func (o *ripOutcome) err() error {
+	if o.failed == 0 {
+		return nil
+	}
+	if o.readErrors == 0 {
+		return fmt.Errorf("MakeMKV could not save %d title(s)", o.failed)
+	}
+	where := ""
+	if o.firstFile != "" {
+		where = " (first in " + o.firstFile + ")"
+	}
+	return fmt.Errorf("the disc could not be read: %d read errors%s. "+
+		"Clean the disc and try again; if it fails in the same place, it is damaged", o.readErrors, where)
 }
