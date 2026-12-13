@@ -1105,9 +1105,18 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 		}()
 
 		ripStarted := time.Now()
+		keepCtx, stopKeep := context.WithCancel(ctx)
+		partial := keepPartial(keepCtx, staging,
+			filepath.Join(rawFolder, ".partial-"+filepath.Base(staging)+".mkv"))
 		err := a.makemkvClient.RipTitle(ripCtx, disc.Device, title.ID, staging, ripProgressCh, ripLogCh)
 		close(ripProgressCh)
 		close(ripLogCh)
+		kept, keptSize := partial.finish(stopKeep, err != nil && !cancelled.Load(),
+			filepath.Join(rawFolder, partialName(scanResult.DiscName)))
+		if kept != "" {
+			logCh <- fmt.Sprintf("[%s] Kept what was read of the failed rip: %s (%.1f GB; play it, or remux it with ffmpeg -c copy)",
+				disc.Device, kept, float64(keptSize)/1e9)
+		}
 
 		if err != nil {
 			if cancelled.Load() {
