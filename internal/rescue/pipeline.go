@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Phase names a step of the recovery.
@@ -19,6 +20,7 @@ const (
 	PhaseLocate  Phase = "locate"
 	PhaseRip     Phase = "rip"
 	PhaseJoin    Phase = "join"
+	PhaseReport  Phase = "report"
 )
 
 // ErrNoDamage means the film stream has no damaged stretch: a normal rip
@@ -75,6 +77,13 @@ type Result struct {
 	Failed []Segment `json:"failed"`
 	// Gaps is the film lost, on the disc's timeline.
 	Gaps GapReport `json:"gaps"`
+	// Passes and Samples tell how reading the disc went: how long each
+	// pass took, and how much was read as time went on.
+	Passes  []Pass   `json:"passes"`
+	Samples []Sample `json:"samples"`
+	// Dropped lists tracks some segments have and others lack; they are
+	// not in the joined film.
+	Dropped []string `json:"dropped"`
 	// Warnings are problems that did not stop the recovery.
 	Warnings []string `json:"warnings"`
 	// Joined is the finished film.
@@ -88,6 +97,9 @@ type job struct {
 	report func(Progress)
 	result Result
 	ripped []ripped
+	// started is when Run began; points are the film's entry points.
+	started time.Time
+	points  EntryPoints
 }
 
 func (j *job) image() string   { return filepath.Join(j.plan.Dir, "disc.iso") }
@@ -105,7 +117,7 @@ func (j *job) progress(phase Phase, fraction float64, disc *MapStats) {
 // plan.Output. It resumes from what plan.Dir already holds. report may be
 // nil.
 func Run(ctx context.Context, plan Plan, runner Runner, report func(Progress)) (*Result, error) {
-	j := &job{plan: plan, runner: runner, report: report}
+	j := &job{plan: plan, runner: runner, report: report, started: time.Now()}
 	if err := os.MkdirAll(plan.Dir, 0o755); err != nil {
 		return nil, fmt.Errorf("recover: %w", err)
 	}
@@ -119,6 +131,7 @@ func Run(ctx context.Context, plan Plan, runner Runner, report func(Progress)) (
 		{PhaseLocate, j.locate},
 		{PhaseRip, j.ripSegments},
 		{PhaseJoin, j.join},
+		{PhaseReport, j.annotate},
 	}
 	for _, step := range steps {
 		j.progress(step.phase, 0, nil)

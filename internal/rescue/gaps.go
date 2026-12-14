@@ -14,6 +14,15 @@ type Gap struct {
 	JoinedAt float64 `json:"joined_at"`
 	// Lost is the length of the gap in seconds.
 	Lost float64 `json:"lost"`
+	// FilmAt is where the gap starts by the film's own clock (the disc's
+	// clock less where the film starts), the time a player shows.
+	FilmAt float64 `json:"film_at"`
+	// Chapter is the chapter the gap starts in (0: not known), Bytes how
+	// much of the stream is missing, DecodeErrors how many errors the
+	// joined file gives on decoding 10 s around the join.
+	Chapter      int   `json:"chapter"`
+	Bytes        int64 `json:"bytes"`
+	DecodeErrors int   `json:"decode_errors"`
 }
 
 // GapReport is the film lost between the segments.

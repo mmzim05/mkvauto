@@ -31,6 +31,10 @@ type discRunner struct {
 	retries   int
 	holdRetry bool
 	cleanMap  bool
+	// slowPass makes the first pass last this long; decodeNoise makes
+	// every decode check of a join print two error lines.
+	slowPass    time.Duration
+	decodeNoise bool
 	// slowKey makes the backup write discatt.dat and then run on, as
 	// MakeMKV does until it is stopped.
 	slowKey bool
@@ -48,6 +52,10 @@ func (d *discRunner) Run(ctx context.Context, name string, args ...string) ([]by
 		return nil, d.sevenZip(args)
 	case "makemkvcon":
 		return nil, d.makemkv(args)
+	case "ffmpeg":
+		if d.decodeNoise && slices.Contains(args, "null") {
+			return []byte("error one\nerror two\n"), nil
+		}
 	}
 	return ExecRunner{}.Run(ctx, name, args...)
 }
@@ -56,6 +64,9 @@ func (d *discRunner) ddrescue(ctx context.Context, args []string) error {
 	image, mapFile := args[len(args)-2], args[len(args)-1]
 	if err := os.WriteFile(image, []byte("image"), 0o644); err != nil {
 		return err
+	}
+	if !slices.Contains(args, "-d") {
+		time.Sleep(d.slowPass)
 	}
 	text := "# Mapfile\n0x1000 + 1\n# pos size status\n0x0 0x800 +\n0x800 0x800 -\n"
 	if d.cleanMap {
@@ -100,16 +111,25 @@ func (d *discRunner) sevenZip(args []string) error {
 }
 
 // writeClipInfo writes the film's entry points: one at the start of each
-// unit, which is 32 source packets and 10 s.
+// unit, which is 32 source packets and 10 s. The film starts at 5 s on the
+// clip's clock. The playlist has chapters at 5 s, 30 s and 90 s.
 func (d *discRunner) writeClipInfo(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	var points []EntryPoint
 	for unit := 0; unit < d.units; unit++ {
-		points = append(points, EntryPoint{Time: float64(unit * 10), SPN: uint32(unit * 32)})
+		points = append(points, EntryPoint{Time: float64(unit*10 + 5), SPN: uint32(unit * 32)})
 	}
-	return os.WriteFile(filepath.Join(dir, "00800.clpi"), buildClip(points), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "00800.clpi"), buildClip(points), 0o644); err != nil {
+		return err
+	}
+	marks := []mark{{kind: 1, time: 5}, {kind: 1, time: 30}, {kind: 1, time: 90}}
+	playlist := buildPlaylist([]string{"00800"}, marks)
+	if err := os.MkdirAll(filepath.Join(dir, "..", "PLAYLIST"), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "..", "PLAYLIST", "00800.mpls"), playlist, 0o644)
 }
 
 // makemkv writes discatt.dat for a backup, and for a rip an mkv as long as
@@ -191,7 +211,7 @@ func TestRunJoinsTheCleanStretchesAndReportsTheGaps(t *testing.T) {
 	if len(result.Parts.Segments) != 3 {
 		t.Fatalf("segments %v; want 3", result.Parts.Segments)
 	}
-	want := []Gap{{DiscAt: 30, JoinedAt: 30, Lost: 20}, {DiscAt: 90, JoinedAt: 70, Lost: 10}}
+	want := []Gap{{DiscAt: 35, JoinedAt: 30, Lost: 20}, {DiscAt: 95, JoinedAt: 70, Lost: 10}}
 	if len(result.Gaps.Gaps) != 2 {
 		t.Fatalf("gaps %v; want %v", result.Gaps.Gaps, want)
 	}
@@ -351,5 +371,69 @@ func TestRunStopsWhenTheUserCancelsDuringTheRetry(t *testing.T) {
 	_, err := Run(ctx, plan, runner, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error %v; want the cancellation", err)
+	}
+}
+
+func TestRunNamesTheFilmTimeChapterAndSizeOfEachGap(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}, decodeNoise: true}
+	result, err := Run(context.Background(), newPlan(t), runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The film starts at 5 s on the clip's clock, so 35 s there is 30 s in
+	// the film. Chapter 2 starts at 30 s and chapter 3 at 90 s.
+	want := []struct {
+		filmAt  float64
+		chapter int
+		bytes   int64
+	}{{30, 2, 2 * UnitSize}, {90, 3, UnitSize}}
+	for i, gap := range result.Gaps.Gaps {
+		if !near(gap.FilmAt, want[i].filmAt) || gap.Chapter != want[i].chapter ||
+			gap.Bytes != want[i].bytes || gap.DecodeErrors != 2 {
+			t.Fatalf("gap %d is %+v; want film time %v, chapter %d, %d bytes, 2 decode errors",
+				i, gap, want[i].filmAt, want[i].chapter, want[i].bytes)
+		}
+	}
+}
+
+func TestRunListsTheTracksOnlySomeSegmentsHave(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}}
+	result, err := Run(context.Background(), newPlan(t), runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "audio ac3 fra: in 2 of 3 segments"
+	if len(result.Dropped) != 1 || result.Dropped[0] != want {
+		t.Fatalf("dropped %q; want [%q]", result.Dropped, want)
+	}
+}
+
+func TestRunTimesEachPassAndSamplesTheMap(t *testing.T) {
+	requireFFmpeg(t)
+	old := mapInterval
+	mapInterval = 20 * time.Millisecond
+	defer func() { mapInterval = old }()
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}, holdRetry: true,
+		slowPass: 150 * time.Millisecond}
+	plan := newPlan(t)
+	plan.RetrySeconds = 1
+	result, err := Run(context.Background(), plan, runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Passes) != 2 || result.Passes[0].Name != "first pass" ||
+		result.Passes[1].Name != "retry" || result.Passes[0].Seconds < 0.15 ||
+		result.Passes[1].Seconds < 1 {
+		t.Fatalf("passes %+v; want a first pass of 0.15 s or more and a retry of 1 s", result.Passes)
+	}
+	if len(result.Samples) < 3 {
+		t.Fatalf("samples %+v; want the map sampled while ddrescue ran", result.Samples)
+	}
+	for i := 1; i < len(result.Samples); i++ {
+		if result.Samples[i].Seconds <= result.Samples[i-1].Seconds {
+			t.Fatalf("samples %+v; want them in time order", result.Samples)
+		}
 	}
 }

@@ -76,3 +76,22 @@ func writeJSON(path string, value any) error {
 	}
 	return nil
 }
+
+// Report file names, in a movie's folder.
+const (
+	ReportJSON = ".mkvauto-recovery.json"
+	ReportText = ".mkvauto-recovery.txt"
+)
+
+// WriteReports leaves the recovery's result and its readable report in
+// dir, the movie's folder.
+func WriteReports(dir string, result *Result) error {
+	if err := writeJSON(filepath.Join(dir, ReportJSON), result); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, ReportText)
+	if err := os.WriteFile(path, []byte(result.Text()), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}

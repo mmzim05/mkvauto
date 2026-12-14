@@ -1,7 +1,9 @@
 package rescue
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +41,20 @@ func TestPlanAndProgressSurviveTheirFiles(t *testing.T) {
 	got, err := LoadProgress(progress)
 	if err != nil || got.Phase != PhaseRip || got.Fraction != 0.5 {
 		t.Fatalf("progress %+v, error %v; want the saved progress", got, err)
+	}
+}
+
+func TestWriteReportsLeavesTheDataAndTheText(t *testing.T) {
+	dir := t.TempDir()
+	result := &Result{Gaps: GapReport{Length: 60, JoinedLength: 60}}
+	if err := WriteReports(dir, result); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(dir, ReportText))
+	if err != nil || !strings.Contains(string(text), "nothing lost") {
+		t.Fatalf("text %q, error %v; want the report", text, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ReportJSON)); err != nil {
+		t.Fatal(err)
 	}
 }

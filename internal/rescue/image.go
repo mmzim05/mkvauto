@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -64,20 +65,24 @@ func waitForFile(ctx context.Context, path string, found func()) {
 // retry of what is left for as long as the plan allows. It resumes from the
 // map file, and reports the map's numbers while it runs.
 func (j *job) readDisc(ctx context.Context) error {
-	done := make(chan struct{})
-	defer close(done)
-	go j.watchMap(done)
+	stopWatching := j.watchMap()
+	defer stopWatching()
+	started := time.Now()
 	if err := j.ddrescue(ctx, "-n"); err != nil {
 		return fmt.Errorf("read disc: %w", err)
 	}
+	j.result.Passes = append(j.result.Passes,
+		Pass{Name: "first pass", Seconds: time.Since(started).Seconds()})
 	if err := j.retryBadAreas(ctx); err != nil {
 		return err
 	}
+	stopWatching()
 	stats, err := j.readMap()
 	if err != nil {
 		return err
 	}
 	j.result.Disc = stats
+	j.sample(stats)
 	return nil
 }
 
@@ -107,10 +112,13 @@ func (j *job) retryBadAreas(ctx context.Context) error {
 	retryCtx, cancel := context.WithTimeout(ctx,
 		time.Duration(j.plan.RetrySeconds)*time.Second)
 	defer cancel()
+	started := time.Now()
 	err = j.ddrescue(retryCtx, "-d", "-r1", "-T", retryStall)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	j.result.Passes = append(j.result.Passes,
+		Pass{Name: "retry", Seconds: time.Since(started).Seconds()})
 	if err != nil && retryCtx.Err() == nil {
 		j.result.Warnings = append(j.result.Warnings,
 			fmt.Sprintf("the retry pass ended with an error: %v", err))
@@ -118,20 +126,56 @@ func (j *job) retryBadAreas(ctx context.Context) error {
 	return nil
 }
 
-// watchMap reports the map file's numbers until done is closed.
-func (j *job) watchMap(done <-chan struct{}) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-			if stats, err := j.readMap(); err == nil {
-				j.progress(PhaseImage, stats.Rescued()/100, &stats)
+// mapInterval is how often the map file is read while ddrescue runs.
+var mapInterval = 2 * time.Second
+
+// maxSamples bounds the read history: past it, every other sample goes.
+const maxSamples = 400
+
+// watchMap reports the map file's numbers and records them as samples,
+// until the function it returns is called (once more is harmless).
+func (j *job) watchMap() func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(mapInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if stats, err := j.readMap(); err == nil {
+					j.progress(PhaseImage, stats.Rescued()/100, &stats)
+					j.sample(stats)
+				}
 			}
 		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() { close(done) })
+		<-finished
 	}
+}
+
+// sample records how much of the disc is read now.
+func (j *job) sample(stats MapStats) {
+	j.result.Samples = append(j.result.Samples, Sample{
+		Seconds:  time.Since(j.started).Seconds(),
+		Finished: stats.Finished,
+	})
+	if len(j.result.Samples) < maxSamples {
+		return
+	}
+	kept := j.result.Samples[:0]
+	for i, sample := range j.result.Samples {
+		if i%2 == 0 {
+			kept = append(kept, sample)
+		}
+	}
+	j.result.Samples = kept
 }
 
 // readMap parses the map file as it is now.

@@ -52,6 +52,8 @@ func (j *job) join(ctx context.Context) error {
 		clips[i], layouts[i] = c, c.streams
 	}
 	keep := commonLayout(layouts)
+	j.points = points
+	j.result.Dropped = droppedTracks(layouts)
 	dir := filepath.Join(j.plan.Dir, "join")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("join: %w", err)
@@ -266,4 +268,29 @@ func inAll(keyed []map[string]int, key string) bool {
 		}
 	}
 	return true
+}
+
+// droppedTracks names the tracks some segments have and others lack.
+func droppedTracks(layouts [][]stream) []string {
+	count := map[string]int{}
+	var order []string
+	label := map[string]string{}
+	for _, layout := range layouts {
+		for _, s := range layout {
+			key := streamKey(s, layout)
+			if count[key] == 0 {
+				order = append(order, key)
+				label[key] = strings.TrimSpace(fmt.Sprintf("%s %s %s", s.Type, s.Codec, s.Language))
+			}
+			count[key]++
+		}
+	}
+	var dropped []string
+	for _, key := range order {
+		if count[key] < len(layouts) {
+			dropped = append(dropped, fmt.Sprintf("%s: in %d of %d segments",
+				label[key], count[key], len(layouts)))
+		}
+	}
+	return dropped
 }
