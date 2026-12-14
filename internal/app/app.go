@@ -64,6 +64,13 @@ type App struct {
 	update         updater
 	vision         visionModel
 	archiveTasks   archiveRunner
+	// recoveries are the damaged discs being or already recovered;
+	// offers are failed rips whose disc is still in the drive, by device.
+	recoveries recoveryStore
+	offersMu   sync.Mutex
+	offers     map[string]*RecoveryRecord
+	// appCtx ends when the app does; set by Startup.
+	appCtx context.Context
 	// archiveIndex speeds up listing the target drive's movies.
 	archiveIndex *library.ArchiveIndex
 	// archiveArt fetches artwork for target drive movies with none.
@@ -128,6 +135,14 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 }
 
 // stateDir is ~/.mkvauto, where the queue, lock, log and workers live.
+// runCtx is the app's context, or a background one before it starts.
+func (a *App) runCtx() context.Context {
+	if a.appCtx != nil {
+		return a.appCtx
+	}
+	return context.Background()
+}
+
 func stateDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -141,6 +156,7 @@ func stateDir() (string, error) {
 // It blocks until ctx is cancelled.
 func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) error {
 	a.emit = emitFn
+	a.appCtx = ctx
 
 	dir, err := stateDir()
 	if err != nil {
@@ -247,6 +263,8 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	go a.watchPower(ctx)
 	a.archiveTasks.load()
 	go a.runMovieTasks(ctx)
+	a.recoveries.path = filepath.Join(dir, "recovery.json")
+	go a.resumeRecoveries(ctx)
 
 	<-ctx.Done()
 	return nil
@@ -436,6 +454,8 @@ func (a *App) GetConfig() *config.Config {
 func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.RawDir = s.RawDir
 	a.config.EncodedDir = s.EncodedDir
+	a.config.Recovery = config.RecoveryConfig{Dir: s.RecoveryDir,
+		RetryMinutes: s.RecoveryRetryMinutes}
 	a.config.HandBrake.BinaryPath = s.HBBinary
 	a.config.HandBrake.Threads = s.HBThreads
 	a.config.HandBrake.BluRay.AudioLanguages = s.BlurayAudio

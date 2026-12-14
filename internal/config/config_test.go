@@ -31,3 +31,22 @@ func TestWriteCreatesAMissingConfig(t *testing.T) {
 		t.Fatalf("config = %q, %v", got, err)
 	}
 }
+
+func TestRecoveryRetryTime(t *testing.T) {
+	cases := map[int]int{0: 7200, 30: 1800, -1: 0}
+	for minutes, want := range cases {
+		got := RecoveryConfig{RetryMinutes: minutes}.RetrySeconds()
+		if got != want {
+			t.Errorf("%d minutes: %d s; want %d", minutes, got, want)
+		}
+	}
+}
+
+func TestRecoveryWorkFolderDefaultsToAHiddenFolderInTheLibrary(t *testing.T) {
+	if got := (RecoveryConfig{}).WorkDir("/lib"); got != "/lib/.mkvauto-recovery" {
+		t.Errorf("default %q", got)
+	}
+	if got := (RecoveryConfig{Dir: "/mnt/build"}).WorkDir("/lib"); got != "/mnt/build" {
+		t.Errorf("set %q", got)
+	}
+}

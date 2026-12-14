@@ -18,6 +18,10 @@ type ConfigInfo struct {
 	// Directories
 	RawDir     string `json:"rawDir"`
 	EncodedDir string `json:"encodedDir"`
+	// Recovery of damaged discs: its work folder and how long bad areas
+	// are retried (0 = the default).
+	RecoveryDir          string `json:"recoveryDir"`
+	RecoveryRetryMinutes int    `json:"recoveryRetryMinutes"`
 
 	// HandBrake
 	HBBinary     string `json:"hbBinary"`

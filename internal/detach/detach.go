@@ -96,6 +96,19 @@ func (job *Job) Alive() bool {
 	return ok && state != 'Z' && state != 'X' && start == job.Started
 }
 
+// Interrupt asks the job's whole process group to stop, as Ctrl-C does, so
+// programs such as ddrescue save their state first.
+func (job *Job) Interrupt() error {
+	if !job.Alive() {
+		return nil
+	}
+	if err := syscall.Kill(-job.PID, syscall.SIGINT); err != nil &&
+		!errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
+}
+
 // Kill ends the job's whole process group, if it still runs.
 func (job *Job) Kill() error {
 	if !job.Alive() {

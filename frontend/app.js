@@ -40,7 +40,10 @@ const state = {
   // What the movie dialogs are editing instead of answering a rip's
   // question: { kind: 'drive' | 'rip' | 'archive', id, movieID }, or null.
   editTarget: null,
-  artwork: {}
+  artwork: {},
+  // Damaged discs: failed rips that can be recovered, recoveries running,
+  // and those that are over (GetRecoveries, event recovery:update).
+  recoveries: []
 };
 
 // ---- Drive card helpers ----
@@ -172,6 +175,14 @@ const ICONS = {
     '<polyline points="1 4 1 10 7 10"/>' +
       '<path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>'
   ),
+  // Recover: a life buoy, for a disc that is only partly readable.
+  recover: icon(
+    '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>' +
+      '<line x1="5.6" y1="5.6" x2="9.2" y2="9.2"/>' +
+      '<line x1="14.8" y1="14.8" x2="18.4" y2="18.4"/>' +
+      '<line x1="18.4" y1="5.6" x2="14.8" y2="9.2"/>' +
+      '<line x1="9.2" y1="14.8" x2="5.6" y2="18.4"/>'
+  ),
   // Send: an arrow up to the target drive.
   send: icon(
     '<line x1="12" y1="17" x2="12" y2="4"/>' +
@@ -216,7 +227,10 @@ function mediaCard({
   // tags are more tabs after the stage's: {text, kind, title}.
   tags = [],
   draggable = false,
-  archive = false
+  archive = false,
+  // timeline marks where a recovered film is lost: {length, gaps: [{at,
+  // lost}]} in seconds.
+  timeline = null
 } = {}) {
   const card = document.createElement('div');
   if (draggable) {
@@ -280,6 +294,7 @@ function mediaCard({
       ${title ? `<div class="drive-disc-name">${escapeHTML(title)}</div>` : ''}
       ${error ? `<div class="drive-error-text">${escapeHTML(error)}</div>` : ''}
       ${progressHTML}
+      ${timeline ? timelineHTML(timeline) : ''}
     </div>
     <div class="card-icons">${actions
       .map(
@@ -310,6 +325,33 @@ function mediaCard({
     .querySelector('.card-cover')
     ?.addEventListener('error', e => e.target.remove());
   return card;
+}
+
+// timelineHTML draws the film as a bar with a red mark for each gap the
+// disc could not give.
+function timelineHTML({ length, gaps }) {
+  const marks = gaps
+    .map(
+      gap => `<span class="recovery-gap"
+    style="left:${(100 * gap.at) / length}%;width:${(100 * gap.lost) / length}%"
+    title="${escapeHTML(gapText(gap))}"></span>`
+    )
+    .join('');
+  return `<div class="recovery-bar">${marks}</div>`;
+}
+
+// lostPercent is how much of the film a recovery lost, to one decimal.
+function lostPercent({ lost, length }) {
+  return ((100 * lost) / length).toFixed(1);
+}
+
+// gapText says where a gap is, by the film's clock.
+function gapText(gap) {
+  const at = Math.floor(gap.at);
+  const minutes = Math.floor(at / 60);
+  const clock = `${minutes}:${String(at % 60).padStart(2, '0')}`;
+  const chapter = gap.chapter ? `, chapter ${gap.chapter}` : '';
+  return `${gap.lost.toFixed(1)} s lost at ${clock}${chapter}`;
 }
 
 // artworkRev counts the artwork saves made from this page. It rides on
@@ -354,6 +396,8 @@ function renderDrives() {
 }
 
 function driveCard(d) {
+  const recovery = recoveryOf(d.id);
+  if (recovery) return recoveryDriveCard(d, recovery);
   const [badge, badgeClass] =
     d.paused && d.state === 'ripping'
       ? ['Paused', 'badge-input']
@@ -406,6 +450,98 @@ function driveCard(d) {
   });
   card.dataset.drive = d.id;
   return card;
+}
+
+// ---- Damaged discs: recovery (internal/rescue) ----
+
+const RECOVERY_PHASES = {
+  key: 'Reading the disc key',
+  image: 'Reading the disc',
+  extract: 'Unpacking the image',
+  locate: 'Finding the damage',
+  rip: 'Ripping the clean parts',
+  join: 'Joining the parts',
+  report: 'Checking the joins'
+};
+
+// recoveryOf is the recovery a drive's card shows: the latest one that is
+// not filed yet (a filed one is a movie, and shows on its own card).
+function recoveryOf(device) {
+  return state.recoveries.findLast(
+    r => r.device === device && r.status !== 'filed'
+  );
+}
+
+// recoveryDriveCard is a drive card whose disc is being recovered, or can
+// be: it offers the recovery, shows its progress, or says why it failed.
+function recoveryDriveCard(d, recovery) {
+  const running = recovery.status === 'running';
+  const offered = recovery.status === 'offered';
+  const actions = [];
+  if (offered) {
+    actions.push({
+      name: 'recover',
+      title: 'Recover the film from this disc (reads it with ddrescue)'
+    });
+  } else if (running) {
+    actions.push({
+      name: 'cancel-recovery',
+      icon: 'stop',
+      title: 'Stop the recovery (it can be resumed)'
+    });
+  } else {
+    actions.push({
+      name: 'retry-recovery',
+      icon: 'retry',
+      title: 'Start the recovery again (the disc must be in the drive)'
+    });
+    actions.push({
+      name: 'delete-recovery',
+      icon: 'delete',
+      title: 'Delete the recovery files'
+    });
+  }
+  if (!running) actions.push({ name: 'eject', title: 'Eject' });
+  actions.push({ name: 'logs', title: 'Logs' });
+  const pct = (recovery.fraction * 100).toFixed(1);
+  const read =
+    recovery.phase === 'image'
+      ? ` · ${recovery.rescued.toFixed(1)}% of the disc read`
+      : '';
+  const card = mediaCard({
+    state: running ? 'ripping' : 'error',
+    label: d.id,
+    badge: offered
+      ? 'Damaged'
+      : running
+        ? 'Recovering'
+        : recovery.status === 'cancelled'
+          ? 'Cancelled'
+          : 'Failed',
+    badgeClass: running ? 'badge-ripping' : 'badge-error',
+    title: recovery.movie_title || recovery.disc_name,
+    error: offered
+      ? `The disc could not be read (${recovery.read_errors} read errors). ` +
+        'Recover what can be read?'
+      : recovery.error,
+    progress: running ? recovery.fraction * 100 : null,
+    progressText: `${RECOVERY_PHASES[recovery.phase] || 'Starting'} ${pct}%` + read,
+    artwork: d.artwork,
+    actions,
+    kind: 'drive',
+    id: d.id
+  });
+  card.dataset.drive = d.id;
+  return card;
+}
+
+async function refreshRecoveries() {
+  try {
+    state.recoveries = (await go()?.GetRecoveries()) || [];
+    renderDrives();
+  } catch (e) {
+    appendLog('Could not load the recoveries: ' + e);
+  }
 }
 
 // Index matches encode.ItemStatus in internal/encode/queue.go.
@@ -1772,6 +1908,16 @@ function renderRipCard(rip) {
   if (status === 'Encoded' && rip.path) {
     tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
   }
+  if (rip.recovery) {
+    tags.push({
+      text: 'Recovered',
+      kind: 'recovered',
+      title:
+        `Rescued from a damaged disc: ${rip.recovery.lost.toFixed(0)} s ` +
+        `of the film (${lostPercent(rip.recovery)}%) could not be read. ` +
+        'The logs show where.'
+    });
+  }
   if (task?.uploading) {
     tags.push({
       text: 'Uploading',
@@ -1818,7 +1964,10 @@ function renderRipCard(rip) {
         : `${TASK_NAMES[task.kind]}: waiting`
       : '',
     artwork: rip.artwork,
-    tooltip: rip.path || rip.encoded_path || rip.archived_to
+    tooltip: rip.path || rip.encoded_path || rip.archived_to,
+    timeline: rip.recovery
+      ? { length: rip.recovery.length, gaps: rip.recovery.gaps || [] }
+      : null
   });
 }
 
@@ -2643,6 +2792,21 @@ async function cardAction(kind, id, action) {
       ) {
         await go()?.EjectDrive(id);
       }
+      const recovery = recoveryOf(id);
+      if (action === 'recover') await go()?.StartRecovery(id);
+      if (action === 'cancel-recovery') await go()?.CancelRecovery(recovery.id);
+      if (action === 'retry-recovery') await go()?.RetryRecovery(recovery.id);
+      if (
+        action === 'delete-recovery' &&
+        confirm(
+          `Delete the recovery files of "${recovery.disc_name}"? ` +
+            'This removes the disc image and the segment rips (the film ' +
+            'in the library stays), so the disc must be read again to ' +
+            'recover it.'
+        )
+      ) {
+        await go()?.DeleteRecoveryFiles(recovery.id);
+      }
       if (action === 'retry') {
         await go()?.RetryScan(id);
         Object.assign(d, {
@@ -3221,6 +3385,18 @@ function setupEvents() {
     }
   });
 
+  on('recovery:update', info => {
+    const at = state.recoveries.findIndex(r => r.id === info.id);
+    if (info.removed) {
+      state.recoveries = state.recoveries.filter(r => r.id !== info.id);
+    } else if (at < 0) {
+      state.recoveries.push(info);
+    } else {
+      state.recoveries[at] = info;
+    }
+    renderDrives();
+  });
+
   on('update:state', renderUpdate);
 
   on('power:update', ({ action }) => {
@@ -3743,6 +3919,12 @@ function setupControls() {
       const s = {
         rawDir: document.getElementById('setting-raw-dir').value.trim(),
         encodedDir: document.getElementById('setting-encoded-dir').value.trim(),
+        recoveryDir: document
+          .getElementById('setting-recovery-dir')
+          .value.trim(),
+        recoveryRetryMinutes:
+          parseInt(document.getElementById('setting-recovery-retry').value) ||
+          0,
         hbBinary: document.getElementById('setting-hb-binary').value.trim(),
         hbThreads:
           parseInt(document.getElementById('setting-hb-threads').value) || 0,
@@ -3787,6 +3969,8 @@ function setupControls() {
           ...state.config,
           rawDir: s.rawDir,
           encodedDir: s.encodedDir,
+          recoveryDir: s.recoveryDir,
+          recoveryRetryMinutes: s.recoveryRetryMinutes,
           hbBinary: s.hbBinary,
           hbThreads: s.hbThreads,
           blurayAudio: s.blurayAudio.join(', '),
@@ -3872,6 +4056,9 @@ function openSettingsModal() {
   const c = state.config;
   document.getElementById('setting-raw-dir').value = c.rawDir || '';
   document.getElementById('setting-encoded-dir').value = c.encodedDir || '';
+  document.getElementById('setting-recovery-dir').value = c.recoveryDir || '';
+  document.getElementById('setting-recovery-retry').value =
+    c.recoveryRetryMinutes ?? 0;
   document.getElementById('setting-delete-raw').checked =
     !!state.archiveStatus.delete_raw;
   document.getElementById('setting-hb-binary').value = c.hbBinary || '';
@@ -4106,6 +4293,7 @@ async function init() {
     state.queue = (await go()?.GetQueueItems()) || [];
     state.rips = (await go()?.GetRippedMovies()) || [];
     renderQueue();
+    refreshRecoveries();
     refreshWorkers();
     setInterval(refreshWorkers, 5000); // remote workers' stats
     refreshStorage();

@@ -428,6 +428,34 @@
               </p>
             </div>
             <div class="setting-row">
+              <label class="setting-label">Recovery folder</label>
+              <input
+                type="text"
+                id="setting-recovery-dir"
+                class="setting-path"
+                placeholder="Inside the library"
+              />
+              <p class="setting-desc">
+                Where a damaged disc is recovered: its image, extracted files
+                and segment rips take about six times the film's size. Pick a
+                fast disk that is not encrypted. Empty: a hidden folder inside
+                the library.
+              </p>
+            </div>
+            <div class="setting-row">
+              <label class="setting-label">Retry bad areas for (minutes)</label>
+              <input
+                type="number"
+                id="setting-recovery-retry"
+                min="-1"
+                step="10"
+              />
+              <p class="setting-desc">
+                After the first pass a recovery retries what the drive could
+                not read, for this long. 0: 120 minutes. -1: no retry.
+              </p>
+            </div>
+            <div class="setting-row">
               <button type="button" id="btn-scan">
                 Scan for missing encodes
               </button>

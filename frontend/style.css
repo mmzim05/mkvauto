@@ -1460,6 +1460,26 @@ a {
 .hold-tag {
   background: var(--held);
 }
+/* Recovered: rescued from a damaged disc; the card's bar shows the gaps. */
+.card-tag.tag-recovered {
+  background: #e5a24a;
+}
+/* The film as a bar, with a red mark where the disc could not be read. */
+.recovery-bar {
+  position: relative;
+  height: 6px;
+  margin-top: 4px;
+  background: var(--bg3);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.recovery-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  background: var(--error);
+}
 /* Raw: the raw rip is still on this computer. */
 .card-tag.tag-raw {
   background: #b08cff;

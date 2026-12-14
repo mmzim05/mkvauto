@@ -1,29 +1,9 @@
 package rescue
 
-import (
-	"bytes"
-	"os"
-	"path/filepath"
-	"testing"
-)
-
-// streamWithZeroUnits writes units of 6144 bytes; the listed ones are
-// all zero, the rest hold data.
-func streamWithZeroUnits(t *testing.T, units int, zero ...int) string {
-	t.Helper()
-	data := bytes.Repeat([]byte{0xC0}, units*UnitSize)
-	for _, unit := range zero {
-		clear(data[unit*UnitSize : (unit+1)*UnitSize])
-	}
-	path := filepath.Join(t.TempDir(), "00800.m2ts")
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
+import "testing"
 
 func TestFindDamageGroupsNeighbouringZeroUnits(t *testing.T) {
-	path := streamWithZeroUnits(t, 12, 3, 4, 9)
+	path := numberedStream(t, 12, 3, 4, 9)
 	got, err := FindDamage(path)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +15,7 @@ func TestFindDamageGroupsNeighbouringZeroUnits(t *testing.T) {
 }
 
 func TestFindDamageOfACleanStreamIsEmpty(t *testing.T) {
-	got, err := FindDamage(streamWithZeroUnits(t, 4))
+	got, err := FindDamage(numberedStream(t, 4))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +25,7 @@ func TestFindDamageOfACleanStreamIsEmpty(t *testing.T) {
 }
 
 func TestFindDamageSeesAHoleAtTheEnd(t *testing.T) {
-	got, err := FindDamage(streamWithZeroUnits(t, 5, 4))
+	got, err := FindDamage(numberedStream(t, 5, 4))
 	if err != nil {
 		t.Fatal(err)
 	}

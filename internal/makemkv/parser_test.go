@@ -165,6 +165,11 @@ func TestRipOutcomeReportsUnreadableDisc(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "77 read errors") || !strings.Contains(err.Error(), "00011.m2ts") {
 		t.Fatalf("err = %v; want the read errors and the file", err)
 	}
+	var unreadable *ReadError
+	if !errors.As(err, &unreadable) || unreadable.Count != 77 ||
+		unreadable.File != "/BDMV/STREAM/00011.m2ts" {
+		t.Fatalf("err = %v; want a ReadError of 77 in 00011.m2ts", err)
+	}
 	var ok ripOutcome
 	ok.observe(`MSG:5004,128,2,"1 titles saved, 0 failed","%1 titles saved, %2 failed","1","0"`)
 	if ok.err() != nil {

@@ -598,6 +598,11 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 	if movie.Path == "" {
 		return nil // already gone
 	}
+	if movie.Recovery != nil {
+		a.recordLog(fmt.Sprintf("Kept the raw rip of %s: it was recovered from "+
+			"a damaged disc and cannot be ripped again", movie.ID))
+		return nil
+	}
 	encoded := movie.EncodedPath
 	if encoded == "" && movie.ArchivedTo != "" {
 		archive, err := a.archive()

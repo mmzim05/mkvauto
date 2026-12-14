@@ -84,6 +84,12 @@ func TestPackageCommands(t *testing.T) {
 	if got := ubuntu.installHint("tesseract"); got != "sudo apt-get install -y tesseract-ocr tesseract-ocr-eng" {
 		t.Errorf("ubuntu tesseract hint: %q", got)
 	}
+	if got := strings.Join(arch.packageCommand("ddrescue"), " "); got != "pacman -S --needed --noconfirm ddrescue" {
+		t.Errorf("arch ddrescue: %q", got)
+	}
+	if got := ubuntu.installHint("7zip"); got != "sudo apt-get install -y 7zip" {
+		t.Errorf("ubuntu 7zip hint: %q", got)
+	}
 	if !strings.Contains(arch.installHint("makemkv"), "yay") {
 		t.Error("arch makemkv hint should name the AUR")
 	}

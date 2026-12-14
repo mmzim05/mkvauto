@@ -589,37 +589,66 @@ func (w *WailsApp) GetRippedMovies() ([]library.Movie, error) {
 func (w *WailsApp) GetConfig() ConfigInfo {
 	cfg := w.backend.GetConfig()
 	return ConfigInfo{
-		RawDir:          cfg.RawDir,
-		EncodedDir:      cfg.EncodedDir,
-		HBBinary:        cfg.HandBrake.BinaryPath,
-		HBPresetsDir:    cfg.HandBrake.PresetsDir,
-		HBThreads:       cfg.HandBrake.Threads,
-		MaxCores:        runtime.NumCPU(),
-		BlurayAudio:     strings.Join(cfg.HandBrake.BluRay.AudioLanguages, ", "),
-		BluraySubtitle:  strings.Join(cfg.HandBrake.BluRay.SubtitleLanguages, ", "),
-		DVDAudio:        strings.Join(cfg.HandBrake.DVD.AudioLanguages, ", "),
-		DVDSubtitle:     strings.Join(cfg.HandBrake.DVD.SubtitleLanguages, ", "),
-		UHD4KAudio:      strings.Join(cfg.HandBrake.UHD4K.AudioLanguages, ", "),
-		UHD4KSubtitle:   strings.Join(cfg.HandBrake.UHD4K.SubtitleLanguages, ", "),
-		BlurayPreset:    cfg.HandBrake.BluRay.PresetFile,
-		DVDPreset:       cfg.HandBrake.DVD.PresetFile,
-		UHD4KPreset:     cfg.HandBrake.UHD4K.PresetFile,
-		MKVBinary:       cfg.MakeMKV.BinaryPath,
-		MovieMinMins:    cfg.Thresholds.MovieMinMinutes,
-		EpisodeMinMins:  cfg.Thresholds.EpisodeMinMinutes,
-		SizeTolerance:   cfg.Thresholds.MainFeatureSizeToleranceGB,
-		SkipPrompt:      cfg.Transcode.SkipPrompt,
-		DiscordWebhook:  cfg.DiscordWebhook,
-		NtfyURL:         cfg.NtfyURL,
-		TMDBEnabled:     cfg.TMDB.Enabled,
-		TMDBAPIKey:      cfg.TMDB.APIKey,
-		SubtitleOCR:     cfg.Subtitles.OCR,
-		Vision:          cfg.Subtitles.Vision,
-		VisionURL:       cfg.Subtitles.VisionURL,
-		VisionModel:     cfg.Subtitles.VisionModel,
-		VisionAPIKey:    cfg.Subtitles.VisionAPIKey,
-		TuningSpots:     cfg.HandBrake.Tuning.Spots,
-		TuningPasses:    cfg.HandBrake.Tuning.Passes,
-		TuningTolerance: cfg.HandBrake.Tuning.Tolerance,
+		RawDir:               cfg.RawDir,
+		EncodedDir:           cfg.EncodedDir,
+		RecoveryDir:          cfg.Recovery.Dir,
+		RecoveryRetryMinutes: cfg.Recovery.RetryMinutes,
+		HBBinary:             cfg.HandBrake.BinaryPath,
+		HBPresetsDir:         cfg.HandBrake.PresetsDir,
+		HBThreads:            cfg.HandBrake.Threads,
+		MaxCores:             runtime.NumCPU(),
+		BlurayAudio:          strings.Join(cfg.HandBrake.BluRay.AudioLanguages, ", "),
+		BluraySubtitle:       strings.Join(cfg.HandBrake.BluRay.SubtitleLanguages, ", "),
+		DVDAudio:             strings.Join(cfg.HandBrake.DVD.AudioLanguages, ", "),
+		DVDSubtitle:          strings.Join(cfg.HandBrake.DVD.SubtitleLanguages, ", "),
+		UHD4KAudio:           strings.Join(cfg.HandBrake.UHD4K.AudioLanguages, ", "),
+		UHD4KSubtitle:        strings.Join(cfg.HandBrake.UHD4K.SubtitleLanguages, ", "),
+		BlurayPreset:         cfg.HandBrake.BluRay.PresetFile,
+		DVDPreset:            cfg.HandBrake.DVD.PresetFile,
+		UHD4KPreset:          cfg.HandBrake.UHD4K.PresetFile,
+		MKVBinary:            cfg.MakeMKV.BinaryPath,
+		MovieMinMins:         cfg.Thresholds.MovieMinMinutes,
+		EpisodeMinMins:       cfg.Thresholds.EpisodeMinMinutes,
+		SizeTolerance:        cfg.Thresholds.MainFeatureSizeToleranceGB,
+		SkipPrompt:           cfg.Transcode.SkipPrompt,
+		DiscordWebhook:       cfg.DiscordWebhook,
+		NtfyURL:              cfg.NtfyURL,
+		TMDBEnabled:          cfg.TMDB.Enabled,
+		TMDBAPIKey:           cfg.TMDB.APIKey,
+		SubtitleOCR:          cfg.Subtitles.OCR,
+		Vision:               cfg.Subtitles.Vision,
+		VisionURL:            cfg.Subtitles.VisionURL,
+		VisionModel:          cfg.Subtitles.VisionModel,
+		VisionAPIKey:         cfg.Subtitles.VisionAPIKey,
+		TuningSpots:          cfg.HandBrake.Tuning.Spots,
+		TuningPasses:         cfg.HandBrake.Tuning.Passes,
+		TuningTolerance:      cfg.HandBrake.Tuning.Tolerance,
 	}
+}
+
+// GetRecoveries lists the damaged discs: failed rips that can be
+// recovered, recoveries running, and those that are over.
+func (w *WailsApp) GetRecoveries() []app.RecoveryInfo {
+	return w.backend.GetRecoveries()
+}
+
+// StartRecovery recovers the disc in the drive whose rip failed.
+func (w *WailsApp) StartRecovery(device string) error {
+	return w.backend.StartRecovery(device)
+}
+
+// RetryRecovery starts a failed or cancelled recovery again; the disc
+// must be in the drive.
+func (w *WailsApp) RetryRecovery(id string) error {
+	return w.backend.RetryRecovery(id)
+}
+
+// CancelRecovery stops a running recovery.
+func (w *WailsApp) CancelRecovery(id string) error {
+	return w.backend.CancelRecovery(id)
+}
+
+// DeleteRecoveryFiles deletes the work folder of a recovery that is over.
+func (w *WailsApp) DeleteRecoveryFiles(id string) error {
+	return w.backend.DeleteRecoveryFiles(id)
 }

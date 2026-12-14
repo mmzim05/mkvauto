@@ -436,10 +436,23 @@ func (o *ripOutcome) err() error {
 	if o.readErrors == 0 {
 		return fmt.Errorf("MakeMKV could not save %d title(s)", o.failed)
 	}
+	return &ReadError{Count: o.readErrors, File: o.firstFile}
+}
+
+// ReadError means the drive could not read part of the disc. The disc may
+// be recoverable with the rescue package.
+type ReadError struct {
+	// Count is the read errors MakeMKV reported; File the first file with one.
+	Count int
+	File  string
+}
+
+func (e *ReadError) Error() string {
 	where := ""
-	if o.firstFile != "" {
-		where = " (first in " + o.firstFile + ")"
+	if e.File != "" {
+		where = " (first in " + e.File + ")"
 	}
-	return fmt.Errorf("the disc could not be read: %d read errors%s. "+
-		"Clean the disc and try again; if it fails in the same place, it is damaged", o.readErrors, where)
+	return fmt.Sprintf("the disc could not be read: %d read errors%s. "+
+		"Clean the disc and try again; if it fails in the same place, it is damaged",
+		e.Count, where)
 }

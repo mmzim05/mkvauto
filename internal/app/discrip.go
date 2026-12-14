@@ -50,6 +50,9 @@ type discRip struct {
 	overwrite  bool
 	staging    string
 	ripped     int
+	// keepDisc leaves the disc in the drive after a rip that failed with
+	// read errors, so it can be recovered.
+	keepDisc bool
 }
 
 // processDisc runs one disc from detection to the end of its rips.
@@ -145,7 +148,9 @@ func (r *discRip) run() {
 		r.app.notifier.SendRipComplete(r.scan.DiscName, len(r.titles),
 			r.disc.DiscType.String())
 	}
-	r.app.ejectDisc(r.disc.Device)
+	if !r.keepDisc {
+		r.app.ejectDisc(r.disc.Device)
+	}
 }
 
 // scanDisc reads the disc's titles. Scans run one at a time.
@@ -404,7 +409,34 @@ func (r *discRip) ripTitle(index int, title makemkv.Title) (string, time.Time, r
 	}
 	r.fail(fmt.Sprintf("rip failed: %v", err))
 	r.app.notifier.SendError("Disc Rip", err.Error())
+	var unreadable *makemkv.ReadError
+	if errors.As(err, &unreadable) {
+		r.offerRecovery(title, unreadable)
+	}
 	return "", started, ripFailed
+}
+
+// offerRecovery offers to recover the disc after a rip that failed with
+// read errors; the first failed title is the one it recovers.
+func (r *discRip) offerRecovery(title makemkv.Title, unreadable *makemkv.ReadError) {
+	if r.keepDisc {
+		return
+	}
+	match := r.movie.await(r.ctx)
+	r.app.offerRecovery(&RecoveryRecord{
+		Device:     r.disc.Device,
+		DiscName:   r.scan.DiscName,
+		DiscType:   r.disc.DiscType,
+		TitleName:  title.Name,
+		Title:      title.ID,
+		TitleSize:  title.Size,
+		Folder:     match.folder,
+		MovieTitle: match.title,
+		TMDBID:     match.tmdbID,
+		Preset:     r.presetFile,
+		ReadErrors: unreadable.Count,
+	})
+	r.keepDisc = true
 }
 
 // forwardRip returns the channels MakeMKV's progress and output go into;

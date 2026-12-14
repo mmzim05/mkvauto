@@ -57,6 +57,8 @@ func RunChecks(opts CheckOptions) []Check {
 		programCheck("handbrake", "HandBrake", opts.HandBrake, distro, canFix),
 		ffmpegCheck(distro, canFix),
 		tesseractCheck(distro, canFix),
+		recoveryToolCheck("ddrescue", "ddrescue", "ddrescue", distro, canFix),
+		recoveryToolCheck("7zip", "7-Zip", "7z", distro, canFix),
 		moduleCheck(canFix),
 	}
 	return append(checks, driveChecks(opts.Drives)...)
@@ -117,6 +119,21 @@ func tesseractCheck(d distroInfo, canFix bool) Check {
 	}
 	c.Fix = d.installHint("tesseract")
 	c.CanFix = canFix && d.packageCommand("tesseract") != nil
+	return c
+}
+
+// recoveryToolCheck covers a program that recovering a damaged disc needs:
+// ddrescue images the disc and 7-Zip unpacks the image. Without them a
+// damaged disc cannot be recovered; every other rip works.
+func recoveryToolCheck(id, name, binary string, d distroInfo, canFix bool) Check {
+	c := Check{ID: id, Name: name + " (recovers damaged discs)"}
+	if path, err := exec.LookPath(binary); err == nil {
+		c.OK, c.Detail = true, "found at "+path
+		return c
+	}
+	c.Detail = "not installed: a damaged disc cannot be recovered"
+	c.Fix = d.installHint(id)
+	c.CanFix = canFix && d.packageCommand(id) != nil
 	return c
 }
 
@@ -217,7 +234,8 @@ func FixCheck(id string, opts CheckOptions) error {
 	case id == "sg":
 		return pkexec("sh", "-c",
 			"modprobe sg && printf 'sg\\n' > "+sgConfPath)
-	case id == "handbrake" || id == "ffmpeg" || id == "tesseract":
+	case id == "handbrake" || id == "ffmpeg" || id == "tesseract" ||
+		id == "ddrescue" || id == "7zip":
 		cmd := d.packageCommand(id)
 		if cmd == nil {
 			return fmt.Errorf("no automatic install for %s on this system", id)
@@ -346,6 +364,12 @@ func (d distroInfo) packageCommand(id string) []string {
 		debian = []string{"tesseract-ocr", "tesseract-ocr-eng"}
 		fedora = []string{"tesseract", "tesseract-langpack-eng"}
 		suse = []string{"tesseract-ocr", "tesseract-ocr-traineddata-english"}
+	case "ddrescue":
+		arch, debian = []string{"ddrescue"}, []string{"gddrescue"}
+		fedora, suse = []string{"ddrescue"}, []string{"gddrescue"}
+	case "7zip":
+		arch, debian = []string{"7zip"}, []string{"7zip"}
+		fedora, suse = []string{"7zip"}, []string{"7zip"}
 	default:
 		return nil
 	}

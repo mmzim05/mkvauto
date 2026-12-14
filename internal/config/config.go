@@ -25,6 +25,7 @@ type Config struct {
 	Mounts         []network.MountConfig `mapstructure:"mounts"`
 	Subtitles      SubtitlesConfig       `mapstructure:"subtitles"`
 	Archive        ArchiveConfig         `mapstructure:"archive"`
+	Recovery       RecoveryConfig        `mapstructure:"recovery"`
 	// WorkerListen is where encode workers connect (default ":8081",
 	// "off" to turn the worker API off).
 	WorkerListen string `mapstructure:"worker_listen"`
@@ -33,6 +34,39 @@ type Config struct {
 	// too, so the window and every browser show the same app and workers.
 	// MKVAUTO_LISTEN wins over it.
 	WebListen string `mapstructure:"web_listen"`
+}
+
+// RecoveryConfig is how a damaged disc is recovered (internal/rescue).
+type RecoveryConfig struct {
+	// Dir is the work folder: the disc image, its extracted files and the
+	// segment rips take about six times the film's size. Empty: a hidden
+	// folder in the library. Pick a fast disk that is not encrypted.
+	Dir string `mapstructure:"dir" json:"dir"`
+	// RetryMinutes is how long the bad areas are retried after the first
+	// pass; 0 uses DefaultRetryMinutes, a negative value turns it off.
+	RetryMinutes int `mapstructure:"retry_minutes" json:"retry_minutes"`
+}
+
+// DefaultRetryMinutes is how long a recovery retries the bad areas.
+const DefaultRetryMinutes = 120
+
+// WorkDir is where recoveries work.
+func (c RecoveryConfig) WorkDir(encodedDir string) string {
+	if c.Dir != "" {
+		return c.Dir
+	}
+	return filepath.Join(encodedDir, ".mkvauto-recovery")
+}
+
+// RetrySeconds is the retry time in seconds (0: no retry).
+func (c RecoveryConfig) RetrySeconds() int {
+	switch {
+	case c.RetryMinutes < 0:
+		return 0
+	case c.RetryMinutes == 0:
+		return DefaultRetryMinutes * 60
+	}
+	return c.RetryMinutes * 60
 }
 
 // ArchiveConfig is what happens to a movie once it is encoded: its raw
@@ -302,30 +336,33 @@ func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool
 
 // AllSettings is the flat struct used to read/write all editable config fields via the UI.
 type AllSettings struct {
-	RawDir         string   `json:"rawDir"`
-	EncodedDir     string   `json:"encodedDir"`
-	HBBinary       string   `json:"hbBinary"`
-	HBThreads      int      `json:"hbThreads"`
-	BlurayAudio    []string `json:"blurayAudio"`
-	BluraySubtitle []string `json:"bluraySubtitle"`
-	DVDAudio       []string `json:"dvdAudio"`
-	DVDSubtitle    []string `json:"dvdSubtitle"`
-	UHD4KAudio     []string `json:"uhd4kAudio"`
-	UHD4KSubtitle  []string `json:"uhd4kSubtitle"`
-	MKVBinary      string   `json:"mkvBinary"`
-	MovieMinMins   int      `json:"movieMinMins"`
-	EpisodeMinMins int      `json:"episodeMinMins"`
-	SizeTolerance  float64  `json:"sizeTolerance"`
-	SkipPrompt     bool     `json:"skipPrompt"`
-	DiscordWebhook string   `json:"discordWebhook"`
-	NtfyURL        string   `json:"ntfyURL"`
-	TMDBEnabled    bool     `json:"tmdbEnabled"`
-	TMDBAPIKey     string   `json:"tmdbAPIKey"`
-	SubtitleOCR    bool     `json:"subtitleOCR"`
-	Vision         string   `json:"vision"`
-	VisionURL      string   `json:"visionURL"`
-	VisionModel    string   `json:"visionModel"`
-	VisionAPIKey   string   `json:"visionAPIKey"`
+	RawDir     string `json:"rawDir"`
+	EncodedDir string `json:"encodedDir"`
+	// Recovery of damaged discs (recovery.*)
+	RecoveryDir          string   `json:"recoveryDir"`
+	RecoveryRetryMinutes int      `json:"recoveryRetryMinutes"`
+	HBBinary             string   `json:"hbBinary"`
+	HBThreads            int      `json:"hbThreads"`
+	BlurayAudio          []string `json:"blurayAudio"`
+	BluraySubtitle       []string `json:"bluraySubtitle"`
+	DVDAudio             []string `json:"dvdAudio"`
+	DVDSubtitle          []string `json:"dvdSubtitle"`
+	UHD4KAudio           []string `json:"uhd4kAudio"`
+	UHD4KSubtitle        []string `json:"uhd4kSubtitle"`
+	MKVBinary            string   `json:"mkvBinary"`
+	MovieMinMins         int      `json:"movieMinMins"`
+	EpisodeMinMins       int      `json:"episodeMinMins"`
+	SizeTolerance        float64  `json:"sizeTolerance"`
+	SkipPrompt           bool     `json:"skipPrompt"`
+	DiscordWebhook       string   `json:"discordWebhook"`
+	NtfyURL              string   `json:"ntfyURL"`
+	TMDBEnabled          bool     `json:"tmdbEnabled"`
+	TMDBAPIKey           string   `json:"tmdbAPIKey"`
+	SubtitleOCR          bool     `json:"subtitleOCR"`
+	Vision               string   `json:"vision"`
+	VisionURL            string   `json:"visionURL"`
+	VisionModel          string   `json:"visionModel"`
+	VisionAPIKey         string   `json:"visionAPIKey"`
 	// Grain tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`
@@ -342,6 +379,17 @@ func WriteArchive(configPath string, archive ArchiveConfig) error {
 	v.Set("archive.auto_send", archive.AutoSend)
 	v.Set("archive.delete_raw", archive.DeleteRaw)
 	v.Set("archive.overwrite", archive.Overwrite)
+	return v.WriteConfig()
+}
+
+// WriteRecovery saves the recovery settings (recovery.*).
+func WriteRecovery(configPath string, recovery RecoveryConfig) error {
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
+	v.Set("recovery.dir", recovery.Dir)
+	v.Set("recovery.retry_minutes", recovery.RetryMinutes)
 	return v.WriteConfig()
 }
 
@@ -368,6 +416,8 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 
 	v.Set("raw_dir", s.RawDir)
 	v.Set("encoded_dir", s.EncodedDir)
+	v.Set("recovery.dir", s.RecoveryDir)
+	v.Set("recovery.retry_minutes", s.RecoveryRetryMinutes)
 	v.Set("handbrake.binary_path", s.HBBinary)
 	v.Set("handbrake.threads", s.HBThreads)
 	v.Set("handbrake.bluray.audio_languages", s.BlurayAudio)

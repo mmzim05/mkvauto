@@ -49,6 +49,24 @@ type Info struct {
 	// ArchivedTo is the movie's folder on the network storage once it was
 	// sent there (Send); the raw rip may still be here.
 	ArchivedTo string `json:"archived_to,omitempty"`
+	// Recovery is set on a raw rip rescued from a damaged disc
+	// (internal/rescue); the recovery report beside the rip tells more.
+	Recovery *Recovery `json:"recovery,omitempty"`
+}
+
+// Recovery is the film a rescued rip lost, in seconds on the film's own
+// clock: enough for a card to draw where.
+type Recovery struct {
+	Length float64       `json:"length"`
+	Lost   float64       `json:"lost"`
+	Gaps   []RecoveryGap `json:"gaps"`
+}
+
+// RecoveryGap is film the disc could not give.
+type RecoveryGap struct {
+	At      float64 `json:"at"`
+	Lost    float64 `json:"lost"`
+	Chapter int     `json:"chapter"`
 }
 
 // Movie is one movie folder in the library.
