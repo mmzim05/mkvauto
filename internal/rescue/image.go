@@ -1,0 +1,136 @@
+package rescue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// hashDirs hold the content hash tables, which MakeMKV checks every
+// m2ts against; a segment can never match them.
+var hashDirs = []string{"AACS", filepath.Join("AACS", "DUPLICATE")}
+
+// ddrescue and 7z exit with 1 for "finished, with problems".
+const problemsExit = 1
+
+// captureKey lets MakeMKV start an encrypted backup of the disc and stops
+// it once discatt.dat is written, the file that makes a later rip from the
+// backup folder possible. The disc must be in the drive.
+func (j *job) captureKey(ctx context.Context) error {
+	key := filepath.Join(j.backup(), "discatt.dat")
+	if _, err := os.Stat(key); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(j.backup(), 0o755); err != nil {
+		return fmt.Errorf("capture key: %w", err)
+	}
+	stop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go waitForFile(stop, key, cancel)
+	_, runErr := j.runner.Run(stop, "makemkvcon", "-r", "backup",
+		"dev:"+j.plan.Device, j.backup())
+	if _, err := os.Stat(key); err != nil {
+		return fmt.Errorf("capture key: MakeMKV wrote no discatt.dat: %w",
+			errors.Join(err, runErr))
+	}
+	return nil
+}
+
+// waitForFile calls found once path exists, or returns when ctx ends.
+func waitForFile(ctx context.Context, path string, found func()) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := os.Stat(path); err == nil {
+				found()
+				return
+			}
+		}
+	}
+}
+
+// readDisc images the disc: the pass that skips what is hard to read
+// first, so the good parts are safe before the drive struggles. It resumes
+// from the map file, and reports the map's numbers while it runs.
+func (j *job) readDisc(ctx context.Context) error {
+	done := make(chan struct{})
+	defer close(done)
+	go j.watchMap(done)
+	_, err := j.runner.Run(ctx, "ddrescue", "-q", "-n", "-b2048",
+		j.plan.Device, j.image(), j.mapPath())
+	if err := tolerate(err, problemsExit); err != nil {
+		return fmt.Errorf("read disc: %w", err)
+	}
+	stats, err := j.readMap()
+	if err != nil {
+		return err
+	}
+	j.result.Disc = stats
+	return nil
+}
+
+// watchMap reports the map file's numbers until done is closed.
+func (j *job) watchMap(done <-chan struct{}) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if stats, err := j.readMap(); err == nil {
+				j.progress(PhaseImage, stats.Rescued()/100, &stats)
+			}
+		}
+	}
+}
+
+// readMap parses the map file as it is now.
+func (j *job) readMap() (MapStats, error) {
+	file, err := os.Open(j.mapPath())
+	if err != nil {
+		return MapStats{}, fmt.Errorf("read map: %w", err)
+	}
+	defer file.Close()
+	return ParseMap(file)
+}
+
+// extract unpacks the disc's files from the image into the backup folder
+// and moves the content hash tables aside.
+func (j *job) extract(ctx context.Context) error {
+	_, err := j.runner.Run(ctx, "7z", "x", "-y", "-o"+j.backup(),
+		j.image(), "BDMV", "AACS", "CERTIFICATE")
+	if err := tolerate(err, problemsExit); err != nil {
+		return fmt.Errorf("extract the disc image: %w", err)
+	}
+	return j.moveHashTablesAside()
+}
+
+// moveHashTablesAside keeps the tables in hash-off, in the same folders.
+func (j *job) moveHashTablesAside() error {
+	for _, dir := range hashDirs {
+		tables, err := filepath.Glob(filepath.Join(j.backup(), dir, "ContentHash*.tbl"))
+		if err != nil {
+			return fmt.Errorf("find hash tables: %w", err)
+		}
+		aside := filepath.Join(j.plan.Dir, "hash-off", dir)
+		if len(tables) > 0 {
+			if err := os.MkdirAll(aside, 0o755); err != nil {
+				return fmt.Errorf("move hash tables: %w", err)
+			}
+		}
+		for _, table := range tables {
+			if err := os.Rename(table, filepath.Join(aside, filepath.Base(table))); err != nil {
+				return fmt.Errorf("move hash table: %w", err)
+			}
+		}
+	}
+	return nil
+}

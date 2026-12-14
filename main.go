@@ -23,35 +23,7 @@ func main() {
 		fmt.Println("mkvauto " + update.Version)
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "worker" {
-		if err := runWorker(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Worker: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	if len(os.Args) > 1 && os.Args[1] == "upload" {
-		if err := runUpload(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Upload: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	if len(os.Args) > 2 && os.Args[1] == "clips" {
-		if err := runClips(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Clips: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	if len(os.Args) > 2 && os.Args[1] == "analyze" {
-		if err := runAnalyze(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Analyze: %v\n", err)
-			os.Exit(1)
-		}
+	if runSubcommand(os.Args[1:]) {
 		return
 	}
 
