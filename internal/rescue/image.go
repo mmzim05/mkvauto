@@ -13,6 +13,9 @@ import (
 // m2ts against; a segment can never match them.
 var hashDirs = []string{"AACS", filepath.Join("AACS", "DUPLICATE")}
 
+// retryStall ends a retry pass that has read nothing for this long.
+const retryStall = "10m"
+
 // ddrescue and 7z exit with 1 for "finished, with problems".
 const problemsExit = 1
 
@@ -57,22 +60,61 @@ func waitForFile(ctx context.Context, path string, found func()) {
 }
 
 // readDisc images the disc: the pass that skips what is hard to read
-// first, so the good parts are safe before the drive struggles. It resumes
-// from the map file, and reports the map's numbers while it runs.
+// first, so the good parts are safe before the drive struggles, then a
+// retry of what is left for as long as the plan allows. It resumes from the
+// map file, and reports the map's numbers while it runs.
 func (j *job) readDisc(ctx context.Context) error {
 	done := make(chan struct{})
 	defer close(done)
 	go j.watchMap(done)
-	_, err := j.runner.Run(ctx, "ddrescue", "-q", "-n", "-b2048",
-		j.plan.Device, j.image(), j.mapPath())
-	if err := tolerate(err, problemsExit); err != nil {
+	if err := j.ddrescue(ctx, "-n"); err != nil {
 		return fmt.Errorf("read disc: %w", err)
+	}
+	if err := j.retryBadAreas(ctx); err != nil {
+		return err
 	}
 	stats, err := j.readMap()
 	if err != nil {
 		return err
 	}
 	j.result.Disc = stats
+	return nil
+}
+
+// ddrescue runs one pass of ddrescue; exit 1 is "finished, with problems".
+func (j *job) ddrescue(ctx context.Context, mode ...string) error {
+	args := append([]string{"-q"}, mode...)
+	args = append(args, "-b2048", j.plan.Device, j.image(), j.mapPath())
+	_, err := j.runner.Run(ctx, "ddrescue", args...)
+	return tolerate(err, problemsExit)
+}
+
+// retryBadAreas reads what the first pass could not, again and again, for
+// at most plan.RetrySeconds, and stops sooner when nothing was read for
+// retryStall. Time running out is not a failure: the map holds what the
+// retry got.
+func (j *job) retryBadAreas(ctx context.Context) error {
+	if j.plan.RetrySeconds <= 0 {
+		return nil
+	}
+	stats, err := j.readMap()
+	if err != nil {
+		return err
+	}
+	if stats.Bad+stats.Pending == 0 {
+		return nil
+	}
+	retryCtx, cancel := context.WithTimeout(ctx,
+		time.Duration(j.plan.RetrySeconds)*time.Second)
+	defer cancel()
+	err = j.ddrescue(retryCtx, "-d", "-r1", "-T", retryStall)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil && retryCtx.Err() == nil {
+		j.result.Warnings = append(j.result.Warnings,
+			fmt.Sprintf("the retry pass ended with an error: %v", err))
+	}
 	return nil
 }
 

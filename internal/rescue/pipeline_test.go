@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // discRunner stands in for the programs that need a disc (ddrescue, 7z,
@@ -23,6 +25,12 @@ type discRunner struct {
 	calls   []string
 	ripped  int
 	badRips map[int]bool
+	// retries counts the retry passes; holdRetry makes one run until it is
+	// stopped, as ddrescue does while the drive keeps failing; cleanMap
+	// makes the first pass read the whole disc.
+	retries   int
+	holdRetry bool
+	cleanMap  bool
 	// slowKey makes the backup write discatt.dat and then run on, as
 	// MakeMKV does until it is stopped.
 	slowKey bool
@@ -35,7 +43,7 @@ func (d *discRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	}
 	switch name {
 	case "ddrescue":
-		return nil, d.ddrescue(args)
+		return nil, d.ddrescue(ctx, args)
 	case "7z":
 		return nil, d.sevenZip(args)
 	case "makemkvcon":
@@ -44,12 +52,27 @@ func (d *discRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	return ExecRunner{}.Run(ctx, name, args...)
 }
 
-func (d *discRunner) ddrescue(args []string) error {
+func (d *discRunner) ddrescue(ctx context.Context, args []string) error {
 	image, mapFile := args[len(args)-2], args[len(args)-1]
 	if err := os.WriteFile(image, []byte("image"), 0o644); err != nil {
 		return err
 	}
 	text := "# Mapfile\n0x1000 + 1\n# pos size status\n0x0 0x800 +\n0x800 0x800 -\n"
+	if d.cleanMap {
+		text = "# Mapfile\n0x1000 + 1\n# pos size status\n0x0 0x1000 +\n"
+	}
+	if slices.Contains(args, "-d") {
+		d.retries++
+		if d.holdRetry {
+			// The retry pass gets part of the bad area before it is stopped.
+			text = "# Mapfile\n0x1000 + 1\n# pos size status\n0x0 0xC00 +\n0xC00 0x400 -\n"
+			if err := os.WriteFile(mapFile, []byte(text), 0o644); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
 	return os.WriteFile(mapFile, []byte(text), 0o644)
 }
 
@@ -283,5 +306,50 @@ func TestRunJoinsWithoutHolesWhenCaptionsOutlastThePicture(t *testing.T) {
 	if last < 89 || last > 90 {
 		t.Fatalf("the picture ends at %v s; want about 89.5 with no holes (%v lost)",
 			last, result.Gaps.Lost)
+	}
+}
+
+func TestRunRetriesTheBadAreasForTheTimeAllowed(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}, holdRetry: true}
+	plan := newPlan(t)
+	plan.RetrySeconds = 1
+	started := time.Now()
+	result, err := Run(context.Background(), plan, runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.retries != 1 || time.Since(started) < time.Second {
+		t.Fatalf("%d retry passes in %v; want one that ran for the second allowed",
+			runner.retries, time.Since(started))
+	}
+	if got := result.Disc.Rescued(); got != 75 {
+		t.Fatalf("rescued %v%%; want the 75%% the map held when the retry stopped", got)
+	}
+}
+
+func TestRunSkipsTheRetryWhenTheWholeDiscWasRead(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}, cleanMap: true}
+	plan := newPlan(t)
+	plan.RetrySeconds = 60
+	if _, err := Run(context.Background(), plan, runner, nil); err != nil {
+		t.Fatal(err)
+	}
+	if runner.retries != 0 {
+		t.Fatalf("%d retry passes; want none", runner.retries)
+	}
+}
+
+func TestRunStopsWhenTheUserCancelsDuringTheRetry(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}, holdRetry: true}
+	plan := newPlan(t)
+	plan.RetrySeconds = 60
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, err := Run(ctx, plan, runner, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error %v; want the cancellation", err)
 	}
 }

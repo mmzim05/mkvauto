@@ -45,6 +45,9 @@ type Plan struct {
 	// MinSegment is the smallest clean stretch worth ripping, in bytes
 	// (0: every stretch; the app uses DefaultMinSegment).
 	MinSegment int64 `json:"min_segment"`
+	// RetrySeconds is how long the bad areas are retried after the first
+	// pass (0: not at all; the app allows two hours).
+	RetrySeconds int `json:"retry_seconds"`
 	// Progress is the file the running recovery writes its Progress to,
 	// and Adaptive runs it at idle priority.
 	Progress string `json:"progress"`
