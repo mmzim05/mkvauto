@@ -102,7 +102,7 @@ Coverage after: `proc` 95%, `rescue` 84%, `detach` 79%, `tmdb` 75%,
 | #87 | Config snapshots per job, `settings.json` for the app | Done |
 | #88 | `ui.API`, `target` | Done |
 | #89 | Structured log entries | Done |
-| #90 | Split `App` (hub, tasks, interfaces) | Interface seam and rip-flow tests done; the package moves are not |
+| #90 | Split `App` (hub, tasks, interfaces) | Done: `internal/hub`, `internal/tasks`, the `ripper` interface and rip-flow tests |
 | #91 | One registry of detached jobs | Done, with import of the older records |
 | #92 | Page as ES modules, browser tests | Done (20 modules, 6 tests, eslint `no-undef`); the large render functions are not split |
 | #93 | Recovery: Docker tools, DVD, several streams | Docker tools done; DVD and several streams are not (no disc to check them on) |
