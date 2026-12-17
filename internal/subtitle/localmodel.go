@@ -191,7 +191,7 @@ func (m *LocalModel) Acquire(ctx context.Context) (Vision, error) {
 	if err := waitHealthy(ctx, base, exited); err != nil {
 		select {
 		case <-exited:
-			return Vision{}, fmt.Errorf("%w (%v)", err, waitErr)
+			return Vision{}, errors.Join(err, waitErr)
 		default:
 			return Vision{}, errors.Join(err, cmd.Process.Kill())
 		}

@@ -278,13 +278,9 @@ func (f *frameReader) close() error {
 // fail stops ffmpeg after a read error, which is the one to report;
 // ffmpeg's own end is added for context.
 func (f *frameReader) fail(err error) error {
-	if killErr := f.cmd.Process.Kill(); killErr != nil {
-		err = fmt.Errorf("%w (stopping ffmpeg: %v)", err, killErr)
-	}
-	if waitErr := f.cmd.Wait(); waitErr != nil {
-		err = fmt.Errorf("%w (ffmpeg: %v)", err, waitErr)
-	}
-	return fmt.Errorf("read frames: %w", err)
+	killErr := f.cmd.Process.Kill()
+	waitErr := f.cmd.Wait()
+	return fmt.Errorf("read frames: %w", errors.Join(err, killErr, waitErr))
 }
 
 // frameSize reads the first video stream's size.

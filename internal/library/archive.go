@@ -93,7 +93,9 @@ func (x *ArchiveIndex) folders(root string) map[string]indexEntry {
 	if !x.read {
 		x.read = true
 		if data, err := os.ReadFile(x.path); err == nil {
-			_ = json.Unmarshal(data, &x.data)
+			if json.Unmarshal(data, &x.data) != nil {
+				x.data = indexData{} // a damaged index is rebuilt by the next listing
+			}
 		}
 	}
 	if x.data.Root != root || x.data.Folders == nil {

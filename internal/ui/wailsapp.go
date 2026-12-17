@@ -570,11 +570,6 @@ func (w *WailsApp) UpdatePresetsDir(dir string) error {
 	return config.WritePresetsDir(w.configPath, dir)
 }
 
-// UpdateSettings persists the transcode prompt settings (kept for backwards compat).
-func (w *WailsApp) UpdateSettings(skipPrompt bool, defaultTranscode bool) {
-	w.backend.SendSettings(skipPrompt, defaultTranscode)
-}
-
 // GetQueueItems returns all items currently in the encode queue.
 func (w *WailsApp) GetQueueItems() []*encode.QueueItem {
 	return w.backend.GetQueueItems()
@@ -611,7 +606,6 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		MovieMinMins:         cfg.Thresholds.MovieMinMinutes,
 		EpisodeMinMins:       cfg.Thresholds.EpisodeMinMinutes,
 		SizeTolerance:        cfg.Thresholds.MainFeatureSizeToleranceGB,
-		SkipPrompt:           cfg.Transcode.SkipPrompt,
 		DiscordWebhook:       cfg.DiscordWebhook,
 		NtfyURL:              cfg.NtfyURL,
 		TMDBEnabled:          cfg.TMDB.Enabled,

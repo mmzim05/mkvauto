@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -86,9 +87,11 @@ func VerifyEncode(ctx context.Context, raw, encoded string,
 			"-map", "0:v:0", "-map", "0:a", "-f", "null", "-")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil || stderr.Len() > 0 {
+		runErr := cmd.Run()
+		if runErr != nil || stderr.Len() > 0 {
 			line, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
-			return fmt.Errorf("decoding at %.0f s failed: %v %s", at, err, line)
+			return errors.Join(fmt.Errorf("decoding at %.0f s failed: %s", at, line),
+				runErr)
 		}
 	}
 	step("Encode checked", 100)

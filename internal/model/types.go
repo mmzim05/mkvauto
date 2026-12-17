@@ -20,12 +20,6 @@ type PresetAssignment struct {
 	Name     string
 }
 
-// TranscodeSettingsMsg carries settings changes from the UI to app.go.
-type TranscodeSettingsMsg struct {
-	SkipPrompt bool
-	Default    bool
-}
-
 // MovieCandidate is one TMDB search result offered for a disc.
 type MovieCandidate struct {
 	ID        int    `json:"id"`

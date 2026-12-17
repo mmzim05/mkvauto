@@ -3951,7 +3951,6 @@ function setupControls() {
         sizeTolerance:
           parseFloat(document.getElementById('setting-size-tolerance').value) ||
           0.1,
-        skipPrompt: state.config.skipPrompt || false,
         discordWebhook: document.getElementById('setting-discord').value.trim(),
         ntfyURL: document.getElementById('setting-ntfy-url').value.trim(),
         tmdbEnabled: document.getElementById('setting-tmdb-enabled').checked,

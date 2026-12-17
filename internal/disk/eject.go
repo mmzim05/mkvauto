@@ -54,14 +54,8 @@ func ejectViaIoctl(devicePath string) error {
 	)
 
 	if errno != 0 {
-		return fmt.Errorf("ioctl eject failed: %v", errno)
+		return fmt.Errorf("ioctl eject failed: %w", errno)
 	}
 
 	return nil
-}
-
-// Close closes the disc tray (opposite of eject)
-func Close(devicePath string) error {
-	cmd := exec.Command("eject", "-t", devicePath)
-	return cmd.Run()
 }

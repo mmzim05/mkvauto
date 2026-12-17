@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/proc"
@@ -21,7 +20,6 @@ type Config struct {
 	HandBrake      HandBrakeConfig       `mapstructure:"handbrake"`
 	TMDB           TMDBConfig            `mapstructure:"tmdb"`
 	SkipEncoding   SkipEncodingConfig    `mapstructure:"skip_encoding"`
-	Transcode      TranscodePromptConfig `mapstructure:"transcode"`
 	Mounts         []network.MountConfig `mapstructure:"mounts"`
 	Subtitles      SubtitlesConfig       `mapstructure:"subtitles"`
 	Archive        ArchiveConfig         `mapstructure:"archive"`
@@ -109,12 +107,6 @@ const (
 	VisionLocal  = "local"
 	VisionServer = "server"
 )
-
-// TranscodePromptConfig controls whether the Y/N transcode question is shown.
-type TranscodePromptConfig struct {
-	SkipPrompt bool `mapstructure:"skip_prompt"` // When true, skips the transcode Y/N question
-	Default    bool `mapstructure:"default"`     // Value used when skip_prompt is true (true=transcode, false=rip-only)
-}
 
 // SkipEncodingConfig controls whether ripped files are added to the encoding queue per disc type.
 type SkipEncodingConfig struct {
@@ -269,73 +261,6 @@ func WritePresetsDir(configPath, dir string) error {
 	return v.WriteConfig()
 }
 
-// WriteSkipEncoding persists skip_encoding.{bluray,dvd,uhd4k} to the config file.
-func WriteSkipEncoding(configPath string, bluray, dvd, uhd4k bool) error {
-	v, err := configForWrite(configPath)
-	if err != nil {
-		return err
-	}
-	v.Set("skip_encoding.bluray", bluray)
-	v.Set("skip_encoding.dvd", dvd)
-	v.Set("skip_encoding.uhd4k", uhd4k)
-	return v.WriteConfig()
-}
-
-// WriteTranscodeSettings patches transcode.skip_prompt and transcode.default
-// in-place in the YAML config file, inserting a transcode: block if absent.
-func WriteTranscodeSettings(configPath string, skipPrompt, defaultTranscode bool) error {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(data), "\n")
-
-	skipVal := "false"
-	if skipPrompt {
-		skipVal = "true"
-	}
-	defVal := "false"
-	if defaultTranscode {
-		defVal = "true"
-	}
-
-	inBlock := false
-	wroteSkip := false
-	wroteDef := false
-	for i, line := range lines {
-		if strings.HasPrefix(line, "transcode:") {
-			inBlock = true
-			continue
-		}
-		if inBlock {
-			if strings.HasPrefix(line, "  skip_prompt:") {
-				lines[i] = "  skip_prompt: " + skipVal
-				wroteSkip = true
-			} else if strings.HasPrefix(line, "  default:") {
-				lines[i] = "  default: " + defVal
-				wroteDef = true
-			} else if line != "" && !strings.HasPrefix(line, " ") {
-				inBlock = false
-			}
-		}
-	}
-
-	// If block didn't exist, append it
-	if !wroteSkip || !wroteDef {
-		if !inBlock {
-			lines = append(lines, "transcode:")
-		}
-		if !wroteSkip {
-			lines = append(lines, "  skip_prompt: "+skipVal)
-		}
-		if !wroteDef {
-			lines = append(lines, "  default: "+defVal)
-		}
-	}
-
-	return os.WriteFile(configPath, []byte(strings.Join(lines, "\n")), 0644)
-}
-
 // AllSettings is the flat struct used to read/write all editable config fields via the UI.
 type AllSettings struct {
 	RawDir     string `json:"rawDir"`
@@ -356,7 +281,6 @@ type AllSettings struct {
 	MovieMinMins         int      `json:"movieMinMins"`
 	EpisodeMinMins       int      `json:"episodeMinMins"`
 	SizeTolerance        float64  `json:"sizeTolerance"`
-	SkipPrompt           bool     `json:"skipPrompt"`
 	DiscordWebhook       string   `json:"discordWebhook"`
 	NtfyURL              string   `json:"ntfyURL"`
 	TMDBEnabled          bool     `json:"tmdbEnabled"`
@@ -382,18 +306,6 @@ func WriteArchive(configPath string, archive ArchiveConfig) error {
 	v.Set("archive.auto_send", archive.AutoSend)
 	v.Set("archive.delete_raw", archive.DeleteRaw)
 	v.Set("archive.overwrite", archive.Overwrite)
-	return v.WriteConfig()
-}
-
-// WriteRecovery saves the recovery settings (recovery.*).
-func WriteRecovery(configPath string, recovery RecoveryConfig) error {
-	v, err := configForWrite(configPath)
-	if err != nil {
-		return err
-	}
-	v.Set("recovery.dir", recovery.Dir)
-	v.Set("recovery.retry_minutes", recovery.RetryMinutes)
-	v.Set("recovery.auto", recovery.Auto)
 	return v.WriteConfig()
 }
 
@@ -435,7 +347,6 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("thresholds.movie_min_minutes", s.MovieMinMins)
 	v.Set("thresholds.episode_min_minutes", s.EpisodeMinMins)
 	v.Set("thresholds.main_feature_size_tolerance_gb", s.SizeTolerance)
-	v.Set("transcode.skip_prompt", s.SkipPrompt)
 	v.Set("discord_webhook", s.DiscordWebhook)
 	v.Set("ntfy_url", s.NtfyURL)
 	v.Set("tmdb.enabled", s.TMDBEnabled)

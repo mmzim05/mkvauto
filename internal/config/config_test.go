@@ -54,10 +54,10 @@ func TestRecoveryWorkFolderDefaultsToAHiddenFolderInTheLibrary(t *testing.T) {
 func TestAutomaticRecoveryIsSavedAndLoaded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	saved := RecoveryConfig{Dir: "/mnt/build", RetryMinutes: 30, Auto: true}
-	if err := os.WriteFile(path, []byte("encoded_dir: /lib\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteRecovery(path, saved); err != nil {
+	err := WriteAllSettings(path, AllSettings{EncodedDir: "/lib",
+		RecoveryDir: saved.Dir, RecoveryRetryMinutes: saved.RetryMinutes,
+		RecoveryAuto: saved.Auto})
+	if err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := Load(path)

@@ -47,7 +47,6 @@ type App struct {
 	scanRequestCh   chan struct{}
 	licenseRespCh   chan string
 	presetAssignCh  chan model.PresetAssignment
-	settingsCh      chan model.TranscodeSettingsMsg
 	activeDrives    map[string]bool
 	logs            *logStore
 	cluster         *cluster
@@ -120,7 +119,6 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		scanRequestCh:   make(chan struct{}, 1),
 		licenseRespCh:   make(chan string, 1),
 		presetAssignCh:  make(chan model.PresetAssignment, 1),
-		settingsCh:      make(chan model.TranscodeSettingsMsg, 1),
 		activeDrives:    make(map[string]bool),
 		drives:          make(map[string]bool),
 		logs:            newLogStore(),
@@ -259,7 +257,6 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	go a.handleLogs(ctx, logCh)
 	go a.handleScanRequests(ctx, logCh)
 	go a.handlePresetAssignments(ctx, logCh)
-	go a.handleSettingsChanges(ctx, logCh)
 	go a.watchPower(ctx)
 	a.archiveTasks.load()
 	go a.runMovieTasks(ctx)
@@ -353,13 +350,6 @@ func (a *App) RetryFailed() error {
 func (a *App) SendPresetAssign(discType disk.DiscType, file, name string) {
 	select {
 	case a.presetAssignCh <- model.PresetAssignment{DiscType: discType, File: file, Name: name}:
-	default:
-	}
-}
-
-func (a *App) SendSettings(skipPrompt, defaultTranscode bool) {
-	select {
-	case a.settingsCh <- model.TranscodeSettingsMsg{SkipPrompt: skipPrompt, Default: defaultTranscode}:
 	default:
 	}
 }
@@ -468,7 +458,6 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.Thresholds.MovieMinMinutes = s.MovieMinMins
 	a.config.Thresholds.EpisodeMinMinutes = s.EpisodeMinMins
 	a.config.Thresholds.MainFeatureSizeToleranceGB = s.SizeTolerance
-	a.config.Transcode.SkipPrompt = s.SkipPrompt
 	a.config.DiscordWebhook = s.DiscordWebhook
 	a.config.NtfyURL = s.NtfyURL
 	a.notifier = notify.NewMulti(
@@ -793,29 +782,6 @@ func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- string) 
 				} else {
 					logCh <- fmt.Sprintf("Preset for %s cleared", discTypeName)
 				}
-			}
-		}
-	}
-}
-
-func (a *App) handleSettingsChanges(ctx context.Context, logCh chan<- string) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case msg, ok := <-a.settingsCh:
-			if !ok {
-				return
-			}
-			a.config.Transcode.SkipPrompt = msg.SkipPrompt
-			a.config.Transcode.Default = msg.Default
-			if a.configPath == "" {
-				continue
-			}
-			if err := config.WriteTranscodeSettings(a.configPath, msg.SkipPrompt, msg.Default); err != nil {
-				logCh <- fmt.Sprintf("Failed to save settings: %v", err)
-			} else {
-				logCh <- fmt.Sprintf("Settings saved: skip_prompt=%v default_transcode=%v", msg.SkipPrompt, msg.Default)
 			}
 		}
 	}

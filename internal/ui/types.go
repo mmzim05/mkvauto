@@ -53,9 +53,6 @@ type ConfigInfo struct {
 	EpisodeMinMins int     `json:"episodeMinMins"`
 	SizeTolerance  float64 `json:"sizeTolerance"`
 
-	// Transcode prompt
-	SkipPrompt bool `json:"skipPrompt"`
-
 	// Subtitles read into text (OCR) and the vision model
 	SubtitleOCR  bool   `json:"subtitleOCR"`
 	Vision       string `json:"vision"`

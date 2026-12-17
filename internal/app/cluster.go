@@ -1105,12 +1105,18 @@ func (a *App) handleFail(w http.ResponseWriter, r *http.Request, worker *workerR
 		return
 	}
 	var req struct{ Error string }
-	readJSON(r, &req)
-	if req.Error == "" {
+	// The reason is optional: a body that does not parse gets the default.
+	if err := readJSON(r, &req); err != nil || req.Error == "" {
 		req.Error = "encode failed on " + worker.Name
 	}
-	os.Remove(partPath(item))
-	a.queue.FinishRemote(item.ID, worker.ID, errors.New(req.Error))
+	if err := os.Remove(partPath(item)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.recordLog(fmt.Sprintf("[encode:%s] could not remove the partial upload: %v",
+			item.ID, err))
+	}
+	if err := a.queue.FinishRemote(item.ID, worker.ID, errors.New(req.Error)); err != nil {
+		http.Error(w, err.Error(), http.StatusGone)
+		return
+	}
 	a.recordLog(fmt.Sprintf("[encode:%s] %s failed: %s", item.ID, worker.Name, req.Error))
 	a.notifier.SendError("Encode", req.Error)
 	a.emit("queue:update", map[string]interface{}{})
