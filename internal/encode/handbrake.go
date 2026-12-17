@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/proc"
@@ -23,9 +24,9 @@ type HandBrake struct {
 	// settings is read once per encode, so a setting changed meanwhile
 	// applies to the next one.
 	settings *config.Store
-	// RunFile records the running encode (runJob), so that a later
-	// session can follow it.
-	RunFile string
+	// Jobs records the running encode, so that a later session can follow
+	// it.
+	Jobs *detach.Registry
 	// Step, when set, hears the steps after HandBrake ends (GrainStep)
 	// and how much of each is done (0 to 1), for the movie's card.
 	Step     func(itemID, text string, done float64)
@@ -77,8 +78,8 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem,
 // Encode. ErrNotRunning means there is none.
 func (hb *HandBrake) Adopt(ctx context.Context, item *QueueItem,
 	progressCh chan<- float64, logCh chan<- logs.Entry) error {
-	job, ok := readJob(hb.RunFile)
-	if !ok || job.ItemID != item.ID || !job.adoptable() {
+	job, ok := readJob(hb.Jobs, item.ID)
+	if !ok || !job.adoptable() {
 		return ErrNotRunning
 	}
 	job.adopted = true
@@ -157,17 +158,22 @@ func readLog(ctx context.Context, source, path string, from int64,
 	}
 }
 
-// forget drops the finished encode's records: its log, exit code, run file
-// and text subtitle files, and its partial output when it failed.
+// forget drops the finished encode's records: its entry in the job
+// registry, log, exit code and text subtitle files, and its partial output
+// when it failed.
 func (hb *HandBrake) forget(job *runJob, failed bool) error {
 	hb.pauseMu.Lock()
 	hb.job = nil
 	hb.pauseMu.Unlock()
-	cleanup := []string{job.Log, job.Exit, hb.RunFile}
+	cleanup := []string{job.Log, job.Exit}
 	if failed {
 		cleanup = append(cleanup, job.Partial)
 	}
-	return removeFiles(append(cleanup, job.TextFiles...)...)
+	var unrecord error
+	if hb.Jobs != nil {
+		unrecord = hb.Jobs.Remove(encodeKind, job.ItemID)
+	}
+	return errors.Join(unrecord, removeFiles(append(cleanup, job.TextFiles...)...))
 }
 
 // keepEncode finishes a successful encode: the film's grain table is

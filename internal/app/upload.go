@@ -20,6 +20,13 @@ import (
 // stopped is continued from its .part file. The movie tasks are saved, so
 // the ones still waiting survive a restart too.
 
+// An upload is recorded in the job registry under this kind and ref: one
+// runs at a time.
+const (
+	uploadKind = "upload"
+	uploadRef  = "current"
+)
+
 const (
 	// uploadPoll is how often a running upload's progress is read.
 	uploadPoll = time.Second
@@ -68,11 +75,15 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 		return false, err
 	}
 	plan.Progress = files.progress
-	job, err := detach.Read(files.job)
+	// An upload an earlier version left running is recorded in its old file.
+	if err := a.jobs().Import(files.job, uploadKind, uploadRef); err != nil {
+		return false, err
+	}
+	job, err := a.jobs().Load(uploadKind, uploadRef)
 	following := err == nil && a.sameUpload(plan) &&
 		(job.Alive() || fileExists(job.Exit))
 	if !following {
-		if job, err = startUpload(files, plan); err != nil {
+		if job, err = a.startUpload(files, plan); err != nil {
 			return false, err
 		}
 		a.recordLog(logs.Infof("", "Uploading %s to %s", plan.Name, plan.Dest))
@@ -98,7 +109,7 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 			a.targetTasks.mu.Unlock()
 			if canceled {
 				job.Kill()
-				removeUploadFiles(files)
+				a.removeUploadFiles(files)
 			}
 			return false, ctx.Err()
 		case <-time.After(uploadPoll):
@@ -107,7 +118,7 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 	a.showUpload(task, files.progress)
 	result := job.Result()
 	// The .part files stay on a failure: the next send continues them.
-	removeUploadFiles(files)
+	a.removeUploadFiles(files)
 	if result != nil {
 		return false, fmt.Errorf("upload: %w", result)
 	}
@@ -122,7 +133,7 @@ func (a *App) sameUpload(plan library.UploadPlan) bool {
 }
 
 // startUpload writes the plan and starts the upload process on it.
-func startUpload(files uploadFiles, plan library.UploadPlan) (*detach.Job, error) {
+func (a *App) startUpload(files uploadFiles, plan library.UploadPlan) (*detach.Job, error) {
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
 		return nil, err
@@ -139,7 +150,8 @@ func startUpload(files uploadFiles, plan library.UploadPlan) (*detach.Job, error
 	if err != nil {
 		return nil, err
 	}
-	if err := job.Write(files.job); err != nil {
+	job.Kind, job.Ref = uploadKind, uploadRef
+	if err := a.jobs().Save(job); err != nil {
 		job.Kill()
 		return nil, fmt.Errorf("record the upload: %w", err)
 	}
@@ -156,7 +168,8 @@ func (a *App) showUpload(task *MovieTask, path string) {
 	a.setTaskStep(task, progress.Step, 100*float64(progress.Done)/float64(progress.Total))
 }
 
-func removeUploadFiles(files uploadFiles) {
+func (a *App) removeUploadFiles(files uploadFiles) {
+	a.jobs().Remove(uploadKind, uploadRef)
 	for _, path := range []string{files.plan, files.job, files.exit, files.progress} {
 		os.Remove(path)
 	}

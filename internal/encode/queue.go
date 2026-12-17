@@ -3,10 +3,13 @@ package encode
 import (
 	"errors"
 	"fmt"
+	"log"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/profile"
 )
@@ -95,13 +98,16 @@ type Queue struct {
 	items       []*QueueItem
 	mu          sync.RWMutex
 	persistence *StatePersistence
-	// runFile records this machine's running encode (HandBrake.RunFile).
-	runFile string
+	// jobs records this machine's running encode (HandBrake.Jobs), beside
+	// the queue's file.
+	jobs *detach.Registry
+	// oldRunFile is where versions before the job registry recorded it.
+	oldRunFile string
 }
 
-// RunFile is where this machine's running encode is recorded.
-func (q *Queue) RunFile() string {
-	return q.runFile
+// Jobs is the registry of the detached processes of this machine.
+func (q *Queue) Jobs() *detach.Registry {
+	return q.jobs
 }
 
 // NewQueue is a queue saved in the file at statePath.
@@ -109,7 +115,8 @@ func NewQueue(statePath string) *Queue {
 	return &Queue{
 		items:       make([]*QueueItem, 0),
 		persistence: NewStatePersistence(statePath),
-		runFile:     RunFile(statePath),
+		jobs:        detach.NewRegistry(filepath.Join(filepath.Dir(statePath), "jobs")),
+		oldRunFile:  filepath.Join(filepath.Dir(statePath), "encoding.json"),
 	}
 }
 
@@ -137,7 +144,10 @@ func (q *Queue) LoadState() error {
 	// their jobs, and an encode this machine left running is followed by
 	// the encode worker (HandBrake.Adopt). Anything else that was running
 	// starts over, settings detection on this machine included.
-	running := RunningItem(q.runFile)
+	if err := ImportEncodeRun(q.jobs, q.oldRunFile); err != nil {
+		log.Printf("could not import the encode an earlier version left running: %v", err)
+	}
+	running := RunningItem(q.jobs)
 	for _, item := range q.items {
 		active := item.Status == StatusEncoding || item.Analyzing
 		switch {

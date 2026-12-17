@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -38,18 +37,18 @@ const (
 	tailPoll = 500 * time.Millisecond
 )
 
-// runJob is a running encode, as recorded in the run file.
+// runJob is a running encode, as recorded in the job registry.
 type runJob struct {
-	ItemID string `json:"item_id"`
+	ItemID string
 	// PID leads the encode's session; its process group is the encode.
-	PID int `json:"pid"`
+	PID int
 	// Start is when PID started (clock ticks, /proc/PID/stat), so a
 	// reused PID is never taken for the encode.
-	Start     uint64   `json:"start"`
-	Partial   string   `json:"partial"`
-	Log       string   `json:"log"`
-	Exit      string   `json:"exit"`
-	TextFiles []string `json:"text_files,omitempty"`
+	Start     uint64
+	Partial   string
+	Log       string
+	Exit      string
+	TextFiles []string
 
 	exited  chan struct{}
 	adopted bool
@@ -66,7 +65,7 @@ func (hb *HandBrake) start(itemID, partial string, textFiles []string,
 	}
 	job.PID, job.Start = started.PID, started.Started
 	job.watch()
-	if err := writeJob(hb.RunFile, job); err != nil {
+	if err := writeJob(hb.Jobs, job); err != nil {
 		killErr := job.signal(syscall.SIGKILL)
 		<-job.exited
 		return nil, errors.Join(err, killErr, removeFiles(job.Log, job.Exit))
@@ -88,50 +87,119 @@ func (job *runJob) watch() {
 	}()
 }
 
-// readJob reads the run file; the job it records is watched for its end.
-func readJob(path string) (*runJob, bool) {
-	if path == "" {
-		return nil, false
-	}
-	data, err := os.ReadFile(path)
+// encodeKind is the job registry kind of an encode; its ref is the item id.
+const encodeKind = "encode"
+
+// encodeData is what an encode's record holds besides the process.
+type encodeData struct {
+	Partial   string   `json:"partial"`
+	TextFiles []string `json:"text_files,omitempty"`
+}
+
+// record is the encode as the job registry keeps it.
+func (job *runJob) record() (*detach.Job, error) {
+	data, err := json.Marshal(encodeData{Partial: job.Partial, TextFiles: job.TextFiles})
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	job := &runJob{}
-	if err := json.Unmarshal(data, job); err != nil || job.PID <= 0 {
-		return nil, false
+	d := job.detached()
+	d.Kind, d.Ref, d.Data = encodeKind, job.ItemID, data
+	return d, nil
+}
+
+// jobFromRecord is the encode a registry record describes, watched for
+// its end.
+func jobFromRecord(record *detach.Job) (*runJob, error) {
+	var data encodeData
+	if err := json.Unmarshal(record.Data, &data); err != nil {
+		return nil, fmt.Errorf("read the encode record: %w", err)
 	}
+	job := &runJob{ItemID: record.Ref, PID: record.PID, Start: record.Started,
+		Partial: data.Partial, Log: record.Log, Exit: record.Exit,
+		TextFiles: data.TextFiles}
 	job.watch()
-	return job, true
+	return job, nil
 }
 
-// RunningItem is the item whose encode runFile records, while that encode
+// readJob reads the recorded encode of the item; the job is watched for
+// its end.
+func readJob(jobs *detach.Registry, itemID string) (*runJob, bool) {
+	if jobs == nil {
+		return nil, false
+	}
+	record, err := jobs.Load(encodeKind, itemID)
+	if err != nil {
+		return nil, false
+	}
+	job, err := jobFromRecord(record)
+	return job, err == nil
+}
+
+// RunningItem is the item whose encode is recorded, while that encode
 // still runs or has ended unwatched; else "".
-func RunningItem(runFile string) string {
-	data, err := os.ReadFile(runFile)
+func RunningItem(jobs *detach.Registry) string {
+	records, err := jobs.List(encodeKind)
 	if err != nil {
 		return ""
 	}
-	var job runJob
-	if json.Unmarshal(data, &job) != nil || !job.adoptable() {
-		return ""
+	for _, record := range records {
+		var data encodeData
+		if json.Unmarshal(record.Data, &data) != nil {
+			continue
+		}
+		job := runJob{ItemID: record.Ref, PID: record.PID, Start: record.Started,
+			Log: record.Log, Exit: record.Exit}
+		if job.adoptable() {
+			return job.ItemID
+		}
 	}
-	return job.ItemID
+	return ""
 }
 
-func writeJob(path string, job *runJob) error {
-	if path == "" {
+// writeJob records the encode in the registry (when there is one).
+func writeJob(jobs *detach.Registry, job *runJob) error {
+	if jobs == nil {
 		return nil
 	}
-	data, err := json.MarshalIndent(job, "", "  ")
+	record, err := job.record()
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := jobs.Save(record); err != nil {
 		return fmt.Errorf("record the encode: %w", err)
 	}
-	return os.Rename(tmp, path)
+	return nil
+}
+
+// ImportEncodeRun moves the record of an encode that a version before the
+// job registry left running (the run file at oldPath) into the registry,
+// so the new session can follow it. A missing file is not an error.
+func ImportEncodeRun(jobs *detach.Registry, oldPath string) error {
+	data, err := os.ReadFile(oldPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var old struct {
+		ItemID    string   `json:"item_id"`
+		PID       int      `json:"pid"`
+		Start     uint64   `json:"start"`
+		Partial   string   `json:"partial"`
+		Log       string   `json:"log"`
+		Exit      string   `json:"exit"`
+		TextFiles []string `json:"text_files"`
+	}
+	if err := json.Unmarshal(data, &old); err != nil || old.PID <= 0 || old.ItemID == "" {
+		return os.Remove(oldPath) // not a record of a running encode
+	}
+	job := &runJob{ItemID: old.ItemID, PID: old.PID, Start: old.Start,
+		Partial: old.Partial, Log: old.Log, Exit: old.Exit, TextFiles: old.TextFiles}
+	if err := writeJob(jobs, job); err != nil {
+		return err
+	}
+	return os.Remove(oldPath)
 }
 
 // adoptable: the encode still runs, or it ended and left its exit code.
@@ -226,10 +294,4 @@ func tailLog(path string, offset int64, lines chan<- string, stop <-chan struct{
 		case <-time.After(tailPoll):
 		}
 	}
-}
-
-// RunFile is where the running encode of the queue kept at statePath is
-// recorded.
-func RunFile(statePath string) string {
-	return filepath.Join(filepath.Dir(statePath), "encoding.json")
 }

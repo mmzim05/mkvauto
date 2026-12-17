@@ -26,6 +26,12 @@ type Job struct {
 	Started uint64 `json:"started"`
 	Log     string `json:"log"`
 	Exit    string `json:"exit"`
+	// Kind and Ref name the job in a Registry: what it is ("encode",
+	// "upload", "recovery") and whose it is (an item or movie id).
+	Kind string `json:"kind,omitempty"`
+	Ref  string `json:"ref,omitempty"`
+	// Data is what the kind needs to follow the job after a restart.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // runScript runs the program with its output in the log and writes its

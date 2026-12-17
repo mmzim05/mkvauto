@@ -43,6 +43,10 @@ const (
 	recoverySpaceFactor = 6
 )
 
+// recoveryKind is the job registry kind of a recovery process; its ref is
+// the recovery id.
+const recoveryKind = "recovery"
+
 // RecoveryRecord is one recovery of a damaged disc.
 type RecoveryRecord struct {
 	ID         string        `json:"id"`
@@ -169,13 +173,14 @@ func (s *recoveryStore) remove(id string) error {
 	return s.save()
 }
 
-// recoveryFiles are where a recovery keeps its plan, process record, log,
-// exit code, progress and joined film: all in its work folder.
-type recoveryFiles struct{ plan, job, log, exit, progress, output string }
+// recoveryFiles are where a recovery keeps its plan, log, exit code,
+// progress and joined film: all in its work folder. Its process is recorded
+// in the job registry under recoveryKind.
+type recoveryFiles struct{ plan, log, exit, progress, output string }
 
 func recoveryPaths(dir string) recoveryFiles {
 	name := func(file string) string { return filepath.Join(dir, file) }
-	return recoveryFiles{plan: name("plan.json"), job: name("job.json"),
+	return recoveryFiles{plan: name("plan.json"),
 		log: name("recover.log"), exit: name("recover.exit"),
 		progress: name("progress.json"), output: name("film.mkv")}
 }
@@ -272,8 +277,10 @@ func (a *App) launchRecovery(record *RecoveryRecord, plan rescue.Plan) error {
 	if err != nil {
 		return err
 	}
-	if err := job.Write(files.job); err != nil {
-		return err
+	job.Kind, job.Ref = recoveryKind, record.ID
+	if err := a.jobs().Save(job); err != nil {
+		job.Kill()
+		return fmt.Errorf("record the recovery: %w", err)
 	}
 	a.holdDrive(record.Device)
 	record.Status, record.Error, record.Started = recoveryRunning, "", time.Now()
@@ -321,8 +328,7 @@ func (a *App) followRecovery(ctx context.Context, id string) {
 	if record == nil {
 		return
 	}
-	files := recoveryPaths(record.Dir)
-	job, err := detach.Read(files.job)
+	job, err := a.jobs().Load(recoveryKind, id)
 	if err != nil {
 		a.finishRecovery(id, fmt.Errorf("read the recovery process: %w", err))
 		return
@@ -347,6 +353,7 @@ func (a *App) finishRecovery(id string, processErr error) {
 	if record.Status == recoveryCancelled {
 		return
 	}
+	a.jobs().Remove(recoveryKind, id)
 	result, err := a.recoveryResult(record, processErr)
 	if err == nil {
 		var movie library.Movie
@@ -433,7 +440,7 @@ func (a *App) CancelRecovery(id string) error {
 	if record == nil || record.Status != recoveryRunning {
 		return fmt.Errorf("no running recovery %s", id)
 	}
-	job, err := detach.Read(recoveryPaths(record.Dir).job)
+	job, err := a.jobs().Load(recoveryKind, id)
 	if err != nil {
 		return err
 	}
@@ -464,6 +471,9 @@ func (a *App) DeleteRecoveryFiles(id string) error {
 	}
 	if err := os.RemoveAll(record.Dir); err != nil {
 		return fmt.Errorf("delete %s: %w", record.Dir, err)
+	}
+	if err := a.jobs().Remove(recoveryKind, id); err != nil {
+		return err
 	}
 	if err := a.recoveries.remove(id); err != nil {
 		return err

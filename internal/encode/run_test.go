@@ -3,6 +3,7 @@ package encode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,7 +55,7 @@ func TestEncodeSurvivesRestart(t *testing.T) {
 	q.GetNext()
 
 	old := NewHandBrake(cfg)
-	old.RunFile = q.RunFile()
+	old.Jobs = q.Jobs()
 	ctx, cancel := context.WithCancel(context.Background())
 	progress := make(chan float64, 64)
 	done := make(chan error, 1)
@@ -69,7 +70,7 @@ func TestEncodeSurvivesRestart(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrDetached) {
 		t.Fatalf("Encode after detach = %v, want ErrDetached", err)
 	}
-	job, ok := readJob(q.RunFile())
+	job, ok := readJob(q.Jobs(), item.ID)
 	if !ok || !job.alive() {
 		t.Fatal("the encode stopped with the session")
 	}
@@ -84,7 +85,7 @@ func TestEncodeSurvivesRestart(t *testing.T) {
 		t.Fatalf("running encode after restart = %+v, want item a", current)
 	}
 	hb := NewHandBrake(cfg)
-	hb.RunFile = next.RunFile()
+	hb.Jobs = next.Jobs()
 	adopted := make(chan error, 1)
 	progress = make(chan float64, 64)
 	go func() {
@@ -110,10 +111,57 @@ func TestEncodeSurvivesRestart(t *testing.T) {
 	if err != nil || string(data) != "encoded" {
 		t.Fatalf("encode = %q, %v", data, err)
 	}
-	for _, leftover := range []string{q.RunFile(), job.Log, job.Exit, job.Partial} {
+	for _, leftover := range []string{job.Log, job.Exit, job.Partial} {
 		if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 			t.Errorf("%s left behind", leftover)
 		}
+	}
+	if _, err := hb.Jobs.Load(encodeKind, "a"); !os.IsNotExist(err) {
+		t.Errorf("the finished encode is still in the job registry: %v", err)
+	}
+}
+
+// An encode a version before the job registry left running (its run file
+// is encoding.json) is found by the next start and followed.
+func TestEncodeLeftByAnOlderVersionIsFound(t *testing.T) {
+	dir := t.TempDir()
+	cfg := slowEncoder(t, dir)
+	queuePath := filepath.Join(dir, "queue.json")
+	q := NewQueue(queuePath)
+	item := &QueueItem{ID: "a", Status: StatusQueued,
+		DestPath: filepath.Join(dir, "Heat - Encoded.mkv")}
+	q.Add(item)
+	q.GetNext()
+	hb := NewHandBrake(cfg)
+	hb.Jobs = q.Jobs()
+	ctx, cancel := context.WithCancel(context.Background())
+	progress := make(chan float64, 64)
+	go hb.Encode(ctx, item, progress, nil)
+	<-progress
+	job, ok := readJob(q.Jobs(), "a")
+	if !ok {
+		t.Fatal("encode not recorded")
+	}
+	t.Cleanup(func() { cancel(); job.signal(syscall.SIGKILL) })
+	// Rewrite its record the way the older version wrote the run file.
+	old := fmt.Sprintf(`{"item_id":"a","pid":%d,"start":%d,"partial":%q,"log":%q,"exit":%q}`,
+		job.PID, job.Start, job.Partial, job.Log, job.Exit)
+	if err := q.Jobs().Remove(encodeKind, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "encoding.json"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	next := NewQueue(queuePath)
+	if err := next.LoadState(); err != nil {
+		t.Fatal(err)
+	}
+	if got := RunningItem(next.Jobs()); got != "a" {
+		t.Fatalf("running item %q after the import; want a", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "encoding.json")); !os.IsNotExist(err) {
+		t.Errorf("the old run file is still there: %v", err)
 	}
 }
 
@@ -128,13 +176,13 @@ func TestQuitKillsEncode(t *testing.T) {
 	q.Add(item)
 	q.GetNext()
 	hb := NewHandBrake(cfg)
-	hb.RunFile = q.RunFile()
+	hb.Jobs = q.Jobs()
 	ctx, cancel := context.WithCancel(context.Background())
 	progress := make(chan float64, 64)
 	done := make(chan error, 1)
 	go func() { done <- hb.Encode(ctx, item, progress, nil) }()
 	<-progress
-	job, ok := readJob(hb.RunFile)
+	job, ok := readJob(hb.Jobs, item.ID)
 	if !ok {
 		t.Fatal("encode not recorded")
 	}
@@ -146,7 +194,7 @@ func TestQuitKillsEncode(t *testing.T) {
 		job.signal(syscall.SIGKILL)
 		t.Fatal("the encode outlived a quit")
 	}
-	if RunningItem(q.RunFile()) != "" {
+	if RunningItem(q.Jobs()) != "" {
 		t.Fatal("a killed encode is still recorded")
 	}
 }

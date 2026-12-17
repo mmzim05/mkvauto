@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
@@ -476,6 +477,12 @@ func (a *App) cfg() *config.Config {
 	return a.settings.Get()
 }
 
+// jobs is the registry of the detached processes (encodes, uploads,
+// recoveries) that outlive a restart of the app.
+func (a *App) jobs() *detach.Registry {
+	return a.queue.Jobs()
+}
+
 // UpdateConfig publishes a changed copy of the live config.
 func (a *App) UpdateConfig(change func(*config.Config)) {
 	a.settings.Update(change)
@@ -541,7 +548,7 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 		return
 	}
 	handbrake := encode.NewLiveHandBrake(a.settings)
-	handbrake.RunFile = a.queue.RunFile()
+	handbrake.Jobs = a.queue.Jobs()
 	handbrake.Step = a.encodeStep
 	a.encoder.Store(handbrake)
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
