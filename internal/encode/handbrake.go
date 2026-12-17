@@ -99,27 +99,41 @@ func (hb *HandBrake) Adopt(ctx context.Context, item *QueueItem,
 // so.
 func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
 	from int64, progressCh chan<- float64, logCh chan<- string) (err error) {
-	partial := job.Partial
 	defer func() {
 		if errors.Is(err, ErrDetached) {
 			return // it goes on encoding; the next session finishes it
 		}
-		hb.pauseMu.Lock()
-		hb.job = nil
-		hb.pauseMu.Unlock()
-		cleanup := []string{job.Log, job.Exit, hb.RunFile}
-		if err != nil {
-			cleanup = append(cleanup, partial)
-		}
-		err = errors.Join(err, removeFiles(append(cleanup, job.TextFiles...)...))
+		err = errors.Join(err, hb.forget(job, err != nil))
 	}()
 
+	stopReading := readLog(ctx, job.Log, from, progressCh, logCh)
+	select {
+	case <-job.exited:
+	case <-ctx.Done():
+		if hb.detached.Load() {
+			stopReading()
+			return ErrDetached
+		}
+		job.signal(syscall.SIGKILL)
+		<-job.exited
+	}
+	stopReading()
+	if err := job.result(); err != nil {
+		return err
+	}
+	return hb.keepEncode(ctx, item, job.Partial, progressCh, logCh)
+}
+
+// readLog shows HandBrake's log from offset from on, as progress and log
+// lines, until the function it returns is called.
+func readLog(ctx context.Context, path string, from int64,
+	progressCh chan<- float64, logCh chan<- string) (stop func()) {
 	lines := make(chan string, 64)
 	tailDone := make(chan struct{})
 	stopTail := make(chan struct{})
 	go func() {
 		defer close(tailDone)
-		tailLog(job.Log, from, lines, stopTail)
+		tailLog(path, from, lines, stopTail)
 	}()
 	readDone := make(chan struct{})
 	go func() {
@@ -128,32 +142,33 @@ func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
 			handleLine(ctx, line, progressCh, logCh)
 		}
 	}()
-	finish := func() {
+	return func() {
 		close(stopTail)
 		<-tailDone
 		close(lines)
 		<-readDone
 	}
+}
 
-	select {
-	case <-job.exited:
-	case <-ctx.Done():
-		if hb.detached.Load() {
-			finish()
-			return ErrDetached
-		}
-		job.signal(syscall.SIGKILL)
-		<-job.exited
+// forget drops the finished encode's records: its log, exit code, run file
+// and text subtitle files, and its partial output when it failed.
+func (hb *HandBrake) forget(job *runJob, failed bool) error {
+	hb.pauseMu.Lock()
+	hb.job = nil
+	hb.pauseMu.Unlock()
+	cleanup := []string{job.Log, job.Exit, hb.RunFile}
+	if failed {
+		cleanup = append(cleanup, job.Partial)
 	}
-	finish()
-	if err := job.result(); err != nil {
-		return err
-	}
+	return removeFiles(append(cleanup, job.TextFiles...)...)
+}
 
-	// A grain table measured from the film replaces the encoder's own
-	// grain (profile.MatchGrain). Without it the encode still carries the
-	// encoder's grain, so a failure is reported but does not fail hours of
-	// encoding.
+// keepEncode finishes a successful encode: the film's grain table is
+// written into it (profile.MatchGrain) and it takes its final name. Without
+// the table the encode still carries the encoder's own grain, so a failure
+// is reported but does not fail hours of encoding.
+func (hb *HandBrake) keepEncode(ctx context.Context, item *QueueItem,
+	partial string, progressCh chan<- float64, logCh chan<- string) error {
 	if item.Settings != nil && item.Settings.GrainTable != "" {
 		note := func(line string) {
 			if logCh != nil {
