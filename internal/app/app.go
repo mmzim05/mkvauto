@@ -23,7 +23,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/notify"
 	"github.com/mmzim/mkvauto/internal/profile"
-	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/tmdb"
 )
 
@@ -803,7 +802,7 @@ func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- string) 
 			if a.configPath == "" {
 				continue
 			}
-			if err := setup.UpdateDiscTypePreset(a.configPath, discTypeName, assignment.File, assignment.Name); err != nil {
+			if err := config.WriteDiscTypePreset(a.configPath, discTypeName, assignment.File, assignment.Name); err != nil {
 				logCh <- fmt.Sprintf("Failed to persist preset assignment: %v", err)
 			} else {
 				if assignment.File != "" {

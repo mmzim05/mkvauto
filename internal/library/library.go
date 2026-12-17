@@ -87,6 +87,7 @@ type Library struct {
 	root string
 }
 
+// New is the library under root.
 func New(root string) *Library {
 	return &Library{root: root}
 }

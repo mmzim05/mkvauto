@@ -309,6 +309,23 @@ func WriteArchive(configPath string, archive ArchiveConfig) error {
 	return v.WriteConfig()
 }
 
+// WriteDiscTypePreset sets the preset file and name of a disc type in the
+// config. discType is "bluray", "dvd" or "uhd4k".
+func WriteDiscTypePreset(configPath, discType, presetFile, presetName string) error {
+	switch discType {
+	case "bluray", "dvd", "uhd4k":
+	default:
+		return fmt.Errorf("unknown disc type %q", discType)
+	}
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
+	v.Set("handbrake."+discType+".preset_file", presetFile)
+	v.Set("handbrake."+discType+".preset_name", presetName)
+	return v.WriteConfig()
+}
+
 // WriteLocalLimits saves how many cores this machine's encoder uses
 // (handbrake.threads) and whether at adaptive priority (handbrake.adaptive).
 func WriteLocalLimits(configPath string, threads int, adaptive bool) error {
