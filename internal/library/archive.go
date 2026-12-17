@@ -162,21 +162,9 @@ func (a *Archive) Movies() ([]ArchiveMovie, error) {
 	if a.times != nil {
 		times, _ = a.times() // without them the root is read
 	}
-	var names []string
-	if times != nil {
-		for name := range times {
-			names = append(names, name)
-		}
-	} else {
-		entries, err := os.ReadDir(a.root)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				names = append(names, entry.Name())
-			}
-		}
+	names, err := a.folderNames(times)
+	if err != nil {
+		return nil, err
 	}
 	var known map[string]indexEntry
 	if a.index != nil {
@@ -184,10 +172,47 @@ func (a *Archive) Movies() ([]ArchiveMovie, error) {
 		defer a.index.mu.Unlock()
 		known = a.index.folders(a.root)
 	}
+	movies, changed := a.readFolders(names, times, known)
+	if changed {
+		// A lost index only makes the next listing slower.
+		_ = a.index.save()
+	}
+	sort.Slice(movies, func(i, j int) bool {
+		return strings.ToLower(movies[i].ID) < strings.ToLower(movies[j].ID)
+	})
+	return movies, nil
+}
+
+// folderNames are the root's folders: the names in times when it has
+// them, else what the root holds.
+func (a *Archive) folderNames(times map[string]time.Time) ([]string, error) {
+	var names []string
+	if times != nil {
+		for name := range times {
+			names = append(names, name)
+		}
+		return names, nil
+	}
+	entries, err := os.ReadDir(a.root)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
+}
+
+// readFolders reads the movie of each folder, except the ones known from
+// the index with the same modification time. known (when not nil) is
+// brought up to date; changed says whether it was.
+func (a *Archive) readFolders(names []string, times map[string]time.Time,
+	known map[string]indexEntry) (movies []ArchiveMovie, changed bool) {
 	// Folders are read one by one: reading several at once through a
 	// GVFS mount was four times slower.
-	movies := []ArchiveMovie{}
-	changed := false
+	movies = []ArchiveMovie{}
 	seen := map[string]bool{}
 	for _, name := range names {
 		if strings.HasPrefix(name, ".") || name == "lost+found" {
@@ -223,14 +248,7 @@ func (a *Archive) Movies() ([]ArchiveMovie, error) {
 			changed = true
 		}
 	}
-	if changed {
-		// A lost index only makes the next listing slower.
-		_ = a.index.save()
-	}
-	sort.Slice(movies, func(i, j int) bool {
-		return strings.ToLower(movies[i].ID) < strings.ToLower(movies[j].ID)
-	})
-	return movies, nil
+	return movies, changed
 }
 
 // Rename moves the movie called oldName to newName: its folder, and the
