@@ -1,0 +1,11 @@
+{
+  "name": "mkvauto-page-tests",
+  "private": true,
+  "description": "Browser tests of the page against a fake backend (see README in this folder)",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.0"
+  }
+}

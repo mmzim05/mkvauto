@@ -1,0 +1,100 @@
+const { test, expect } = require('./fixture');
+
+test('an empty page shows the board and no errors', async ({ page, backend }) => {
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await backend.start();
+  await expect(page.getByRole('heading', { name: /MOVIES/ })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a damaged disc offers Recover, and the button starts it', async ({
+  page,
+  backend
+}) => {
+  await backend.start();
+  await backend.emit('disc:detected', { driveID: '/dev/sr0' });
+  await backend.emit('recovery:update', {
+    id: 'r1',
+    device: '/dev/sr0',
+    status: 'offered',
+    disc_name: 'THE_GRINCH',
+    movie_title: 'The Grinch (2018)',
+    read_errors: 47,
+    fraction: 0
+  });
+  await expect(page.getByText('Damaged', { exact: true })).toBeVisible();
+  await expect(page.getByText('47 read errors')).toBeVisible();
+  await page.getByTitle(/Recover the film/).click();
+  expect(await backend.calls('StartRecovery')).toEqual([['/dev/sr0']]);
+});
+
+test('an automatic recovery that could not start says why', async ({
+  page,
+  backend
+}) => {
+  await backend.start();
+  await backend.emit('disc:detected', { driveID: '/dev/sr0' });
+  await backend.emit('recovery:update', {
+    id: 'r1',
+    device: '/dev/sr0',
+    status: 'offered',
+    read_errors: 3,
+    error: '/mnt/build has 2 GB free'
+  });
+  await expect(
+    page.getByText('Automatic recovery did not start: /mnt/build has 2 GB free')
+  ).toBeVisible();
+});
+
+test('a recovered film shows its lost sections in red', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetRippedMovies: [
+      {
+        id: 'The Grinch (2018)',
+        title: 'The Grinch (2018)',
+        path: '/lib/The Grinch (2018) - Raw.mkv',
+        recovery: {
+          length: 5149,
+          lost: 63.5,
+          gaps: [{ at: 2797, lost: 7.3, chapter: 11 }]
+        }
+      }
+    ]
+  });
+  await expect(page.getByText('Recovered', { exact: true })).toBeVisible();
+  await expect(page.locator('.recovery-gap')).toHaveCount(1);
+});
+
+test('the log popup can show only the errors', async ({ page, backend }) => {
+  await backend.start({
+    GetLogs: [
+      { time: '2026-12-17T10:00:00Z', source: '/dev/sr0', level: 'info', message: 'Scan done' },
+      { time: '2026-12-17T10:00:01Z', source: '/dev/sr0', level: 'error', message: 'Rip failed' }
+    ]
+  });
+  await backend.emit('disc:detected', { driveID: '/dev/sr0' });
+  await page.locator('[data-action="logs"]').first().click();
+  await expect(page.locator('.log-line')).toHaveCount(2);
+  await page.locator('#log-level').selectOption('error');
+  await expect(page.locator('.log-line')).toHaveCount(1);
+  await expect(page.locator('.log-line.log-error')).toContainText('Rip failed');
+});
+
+test('saving settings sends the automatic recovery switch', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetConfig: { rawDir: '/raw', encodedDir: '/lib', recoveryAuto: false }
+  });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Recover automatically').check();
+  await page.getByRole('button', { name: 'Save' }).click();
+  const [[settings]] = await backend.calls('UpdateAllSettings');
+  expect(settings.recoveryAuto).toBe(true);
+  expect(settings.encodedDir).toBe('/lib');
+});
