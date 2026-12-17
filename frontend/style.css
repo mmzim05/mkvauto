@@ -972,7 +972,8 @@ input[type='number']:focus {
 .pm-section {
   margin-bottom: 18px;
 }
-.pm-section-title {
+.pm-section-title,
+.settings-section-title {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -1107,16 +1108,6 @@ input[type='number']:focus {
 }
 .settings-section {
   margin-bottom: 20px;
-}
-.settings-section-title {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: var(--accent);
-  text-transform: uppercase;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 4px;
-  margin-bottom: 10px;
 }
 .settings-section-subtitle {
   font-size: 11px;
