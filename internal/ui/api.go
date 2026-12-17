@@ -10,6 +10,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/hub"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
@@ -177,12 +178,12 @@ func (w *API) FixSystem(id string) ([]setup.Check, error) {
 
 // CreateWorkerJoinCode returns a one-time code for adding an encode worker.
 func (w *API) CreateWorkerJoinCode() string {
-	return w.backend.CreateWorkerJoinCode()
+	return w.backend.Hub().JoinCode()
 }
 
 // GetWorkers lists the encode workers.
-func (w *API) GetWorkers() []app.WorkerInfo {
-	return w.backend.GetWorkers()
+func (w *API) GetWorkers() []hub.Info {
+	return w.backend.Hub().Workers()
 }
 
 // GetStorage reports the size and free space of the library's disk.
@@ -192,19 +193,19 @@ func (w *API) GetStorage() []app.StorageInfo {
 
 // UpdateWorker saves a worker's name, colour, core settings and whether it
 // takes jobs.
-func (w *API) UpdateWorker(id string, s app.WorkerSettings) error {
-	return w.backend.UpdateWorker(id, s)
+func (w *API) UpdateWorker(id string, s hub.Settings) error {
+	return w.backend.Hub().Update(id, s)
 }
 
 // UpdateWorkerVersion asks an encode worker to update to this app's
 // version between jobs.
 func (w *API) UpdateWorkerVersion(id string) error {
-	return w.backend.UpdateWorkerVersion(id)
+	return w.backend.Hub().UpdateVersion(id)
 }
 
 // RevokeWorker removes an encode worker; its job goes back to the queue.
 func (w *API) RevokeWorker(id string) error {
-	return w.backend.RevokeWorker(id)
+	return w.backend.Hub().Revoke(id)
 }
 
 // WorkerListen is the address encode workers connect to ("" when off).
@@ -497,7 +498,7 @@ func (w *API) TestVision(mode, url, model, key string) (app.VisionTest, error) {
 
 // SetAutoEncodeAll turns auto encode on or off for every encode worker.
 func (w *API) SetAutoEncodeAll(on bool) error {
-	return w.backend.SetAutoEncodeAll(on)
+	return w.backend.Hub().SetAutoEncodeAll(on)
 }
 
 // UpdatePresetsDir persists the HandBrake presets directory and applies it live.

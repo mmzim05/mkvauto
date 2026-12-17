@@ -65,7 +65,7 @@ func ripApp(t *testing.T, ripper ripper) (*App, func() []string) {
 		t.Fatal(err)
 	}
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
-	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
+	a.hub = a.newHub(filepath.Join(dir, "workers.json"))
 	a.notifier = notify.NewMulti()
 	a.ripper = ripper
 	return a, events

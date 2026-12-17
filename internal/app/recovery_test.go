@@ -29,7 +29,7 @@ func recoveredApp(t *testing.T) (*App, *RecoveryRecord, *rescue.Result) {
 	a, _ := recordingApp()
 	a.settings = config.NewStore(&config.Config{EncodedDir: filepath.Join(dir, "enc")})
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
-	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
+	a.hub = a.newHub(filepath.Join(dir, "workers.json"))
 	a.recoveries.path = filepath.Join(dir, "recovery.json")
 	record := &RecoveryRecord{ID: "r1", Device: "/dev/sr0", DiscName: "THEGRINCH",
 		DiscType: disk.DiscTypeBluRay, TitleName: "The Grinch", Title: 4,

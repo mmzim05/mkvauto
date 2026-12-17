@@ -1,4 +1,4 @@
-package app
+package hub
 
 import (
 	"bytes"
@@ -9,13 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/notify"
+	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/wire"
@@ -49,18 +52,34 @@ echo "Encoding: task 1 of 1, 50.00 %"
 	return path
 }
 
-// clusterApp is an App with a queue, a worker API on an httptest server
-// and one queued job.
-func clusterApp(t *testing.T) (*App, *httptest.Server, *encode.QueueItem) {
+// localPaused stands in for this machine's encode pause.
+var localPaused atomic.Bool
+
+// clusterApp is a hub with a queue, a worker API on an httptest server and
+// one queued job.
+func clusterApp(t *testing.T) (*Hub, *httptest.Server, *encode.QueueItem) {
 	t.Helper()
-	a, _ := recordingApp()
 	dir := t.TempDir()
-	a.settings = config.NewStore(&config.Config{})
-	a.UpdateConfig(func(c *config.Config) { c.HandBrake.PresetsDir = filepath.Join(dir, "presets") })
-	os.MkdirAll(a.cfg().HandBrake.PresetsDir, 0755)
-	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
-	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
-	a.notifier = notify.NewMulti()
+	store := config.NewStore(&config.Config{})
+	store.Update(func(c *config.Config) { c.HandBrake.PresetsDir = filepath.Join(dir, "presets") })
+	os.MkdirAll(store.Get().HandBrake.PresetsDir, 0755)
+	queue := encode.NewQueue(filepath.Join(dir, "queue.json"))
+	a := New(filepath.Join(dir, "workers.json"), Deps{
+		Queue:        queue,
+		Config:       store.Get,
+		UpdateConfig: store.Update,
+		Log:          func(logs.Entry) {},
+		Emit:         func(string, interface{}) {},
+		Notifier:     func() notify.Notifier { return notify.NewMulti() },
+		Restarting:   func() bool { return false },
+		FinishDetect: func(id, worker string, settings profile.Settings) error {
+			return queue.SetProfile(id, worker, &settings)
+		},
+		DetectHints:    func(encode.QueueItem) profile.Hints { return profile.Hints{} },
+		EncodeFinished: func(string) {},
+		LocalPaused:    localPaused.Load,
+		SetLocalPaused: localPaused.Store,
+	})
 
 	movie := filepath.Join(dir, "Movies", "Heat (1995)")
 	os.MkdirAll(movie, 0755)
@@ -76,11 +95,9 @@ func clusterApp(t *testing.T) (*App, *httptest.Server, *encode.QueueItem) {
 		DestPath: filepath.Join(movie, "Heat (1995) - Encoded.mkv"),
 		DiscType: disk.DiscTypeBluRay, Status: encode.StatusQueued,
 	}
-	a.queue.Add(item)
+	a.Queue.Add(item)
 
-	mux := http.NewServeMux()
-	a.routeWorkers(mux)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
 	return a, srv, item
 }
@@ -94,16 +111,16 @@ func startWorker(t *testing.T, ctx context.Context, srv *httptest.Server,
 	})
 }
 
-func waitStatus(t *testing.T, a *App, id string, want encode.ItemStatus) encode.QueueItem {
+func waitStatus(t *testing.T, a *Hub, id string, want encode.ItemStatus) encode.QueueItem {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if item, ok := a.queue.Get(id); ok && item.Status == want {
+		if item, ok := a.Queue.Get(id); ok && item.Status == want {
 			return item
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	item, _ := a.queue.Get(id)
+	item, _ := a.Queue.Get(id)
 	t.Fatalf("job status %v, want %v (error %q)", item.Status, want, item.Error)
 	return item
 }
@@ -112,7 +129,7 @@ func TestWorkerEncodesJobEndToEnd(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, err := startWorker(t, ctx, srv, a.CreateWorkerJoinCode(), fakeHandBrake(t, false))
+	w, err := startWorker(t, ctx, srv, a.JoinCode(), fakeHandBrake(t, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +147,7 @@ func TestWorkerEncodesJobEndToEnd(t *testing.T) {
 	if _, err := os.Stat(partPath(*item)); err == nil {
 		t.Error("upload part file left behind")
 	}
-	if workers := a.GetWorkers(); len(workers) != 1 || workers[0].Name != "shire" {
+	if workers := a.Workers(); len(workers) != 1 || workers[0].Name != "shire" {
 		t.Errorf("workers = %+v", workers)
 	}
 }
@@ -139,7 +156,7 @@ func TestWorkerReportsEncodeFailure(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, err := startWorker(t, ctx, srv, a.CreateWorkerJoinCode(), fakeHandBrake(t, true))
+	w, err := startWorker(t, ctx, srv, a.JoinCode(), fakeHandBrake(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +172,7 @@ func TestWorkerReportsEncodeFailure(t *testing.T) {
 
 func TestJoinCodeIsSingleUse(t *testing.T) {
 	a, srv, _ := clusterApp(t)
-	code := a.CreateWorkerJoinCode()
+	code := a.JoinCode()
 	if _, err := startWorker(t, context.Background(), srv, code, "true"); err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +185,9 @@ func TestJoinCodeIsSingleUse(t *testing.T) {
 }
 
 // joinRaw joins and returns the token, for driving the API by hand.
-func joinRaw(t *testing.T, a *App, srv *httptest.Server) (string, string) {
+func joinRaw(t *testing.T, a *Hub, srv *httptest.Server) (string, string) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]string{"code": a.CreateWorkerJoinCode(), "name": "raw"})
+	body, _ := json.Marshal(map[string]string{"code": a.JoinCode(), "name": "raw"})
 	resp, err := http.Post(srv.URL+"/worker/join", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -229,10 +246,10 @@ func TestRevokedWorkerLosesJob(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	id, token := joinRaw(t, a, srv)
 	call(t, srv, token, "POST", "/worker/claim", nil)
-	if err := a.RevokeWorker(id); err != nil {
+	if err := a.Revoke(id); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued || got.Worker != "" {
+	if got, _ := a.Queue.Get(item.ID); got.Status != encode.StatusQueued || got.Worker != "" {
 		t.Fatalf("job after revoke: %+v", got)
 	}
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusUnauthorized {
@@ -279,43 +296,43 @@ func TestSourceDownloadResumes(t *testing.T) {
 
 func TestMissingPresetFailsJobOnce(t *testing.T) {
 	a, srv, item := clusterApp(t)
-	a.queue.Add(&encode.QueueItem{ID: "job2", SourcePath: item.SourcePath, DiscType: disk.DiscTypeBluRay,
+	a.Queue.Add(&encode.QueueItem{ID: "job2", SourcePath: item.SourcePath, DiscType: disk.DiscTypeBluRay,
 		DestPath: item.DestPath + "2", Status: encode.StatusQueued})
-	a.queue.Remove(item.ID)
+	a.Queue.Remove(item.ID)
 	a.UpdateConfig(func(c *config.Config) { c.HandBrake.BluRay.PresetFile = "gone.json" })
 	_, token := joinRaw(t, a, srv)
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("claim: %s, want 204", resp.Status)
 	}
-	if got, _ := a.queue.Get("job2"); got.Status != encode.StatusFailed {
+	if got, _ := a.Queue.Get("job2"); got.Status != encode.StatusFailed {
 		t.Fatalf("job with missing preset: %v, want failed", got.Status)
 	}
 }
 
-func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
+func TestSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	id, token := joinRaw(t, a, srv)
-	workers := a.GetWorkers()
+	workers := a.Workers()
 	if len(workers) != 1 || !workers[0].Enabled || workers[0].Color == "" ||
 		!workers[0].Adaptive {
 		t.Fatalf("new worker = %+v, want enabled and adaptive with a default colour", workers)
 	}
-	good := WorkerSettings{Name: "  shire-1  ", Color: "#FF8800", Threads: 6, Enabled: true, AutoEncode: true}
-	if err := a.UpdateWorker(id, good); err != nil {
+	good := Settings{Name: "  shire-1  ", Color: "#FF8800", Threads: 6, Enabled: true, AutoEncode: true}
+	if err := a.Update(id, good); err != nil {
 		t.Fatal(err)
 	}
-	for name, bad := range map[string]WorkerSettings{
+	for name, bad := range map[string]Settings{
 		"colour":  {Name: "x", Color: "red", Enabled: true},
 		"threads": {Name: "x", Color: "#ffffff", Threads: -1, Enabled: true},
 	} {
-		if err := a.UpdateWorker(id, bad); err == nil {
+		if err := a.Update(id, bad); err == nil {
 			t.Errorf("bad %s accepted", name)
 		}
 	}
-	if err := a.UpdateWorker("missing", good); err == nil {
+	if err := a.Update("missing", good); err == nil {
 		t.Error("unknown worker updated")
 	}
-	got := a.GetWorkers()[0]
+	got := a.Workers()[0]
 	if got.Name != "shire-1" || got.Color != "#ff8800" || got.Threads != 6 {
 		t.Fatalf("saved settings = %+v", got)
 	}
@@ -335,24 +352,24 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 	if job.ID != item.ID || job.Threads != 6 || !job.Foreground {
 		t.Fatalf("job = %+v, want the worker's core and priority settings", job)
 	}
-	if a.GetWorkers()[0].Cores != 24 {
-		t.Errorf("cores = %d, want the reported 24", a.GetWorkers()[0].Cores)
+	if a.Workers()[0].Cores != 24 {
+		t.Errorf("cores = %d, want the reported 24", a.Workers()[0].Cores)
 	}
 }
 
 func TestPausedWorkerTakesNoJob(t *testing.T) {
 	a, srv, item := clusterApp(t)
 	id, token := joinRaw(t, a, srv)
-	if err := a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false, AutoEncode: true}); err != nil {
+	if err := a.Update(id, Settings{Name: "w", Color: "#ffffff", Enabled: false, AutoEncode: true}); err != nil {
 		t.Fatal(err)
 	}
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("paused worker claim: %s, want 204", resp.Status)
 	}
-	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued {
+	if got, _ := a.Queue.Get(item.ID); got.Status != encode.StatusQueued {
 		t.Fatalf("job taken by a paused worker: %+v", got)
 	}
-	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true, AutoEncode: true})
+	a.Update(id, Settings{Name: "w", Color: "#ffffff", Enabled: true, AutoEncode: true})
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("resumed worker claim: %s, want 200", resp.Status)
 	}
@@ -375,15 +392,15 @@ func TestHeartbeatTellsWorkerToPause(t *testing.T) {
 	if beat() {
 		t.Fatal("a running worker was told to pause")
 	}
-	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: false, AutoEncode: true})
+	a.Update(id, Settings{Name: "w", Color: "#ffffff", Enabled: false, AutoEncode: true})
 	if !beat() {
 		t.Fatal("a paused worker was not told to pause")
 	}
 	// A paused worker keeps its lease: the job is not taken back.
-	if got, _ := a.queue.Get(item.ID); got.Worker != id || got.Stage != "encoding" {
+	if got, _ := a.Queue.Get(item.ID); got.Worker != id || got.Stage != "encoding" {
 		t.Fatalf("job after pause = %+v, want still held", got)
 	}
-	a.UpdateWorker(id, WorkerSettings{Name: "w", Color: "#ffffff", Enabled: true, AutoEncode: true})
+	a.Update(id, Settings{Name: "w", Color: "#ffffff", Enabled: true, AutoEncode: true})
 	if beat() {
 		t.Fatal("a resumed worker was still told to pause")
 	}
@@ -391,70 +408,70 @@ func TestHeartbeatTellsWorkerToPause(t *testing.T) {
 
 func TestLocalEncoderIsListedAsWorker(t *testing.T) {
 	a, _, _ := clusterApp(t)
-	if err := a.cluster.load(); err != nil {
+	if err := a.reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { encodePaused.Store(false) })
+	t.Cleanup(func() { localPaused.Store(false) })
 
-	workers := a.GetWorkers()
+	workers := a.Workers()
 	if len(workers) != 1 || !workers[0].Local || !workers[0].Online {
 		t.Fatalf("workers = %+v, want only the online local encoder", workers)
 	}
-	if err := a.RevokeWorker(localWorkerID); err == nil {
+	if err := a.Revoke(LocalID); err == nil {
 		t.Error("RevokeWorker removed the local encoder")
 	}
 
-	err := a.UpdateWorker(localWorkerID, WorkerSettings{
+	err := a.Update(LocalID, Settings{
 		Name: "gandalf", Color: "#81C784", Threads: 8, Enabled: false, AutoEncode: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.cfg().HandBrake.Threads != 8 || a.cfg().HandBrake.Adaptive {
+	if a.Config().HandBrake.Threads != 8 || a.Config().HandBrake.Adaptive {
 		t.Errorf("config limits = %+v, want 8 cores, not adaptive",
-			a.cfg().HandBrake.Limits())
+			a.Config().HandBrake.Limits())
 	}
-	got := a.GetWorkers()[0]
+	got := a.Workers()[0]
 	if got.Name != "gandalf" || got.Color != "#81c784" || got.Enabled {
 		t.Errorf("local worker = %+v, want gandalf, #81c784, paused", got)
 	}
-	if !encodePaused.Load() {
+	if !localPaused.Load() {
 		t.Error("pausing the local worker did not pause encoding")
 	}
 
 	// The local record has no token, so an empty-hash match is impossible.
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("Authorization", "Bearer x")
-	if a.cluster.authenticate(req) != nil {
+	if a.reg.authenticate(req) != nil {
 		t.Error("a token signed in as the local encoder")
 	}
 
 	a.UpdateConfig(func(c *config.Config) { c.HandBrake.NoLocalEncode = true })
-	if workers := a.GetWorkers(); len(workers) != 0 {
+	if workers := a.Workers(); len(workers) != 0 {
 		t.Errorf("no_local_encode still lists %+v", workers)
 	}
 }
 
 func TestAutoEncodeOffTakesNoNewJob(t *testing.T) {
 	a, srv, item := clusterApp(t)
-	if err := a.cluster.load(); err != nil {
+	if err := a.reg.load(); err != nil {
 		t.Fatal(err)
 	}
 	_, token := joinRaw(t, a, srv)
 	if err := a.SetAutoEncodeAll(false); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range a.GetWorkers() {
+	for _, w := range a.Workers() {
 		if w.AutoEncode {
 			t.Errorf("worker %s still has auto encode on", w.Name)
 		}
 	}
-	if a.localAutoEncode() {
+	if a.LocalAutoEncode() {
 		t.Error("the local encoder still takes jobs")
 	}
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("claim with auto encode off: %s, want 204", resp.Status)
 	}
-	if got, _ := a.queue.Get(item.ID); got.Status != encode.StatusQueued {
+	if got, _ := a.Queue.Get(item.ID); got.Status != encode.StatusQueued {
 		t.Fatalf("job taken with auto encode off: %+v", got)
 	}
 	a.SetAutoEncodeAll(true)
@@ -472,7 +489,7 @@ func TestWorkerDetectsSettingsThenEncodesThatMovie(t *testing.T) {
 	detect := &encode.QueueItem{ID: "job2", SourcePath: source, TitleName: "Ronin",
 		DestPath: strings.Replace(source, "Raw", "Encoded", 1),
 		DiscType: disk.DiscTypeUHD4K, Status: encode.StatusQueued, Analyzing: true}
-	a.queue.Add(detect)
+	a.Queue.Add(detect)
 	downloads := map[string]int{}
 	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/source") && r.Header.Get("Range") == "" {
@@ -484,7 +501,7 @@ func TestWorkerDetectsSettingsThenEncodesThatMovie(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, err := startWorker(t, ctx, counted, a.CreateWorkerJoinCode(), fakeHandBrake(t, false))
+	w, err := startWorker(t, ctx, counted, a.JoinCode(), fakeHandBrake(t, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,20 +522,19 @@ func TestWorkerDetectsSettingsThenEncodesThatMovie(t *testing.T) {
 }
 
 func TestEncodeFirstWorkerTakesEncodeBeforeDetection(t *testing.T) {
-	a, _ := recordingApp()
 	dir := t.TempDir()
-	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
-	a.queue.Add(&encode.QueueItem{ID: "detect", Status: encode.StatusQueued,
+	a := &Hub{Deps: Deps{Queue: encode.NewQueue(filepath.Join(dir, "queue.json"))}}
+	a.Queue.Add(&encode.QueueItem{ID: "detect", Status: encode.StatusQueued,
 		Analyzing: true})
-	a.queue.Add(&encode.QueueItem{ID: "encode", Status: encode.StatusQueued})
+	a.Queue.Add(&encode.QueueItem{ID: "encode", Status: encode.StatusQueued})
 	r := httptest.NewRequest(http.MethodPost, "/worker/claim", nil)
 	r.Header.Set("X-Mkvauto-Detect", "1")
 
-	worker := &workerRecord{ID: "w1", Name: "shire", EncodeFirst: true}
+	worker := &Worker{ID: "w1", Name: "shire", EncodeFirst: true}
 	if got := a.claimFor(r, worker); got == nil || got.ID != "encode" {
 		t.Fatalf("encode-first worker claimed %+v, want the encode", got)
 	}
-	other := &workerRecord{ID: "w2", Name: "rohan"}
+	other := &Worker{ID: "w2", Name: "rohan"}
 	if got := a.claimFor(r, other); got == nil || got.ID != "detect" {
 		t.Fatalf("default worker claimed %+v, want the detection", got)
 	}
@@ -541,14 +557,14 @@ func TestWorkerIsAskedToUpdateBetweenJobs(t *testing.T) {
 		resp.Body.Close()
 		return resp
 	}
-	worker := func() WorkerInfo {
-		for _, w := range a.GetWorkers() {
+	worker := func() Info {
+		for _, w := range a.Workers() {
 			if w.ID == id {
 				return w
 			}
 		}
 		t.Fatalf("no worker %s", id)
-		return WorkerInfo{}
+		return Info{}
 	}
 
 	// An older worker is shown as outdated; it takes jobs until asked.
@@ -558,9 +574,9 @@ func TestWorkerIsAskedToUpdateBetweenJobs(t *testing.T) {
 	if w := worker(); w.Version != "0.0.1" || !w.Outdated || w.Updating {
 		t.Fatalf("worker = %+v, want outdated 0.0.1", w)
 	}
-	a.queue.Release(item.ID, id)
+	a.Queue.Release(item.ID, id)
 
-	if err := a.UpdateWorkerVersion(id); err != nil {
+	if err := a.UpdateVersion(id); err != nil {
 		t.Fatal(err)
 	}
 	resp := claim("0.0.1", "")
@@ -583,13 +599,13 @@ func TestWorkerIsAskedToUpdateBetweenJobs(t *testing.T) {
 	}
 
 	// Asked again, the worker comes back on the new version.
-	a.UpdateWorkerVersion(id)
+	a.UpdateVersion(id)
 	claim("0.0.1", "")
 	claim(update.Version, "")
 	if w := worker(); w.Outdated || w.Updating || w.UpdateError != "" {
 		t.Fatalf("worker = %+v, want up to date", w)
 	}
-	if err := a.UpdateWorkerVersion(localWorkerID); err == nil {
+	if err := a.UpdateVersion(LocalID); err == nil {
 		t.Error("this machine's encoder accepted a worker update")
 	}
 }
@@ -608,7 +624,7 @@ func TestWorkerStatsShowOnItsCard(t *testing.T) {
 		resp.Body.Close()
 	}
 	statsOf := func() *sysstats.Stats {
-		for _, w := range a.GetWorkers() {
+		for _, w := range a.Workers() {
 			if w.ID == id {
 				return w.Stats
 			}
@@ -627,7 +643,7 @@ func TestWorkerStatsShowOnItsCard(t *testing.T) {
 		t.Fatalf("stats after a bad header = %+v, want the last good ones", s)
 	}
 	// An offline worker shows none.
-	a.cluster.update(id, func(w *workerRecord) { w.LastSeen = time.Time{} })
+	a.reg.update(id, func(w *Worker) { w.LastSeen = time.Time{} })
 	if s := statsOf(); s != nil {
 		t.Fatalf("offline worker stats = %+v, want none", s)
 	}

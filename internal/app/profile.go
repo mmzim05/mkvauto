@@ -14,7 +14,7 @@ import (
 // worker calls it before taking an encode, so this machine, like every
 // worker, does one job at a time and detects before it encodes.
 func (a *App) detectNext(ctx context.Context) bool {
-	item := a.queue.ClaimAnalysis(localWorkerID, a.localWorkerName(), 0)
+	item := a.queue.ClaimAnalysis(localWorkerID, a.hub.LocalName(), 0)
 	if item == nil {
 		return false
 	}

@@ -28,7 +28,7 @@ func TestEncodeRip(t *testing.T) {
 	a, _ := recordingApp()
 	a.settings = config.NewStore(&config.Config{EncodedDir: encoded})
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
-	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
+	a.hub = a.newHub(filepath.Join(dir, "workers.json"))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

@@ -246,7 +246,7 @@ func (a *App) busyNow() bool {
 // takesJobs reports whether this machine takes new work: not while a
 // restart for an update waits for the running work.
 func (a *App) takesJobs() bool {
-	return !a.update.restarting.Load() && a.localAutoEncode()
+	return !a.update.restarting.Load() && a.hub.LocalAutoEncode()
 }
 
 // restartNow starts the new version once this process has exited, then

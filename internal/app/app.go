@@ -18,6 +18,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/hub"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
@@ -52,7 +53,7 @@ type App struct {
 	presetAssignCh  chan model.PresetAssignment
 	activeDrives    map[string]bool
 	logs            *logStore
-	cluster         *cluster
+	hub             *hub.Hub
 	driveRipsMu     sync.Mutex
 	// renameMu serializes movie renames: two edits of one movie at once
 	// would race on its folder.
@@ -102,7 +103,7 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 	// Logins for network folders, readable by the user only.
 	network.UseLoginFile(filepath.Join(stateDir, "network-logins.json"))
 
-	return &App{
+	a := &App{
 		settings:   config.NewStore(cfg),
 		configPath: configPath,
 		queue:      encode.NewQueue(statePath),
@@ -126,14 +127,15 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		activeDrives:    make(map[string]bool),
 		drives:          make(map[string]bool),
 		logs:            newLogStore(),
-		cluster:         newCluster(filepath.Join(stateDir, "workers.json")),
 		targetIndex:     library.NewTargetIndex(filepath.Join(stateDir, "archive-index.json")),
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},
 		targetTasks: targetRunner{wake: make(chan struct{}, 1),
 			path: filepath.Join(stateDir, "movie-tasks.json")},
-	}, nil
+	}
+	a.hub = a.newHub(filepath.Join(stateDir, "workers.json"))
+	return a, nil
 }
 
 // stateDir is ~/.mkvauto, where the queue, lock, log and workers live.
@@ -285,11 +287,11 @@ func (a *App) launchWork(ctx context.Context, dir string) {
 
 	go a.checkAndPromptLicense(ctx, logCh)
 	go a.watchUpdates(ctx)
-	if err := a.cluster.load(); err != nil {
+	if err := a.hub.Load(); err != nil {
 		a.recordLog(logs.Errorf("", "Could not read the worker list: %v", err))
 	}
 	if addr := a.WorkerListen(); addr != "" {
-		go a.serveWorkers(ctx, addr)
+		go a.hub.Serve(ctx, addr)
 	}
 	go a.handleDisks(ctx, diskCh, logCh)
 	go a.handleEncodeProgress(ctx, progressCh)
@@ -555,7 +557,7 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
 	worker.TakeJobs = a.takesJobs
 	worker.Detect = a.detectNext
-	worker.EncodeFirst = a.localEncodeFirst
+	worker.EncodeFirst = a.hub.LocalEncodeFirst
 	worker.Finished = a.encodeFinished
 	worker.Run(ctx)
 }
