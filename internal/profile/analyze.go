@@ -113,57 +113,17 @@ func analyze(ctx context.Context, path string, hints Hints,
 	if err != nil {
 		return nil, err
 	}
-	var lumas, fines, coarses []float64
-	var combed, combTotal float64
-	type clip struct {
-		at     float64
-		blocks int
-	}
-	var clips []clip
 	// Reading subtitles into text takes about as long as the samples.
 	samplesShare := 1.0
 	if hints.ReadSubtitles && !hints.Clip {
 		samplesShare = 0.5
 	}
-	points := samplePoints(a.Duration)
-	for index, at := range points {
-		measured(measuringStep, samplesShare*float64(index)/float64(len(points)))
-		s, err := measure(ctx, path, at, a)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			continue
-		}
-		lumas = append(lumas, s.luma)
-		if s.grain.Blocks > 0 {
-			fines = append(fines, s.grain.Fine)
-			coarses = append(coarses, s.grain.Coarse)
-			clips = append(clips, clip{at, s.grain.Blocks})
-		}
-		combed += s.combed
-		combTotal += s.frame
+	samples, err := measureSamples(ctx, path, a, samplesShare, measured)
+	if err != nil {
+		return nil, err
 	}
-	if len(lumas) == 0 {
-		return nil, errors.New("could not measure any part of the movie")
-	}
-	a.Samples = len(lumas)
-	a.Luma = mean(lumas)
-	dark := 0
-	for _, l := range lumas {
-		if l < darkLuma {
-			dark++
-		}
-	}
-	a.Dark = float64(dark) / float64(len(lumas))
-	a.Grain = Grain{Fine: median(fines), Coarse: median(coarses), Blocks: len(fines)}
-	sort.SliceStable(clips, func(i, j int) bool { return clips[i].blocks > clips[j].blocks })
-	for _, clip := range clips {
-		a.GrainClips = append(a.GrainClips, clip.at)
-	}
-	a.Interlaced = combTotal > 0 && combed/combTotal > 0.3
+	samples.summarize(a)
 	if !hints.Clip {
-		var err error
 		tracksRead := func(done float64) {
 			measured(SubtitleStep, samplesShare+(1-samplesShare)*done)
 		}
@@ -175,6 +135,70 @@ func analyze(ctx context.Context, path string, hints Hints,
 	}
 	classify(a, hints)
 	return a, nil
+}
+
+// grainClipAt is a sample with plain dark areas, where grain measures.
+type grainClipAt struct {
+	at     float64
+	blocks int
+}
+
+// samples are the measurements of the places sampled across the film.
+type samples struct {
+	lumas, fines, coarses []float64
+	combed, combTotal     float64
+	clips                 []grainClipAt
+}
+
+// measureSamples measures the film at its sample points; a failed sample
+// is skipped. share is the part of the progress the samples take.
+func measureSamples(ctx context.Context, path string, a *Analysis, share float64,
+	measured Step) (*samples, error) {
+	found := &samples{}
+	points := samplePoints(a.Duration)
+	for index, at := range points {
+		measured(measuringStep, share*float64(index)/float64(len(points)))
+		s, err := measure(ctx, path, at, a)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		found.lumas = append(found.lumas, s.luma)
+		if s.grain.Blocks > 0 {
+			found.fines = append(found.fines, s.grain.Fine)
+			found.coarses = append(found.coarses, s.grain.Coarse)
+			found.clips = append(found.clips, grainClipAt{at, s.grain.Blocks})
+		}
+		found.combed += s.combed
+		found.combTotal += s.frame
+	}
+	if len(found.lumas) == 0 {
+		return nil, errors.New("could not measure any part of the movie")
+	}
+	return found, nil
+}
+
+// summarize puts what the samples showed into the analysis.
+func (found *samples) summarize(a *Analysis) {
+	a.Samples = len(found.lumas)
+	a.Luma = mean(found.lumas)
+	dark := 0
+	for _, luma := range found.lumas {
+		if luma < darkLuma {
+			dark++
+		}
+	}
+	a.Dark = float64(dark) / float64(len(found.lumas))
+	a.Grain = Grain{Fine: median(found.fines), Coarse: median(found.coarses),
+		Blocks: len(found.fines)}
+	clips := found.clips
+	sort.SliceStable(clips, func(i, j int) bool { return clips[i].blocks > clips[j].blocks })
+	for _, clip := range clips {
+		a.GrainClips = append(a.GrainClips, clip.at)
+	}
+	a.Interlaced = found.combTotal > 0 && found.combed/found.combTotal > 0.3
 }
 
 // classify fills the fields derived from the measurements and hints.
