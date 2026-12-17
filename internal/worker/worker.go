@@ -152,6 +152,14 @@ func New(ctx context.Context, opts Options) (*Worker, error) {
 	return w, nil
 }
 
+// keepState saves the state; a failure is logged, since the job at hand
+// goes on without it.
+func (w *Worker) keepState() {
+	if err := w.saveState(); err != nil {
+		log.Printf("could not save the worker state: %v", err)
+	}
+}
+
 func (w *Worker) saveState() error {
 	data, err := json.MarshalIndent(w.state, "", "  ")
 	if err != nil {
@@ -317,7 +325,7 @@ func (w *Worker) releaseLeftover() {
 		w.state.Have = ""
 	}
 	w.state.Job = ""
-	w.saveState()
+	w.keepState()
 }
 
 // update installs the worker build of version, which the server asked
@@ -412,6 +420,18 @@ func (p *progress) get() (string, float64) {
 	return p.stage, p.progress
 }
 
+// jobRun is one job in progress on this worker.
+type jobRun struct {
+	w      *Worker
+	job    *wire.Job
+	dir    string
+	status *progress
+	// done is set once the server has the job back or accepted the result,
+	// so there is nothing left to give back. keep holds on to the source of
+	// a detected movie for its encode.
+	done, keep bool
+}
+
 // runJob downloads one job, then encodes and uploads it, or detects its
 // settings.
 func (w *Worker) runJob(parent context.Context, job *wire.Job) error {
@@ -422,78 +442,92 @@ func (w *Worker) runJob(parent context.Context, job *wire.Job) error {
 	}
 	w.state.Have = ""
 	w.state.Job = job.ID
-	w.saveState()
-	dir := filepath.Join(w.opts.WorkDir, job.ID)
-	// done is set once the server has the job back or accepted the result,
-	// so there is nothing left to give back. keep holds on to the source of
-	// a detected movie for its encode.
-	done, keep := false, false
-	defer func() {
-		if !done {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if resp, err := w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/release",
-				nil, nil); err == nil {
-				resp.Body.Close()
-			}
-			cancel()
-		}
-		if keep {
-			w.state.Have = job.ID
-		} else {
-			os.RemoveAll(dir)
-		}
-		w.state.Job = ""
-		w.saveState()
-	}()
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return w.fail(job, err, &done)
+	w.keepState()
+	run := &jobRun{w: w, job: job, dir: filepath.Join(w.opts.WorkDir, job.ID),
+		status: &progress{stage: "downloading"}}
+	defer run.finish()
+	if err := os.MkdirAll(run.dir, 0755); err != nil {
+		return run.fail(err)
 	}
 
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
-	status := &progress{stage: "downloading"}
-	go w.heartbeat(ctx, cancel, job.ID, status)
+	go w.heartbeat(ctx, cancel, job.ID, run.status)
+	return run.work(ctx)
+}
 
-	source := filepath.Join(dir, "source"+filepath.Ext(job.SourceName))
-	if err := w.download(ctx, "/worker/jobs/"+job.ID+"/source", source, job.SourceSize, status); err != nil {
-		return w.stopped(ctx, job, err, &done)
+// finish gives back a job that was not finished, and clears its files
+// unless its source is kept.
+func (r *jobRun) finish() {
+	if !r.done {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if resp, err := r.w.do(ctx, http.MethodPost,
+			"/worker/jobs/"+r.job.ID+"/release", nil, nil); err == nil {
+			resp.Body.Close()
+		}
+		cancel()
+	}
+	if r.keep {
+		r.w.state.Have = r.job.ID
+	} else {
+		os.RemoveAll(r.dir)
+	}
+	r.w.state.Job = ""
+	r.w.keepState()
+}
+
+// work downloads the job's files, then detects its settings or encodes it
+// and uploads the result.
+func (r *jobRun) work(ctx context.Context) error {
+	job := r.job
+	source := filepath.Join(r.dir, "source"+filepath.Ext(job.SourceName))
+	if err := r.w.download(ctx, "/worker/jobs/"+job.ID+"/source", source,
+		job.SourceSize, r.status); err != nil {
+		return r.stopped(ctx, err)
 	}
 	if job.Kind == wire.JobDetect {
-		return w.detect(ctx, job, source, status, &done, &keep)
+		return r.detect(ctx, source)
 	}
 	presetPath := ""
 	if job.PresetFile != "" {
-		presetPath = filepath.Join(dir, "preset.json")
-		if err := w.download(ctx, "/worker/jobs/"+job.ID+"/preset", presetPath, -1, nil); err != nil {
-			return w.stopped(ctx, job, err, &done)
+		presetPath = filepath.Join(r.dir, "preset.json")
+		if err := r.w.download(ctx, "/worker/jobs/"+job.ID+"/preset",
+			presetPath, -1, nil); err != nil {
+			return r.stopped(ctx, err)
 		}
 	}
 
-	output := filepath.Join(dir, "encoded"+job.OutputExt)
-	status.set("encoding", 0)
-	if err := w.encode(ctx, job, source, presetPath, output, status); err != nil {
+	output := filepath.Join(r.dir, "encoded"+job.OutputExt)
+	r.status.set("encoding", 0)
+	if err := r.w.encode(ctx, job, source, presetPath, output, r.status); err != nil {
 		if ctx.Err() == nil {
-			return w.fail(job, err, &done)
+			return r.fail(err)
 		}
-		return w.stopped(ctx, job, err, &done)
+		return r.stopped(ctx, err)
 	}
 	os.Remove(source) // free the space before uploading
+	return r.upload(ctx, output)
+}
 
-	status.set("uploading", 0)
+// upload sends the encode to the server, again after a failure, up to
+// three times.
+func (r *jobRun) upload(ctx context.Context, output string) error {
+	r.status.set("uploading", 0)
 	for attempt := 1; ; attempt++ {
-		err := w.upload(ctx, job.ID, output, status)
+		err := r.w.upload(ctx, r.job.ID, output, r.status)
 		if err == nil {
-			err = w.complete(ctx, job.ID, output)
+			err = r.w.complete(ctx, r.job.ID, output)
 		}
 		if err == nil {
-			done = true
-			log.Printf("finished %s", job.Title)
+			r.done = true
+			log.Printf("finished %s", r.job.Title)
 			return nil
 		}
-		if ctx.Err() != nil || errors.Is(err, errGone) || errors.Is(err, errAuth) || attempt == 3 {
-			return w.stopped(ctx, job, err, &done)
+		if ctx.Err() != nil || errors.Is(err, errGone) ||
+			errors.Is(err, errAuth) || attempt == 3 {
+			return r.stopped(ctx, err)
 		}
-		log.Printf("upload of %s: %v; sending it again", job.Title, err)
+		log.Printf("upload of %s: %v; sending it again", r.job.Title, err)
 	}
 }
 
@@ -510,11 +544,11 @@ func (w *Worker) limits(job *wire.Job) proc.Limits {
 
 // detect picks the encoder settings of a downloaded movie and sends them
 // to the server, keeping the source when the server took them.
-func (w *Worker) detect(ctx context.Context, job *wire.Job, source string,
-	status *progress, done, keep *bool) error {
+func (r *jobRun) detect(ctx context.Context, source string) error {
+	job, status := r.job, r.status
 	status.set("detecting", 0)
 	detectCtx, cancel := context.WithTimeout(
-		proc.WithLimits(ctx, w.limits(job)), profile.DetectTimeout)
+		proc.WithLimits(ctx, r.w.limits(job)), profile.DetectTimeout)
 	defer cancel()
 	hints := profile.Hints{}
 	if job.Hints != nil {
@@ -527,45 +561,45 @@ func (w *Worker) detect(ctx context.Context, job *wire.Job, source string,
 		status.setStep(text)
 		status.set("detecting", done*100)
 	}
-	settings := profile.Detect(detectCtx, w.opts.HandBrake, source, hints,
+	settings := profile.Detect(detectCtx, r.w.opts.HandBrake, source, hints,
 		job.DiscType, step)
 	if ctx.Err() != nil {
 		// Stopped or taken back: a cancelled detection is not a result.
-		return w.stopped(ctx, job, ctx.Err(), done)
+		return r.stopped(ctx, ctx.Err())
 	}
-	resp, err := w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/profile",
+	resp, err := r.w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/profile",
 		jsonBody(settings), nil)
 	if err != nil {
-		return w.stopped(ctx, job, err, done)
+		return r.stopped(ctx, err)
 	}
 	defer resp.Body.Close()
 	if err := expect(resp, http.StatusNoContent); err != nil {
 		return err
 	}
-	*done, *keep = true, true
+	r.done, r.keep = true, true
 	log.Printf("detected the settings of %s: %s", job.Title, settings.Class)
 	return nil
 }
 
 // stopped explains why a job ended early. A job the server took back
 // needs no release.
-func (w *Worker) stopped(ctx context.Context, job *wire.Job, err error, done *bool) error {
+func (r *jobRun) stopped(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); errors.Is(cause, errGone) || errors.Is(err, errGone) {
-		*done = true
+		r.done = true
 		return errGone
 	}
 	return err
 }
 
 // fail reports an encode error, so the job is not handed out again.
-func (w *Worker) fail(job *wire.Job, err error, done *bool) error {
+func (r *jobRun) fail(err error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	resp, ferr := w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/fail",
-		jsonBody(map[string]string{"error": w.opts.Name + ": " + err.Error()}), nil)
+	resp, ferr := r.w.do(ctx, http.MethodPost, "/worker/jobs/"+r.job.ID+"/fail",
+		jsonBody(map[string]string{"error": r.w.opts.Name + ": " + err.Error()}), nil)
 	if ferr == nil {
 		resp.Body.Close()
-		*done = true
+		r.done = true
 	}
 	return err
 }

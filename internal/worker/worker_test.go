@@ -3,9 +3,12 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mmzim/mkvauto/internal/proc"
@@ -69,5 +72,69 @@ func TestJobLimits(t *testing.T) {
 	}
 	if got := w.limits(&wire.Job{Threads: 8, Foreground: true}); got != (proc.Limits{Cores: 8}) {
 		t.Errorf("foreground job = %+v", got)
+	}
+}
+
+// jobServer answers a worker's requests for one job: the source file, and
+// records which calls came in.
+func jobServer(t *testing.T, sourceStatus int) (*httptest.Server, *[]string) {
+	t.Helper()
+	calls := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/source") {
+			if sourceStatus != http.StatusOK {
+				http.Error(w, "gone", sourceStatus)
+				return
+			}
+			w.Write([]byte("not a film"))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+func jobWorker(t *testing.T, server string) *Worker {
+	t.Helper()
+	dir := t.TempDir()
+	return &Worker{client: http.DefaultClient, state: state{Token: "t"},
+		opts: Options{Server: server, Name: "shire", WorkDir: dir,
+			StatePath: filepath.Join(dir, "worker.json"),
+			HandBrake: "/nonexistent/HandBrakeCLI"}}
+}
+
+func TestAnEncodeThatFailsIsReportedNotGivenBack(t *testing.T) {
+	srv, calls := jobServer(t, http.StatusOK)
+	w := jobWorker(t, srv.URL)
+	job := &wire.Job{ID: "j1", Title: "Heat", SourceName: "heat.mkv", SourceSize: 10}
+	if err := w.runJob(context.Background(), job); err == nil {
+		t.Fatal("an encode with no HandBrake succeeded")
+	}
+	got := strings.Join(*calls, " ")
+	if !strings.Contains(got, "/worker/jobs/j1/fail") ||
+		strings.Contains(got, "/release") {
+		t.Fatalf("calls %q; want the failure reported and no release", got)
+	}
+	if _, err := os.Stat(filepath.Join(w.opts.WorkDir, "j1")); !os.IsNotExist(err) {
+		t.Errorf("the job's files were left behind: %v", err)
+	}
+	if w.state.Job != "" {
+		t.Errorf("the worker still holds job %q", w.state.Job)
+	}
+}
+
+func TestAJobTheServerTookBackIsNotReleased(t *testing.T) {
+	srv, calls := jobServer(t, http.StatusGone)
+	w := jobWorker(t, srv.URL)
+	job := &wire.Job{ID: "j2", Title: "Heat", SourceName: "heat.mkv", SourceSize: 10}
+	if err := w.runJob(context.Background(), job); !errors.Is(err, errGone) {
+		t.Fatalf("err %v; want the server took it back", err)
+	}
+	for _, call := range *calls {
+		if strings.HasSuffix(call, "/release") || strings.HasSuffix(call, "/fail") {
+			t.Errorf("call %s after the server took the job back", call)
+		}
 	}
 }
