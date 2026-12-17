@@ -31,7 +31,7 @@ func prepare(configPath string) error {
 
 // run serves the web UI on addr until SIGINT/SIGTERM. Headless has no
 // window, so "off" still serves on the default address.
-func run(app *ui.WailsApp, assets fs.FS, addr string) error {
+func run(app *ui.API, assets fs.FS, addr string) error {
 	if addr == "" {
 		addr = defaultWebListen
 	}

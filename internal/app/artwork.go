@@ -17,13 +17,13 @@ func (a *App) ArtworkFile(folder, kind string) (string, error) {
 	return artworkIn(a.lib().Dir(folder), folder, kind)
 }
 
-// ArchiveArtworkFile is ArtworkFile for a movie on the network storage.
-func (a *App) ArchiveArtworkFile(folder, kind string) (string, error) {
-	archive, err := a.archive()
+// TargetArtworkFile is ArtworkFile for a movie on the network storage.
+func (a *App) TargetArtworkFile(folder, kind string) (string, error) {
+	target, err := a.target()
 	if err != nil {
 		return "", err
 	}
-	return artworkIn(archive.Dir(folder), folder, kind)
+	return artworkIn(target.Dir(folder), folder, kind)
 }
 
 // artworkIn finds the artwork file of kind in dir, the folder of the

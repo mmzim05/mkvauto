@@ -171,7 +171,7 @@ func TestRemoveArtworkOnlyKeepsRealMovies(t *testing.T) {
 
 func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
 	lib := New(t.TempDir())
-	archive := NewArchive(t.TempDir(), NewArchiveIndex(filepath.Join(t.TempDir(), "index.json")), nil)
+	target := NewTarget(t.TempDir(), NewTargetIndex(filepath.Join(t.TempDir(), "index.json")), nil)
 	staging := t.TempDir()
 	const name = "Heat (1995) [tmdbid-949]"
 	if _, err := lib.AddRaw(name, writeTemp(t, staging, "t.mkv"), Info{TMDBID: 949}, false); err != nil {
@@ -183,7 +183,7 @@ func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "extras"), 0755)
 	writeTemp(t, filepath.Join(dir, "extras"), "t01.mkv")
 
-	removed, err := lib.Send(name, archive, name, func(int64, int64) {})
+	removed, err := lib.Send(name, target, name, func(int64, int64) {})
 	if err != nil || removed {
 		t.Fatalf("Send = %v, %v; want kept folder (raw stays)", removed, err)
 	}
@@ -191,7 +191,7 @@ func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
 		t.Errorf("artwork left with the raw rip: %v", err)
 	}
 	for _, file := range []string{name + ".mkv", "poster.jpg", "extras/t01.mkv", ".mkvauto.json"} {
-		if _, err := os.Stat(filepath.Join(archive.Dir(name), file)); err != nil {
+		if _, err := os.Stat(filepath.Join(target.Dir(name), file)); err != nil {
 			t.Errorf("archive lacks %s: %v", file, err)
 		}
 	}
@@ -207,11 +207,11 @@ func TestSendMovesEncodeAndKeepsRaw(t *testing.T) {
 		t.Fatalf("local folder still there: %v", err)
 	}
 
-	renamed, err := archive.Rename(name, "Heat (1995)", Info{MovieTitle: "Heat (1995)"})
-	if err != nil || renamed.Path != filepath.Join(archive.Dir("Heat (1995)"), "Heat (1995).mkv") {
+	renamed, err := target.Rename(name, "Heat (1995)", Info{MovieTitle: "Heat (1995)"})
+	if err != nil || renamed.Path != filepath.Join(target.Dir("Heat (1995)"), "Heat (1995).mkv") {
 		t.Fatalf("archive rename = %+v, %v", renamed, err)
 	}
-	movies, err := archive.Movies()
+	movies, err := target.Movies()
 	if err != nil || len(movies) != 1 || movies[0].Artwork != "Heat (1995)" {
 		t.Fatalf("archive movies = %+v, %v", movies, err)
 	}
@@ -235,7 +235,7 @@ func TestRemoveRawKeepsUnsentEncode(t *testing.T) {
 
 // TestArchiveIndex: a second listing takes unchanged folders from the
 // index, and a folder whose files changed is read again.
-func TestArchiveIndex(t *testing.T) {
+func TestTargetIndex(t *testing.T) {
 	root := t.TempDir()
 	indexPath := filepath.Join(t.TempDir(), "index.json")
 	dir := filepath.Join(root, "Film (2000)")
@@ -249,7 +249,7 @@ func TestArchiveIndex(t *testing.T) {
 	if err := os.Chtimes(dir, old, old); err != nil {
 		t.Fatal(err)
 	}
-	movies, err := NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
+	movies, err := NewTarget(root, NewTargetIndex(indexPath), nil).Movies()
 	if err != nil || len(movies) != 1 || movies[0].Artwork != "" {
 		t.Fatalf("first listing: %+v, %v", movies, err)
 	}
@@ -263,7 +263,7 @@ func TestArchiveIndex(t *testing.T) {
 	if err := os.Chtimes(dir, old, old); err != nil {
 		t.Fatal(err)
 	}
-	movies, _ = NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
+	movies, _ = NewTarget(root, NewTargetIndex(indexPath), nil).Movies()
 	if len(movies) != 1 || movies[0].Artwork != "" {
 		t.Fatalf("unchanged folder was read again: %+v", movies)
 	}
@@ -272,7 +272,7 @@ func TestArchiveIndex(t *testing.T) {
 	if err := os.Chtimes(dir, time.Now(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	movies, _ = NewArchive(root, NewArchiveIndex(indexPath), nil).Movies()
+	movies, _ = NewTarget(root, NewTargetIndex(indexPath), nil).Movies()
 	if len(movies) != 1 || movies[0].Artwork != "Film (2000)" {
 		t.Fatalf("changed folder: %+v", movies)
 	}
@@ -315,8 +315,8 @@ func TestSendOverExisting(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	archive := NewArchive(root, nil, nil)
-	if _, err := lib.Send(name, archive, "Avatar (2009)", func(int64, int64) {}); err != nil {
+	target := NewTarget(root, nil, nil)
+	if _, err := lib.Send(name, target, "Avatar (2009)", func(int64, int64) {}); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(filepath.Join(old, "Avatar (2009).mkv")); string(data) != "new" {

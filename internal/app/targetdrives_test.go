@@ -12,7 +12,7 @@ import (
 
 // Saving a local target folder makes it, but never its missing parent (a
 // drive that is not plugged in).
-func TestUpdateArchiveMakesLocalFolder(t *testing.T) {
+func TestUpdateTargetMakesLocalFolder(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(configPath, []byte("encoded_dir: "+dir+"\n"), 0o644); err != nil {
@@ -21,14 +21,14 @@ func TestUpdateArchiveMakesLocalFolder(t *testing.T) {
 	a := &App{configPath: configPath, settings: config.NewStore(&config.Config{}),
 		emit: func(string, any) {}}
 	target := filepath.Join(dir, "Movies")
-	if err := a.UpdateArchive(config.ArchiveConfig{Dir: target}); err != nil {
+	if err := a.UpdateTarget(config.TargetConfig{Dir: target}); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(target); err != nil || !info.IsDir() {
 		t.Fatalf("target folder not made: %v", err)
 	}
 	unplugged := filepath.Join(dir, "unplugged", "Movies")
-	if err := a.UpdateArchive(config.ArchiveConfig{Dir: unplugged}); err == nil {
+	if err := a.UpdateTarget(config.TargetConfig{Dir: unplugged}); err == nil {
 		t.Fatal("saved a folder on a missing drive")
 	}
 	if _, err := os.Stat(filepath.Dir(unplugged)); !os.IsNotExist(err) {

@@ -22,7 +22,7 @@ type Config struct {
 	TMDB           TMDBConfig            `mapstructure:"tmdb"`
 	Mounts         []network.MountConfig `mapstructure:"mounts"`
 	Subtitles      SubtitlesConfig       `mapstructure:"subtitles"`
-	Archive        ArchiveConfig         `mapstructure:"archive"`
+	Target         TargetConfig          `mapstructure:"archive"`
 	Recovery       RecoveryConfig        `mapstructure:"recovery"`
 	// WorkerListen is where encode workers connect (default ":8081",
 	// "off" to turn the worker API off).
@@ -69,10 +69,10 @@ func (c RecoveryConfig) RetrySeconds() int {
 	return c.RetryMinutes * 60
 }
 
-// ArchiveConfig is what happens to a movie once it is encoded: its raw
+// TargetConfig is what happens to a movie once it is encoded: its raw
 // rip deleted after the encode checks out, and the movie moved to network
 // storage (set in the network storage card).
-type ArchiveConfig struct {
+type TargetConfig struct {
 	// Dir is the folder that holds the movie folders on the network
 	// storage, e.g. a Jellyfin movie library: a local path or a network address (smb://, nfs://, sftp:// ...).
 	Dir string `mapstructure:"dir" json:"dir"`
@@ -215,7 +215,7 @@ func Load(configPath string) (*Config, error) {
 	// Expand ~ in directory paths
 	cfg.RawDir = expandHome(cfg.RawDir)
 	cfg.EncodedDir = expandHome(cfg.EncodedDir)
-	cfg.Archive.Dir = expandHome(cfg.Archive.Dir)
+	cfg.Target.Dir = expandHome(cfg.Target.Dir)
 	for i := range cfg.Mounts {
 		cfg.Mounts[i].MountPoint = expandHome(cfg.Mounts[i].MountPoint)
 	}
@@ -331,16 +331,16 @@ type AllSettings struct {
 	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
 }
 
-// WriteArchive saves the network storage settings (archive.*).
-func WriteArchive(configPath string, archive ArchiveConfig) error {
+// WriteTarget saves the network storage settings (archive.*).
+func WriteTarget(configPath string, target TargetConfig) error {
 	v, err := configForWrite(configPath)
 	if err != nil {
 		return err
 	}
-	v.Set("archive.dir", archive.Dir)
-	v.Set("archive.auto_send", archive.AutoSend)
-	v.Set("archive.delete_raw", archive.DeleteRaw)
-	v.Set("archive.overwrite", archive.Overwrite)
+	v.Set("archive.dir", target.Dir)
+	v.Set("archive.auto_send", target.AutoSend)
+	v.Set("archive.delete_raw", target.DeleteRaw)
+	v.Set("archive.overwrite", target.Overwrite)
 	return v.WriteConfig()
 }
 

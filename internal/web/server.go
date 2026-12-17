@@ -349,7 +349,7 @@ func progressKey(name string, data interface{}) string {
 	return ""
 }
 
-// bridgeJS provides window.go.ui.WailsApp and window.runtime.EventsOn, the two
+// bridgeJS provides window.go.ui.API and window.runtime.EventsOn, the two
 // Wails globals the frontend uses.
 const bridgeJS = `(() => {
   const call = async (method, args) => {
@@ -362,8 +362,8 @@ const bridgeJS = `(() => {
     if (!res.ok) throw text.trim()
     return text ? JSON.parse(text) : null
   }
-  const WailsApp = new Proxy({}, { get: (_, method) => (...args) => call(method, args) })
-  window.go = { ui: { WailsApp } }
+  const API = new Proxy({}, { get: (_, method) => (...args) => call(method, args) })
+  window.go = { ui: { API } }
 
   // The stream opens after the first EventsOn call returns, so every listener
   // registered in the same tick sees the replayed history. A reconnect would

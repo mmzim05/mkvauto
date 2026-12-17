@@ -78,13 +78,13 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 	} else {
 		a.recordLog(fmt.Sprintf("Following the upload of %s", plan.Name))
 	}
-	a.archiveTasks.mu.Lock()
+	a.targetTasks.mu.Lock()
 	task.detached = true
-	a.archiveTasks.mu.Unlock()
+	a.targetTasks.mu.Unlock()
 	defer func() {
-		a.archiveTasks.mu.Lock()
+		a.targetTasks.mu.Lock()
 		task.detached = false
-		a.archiveTasks.mu.Unlock()
+		a.targetTasks.mu.Unlock()
 	}()
 	for job.Alive() {
 		a.showUpload(task, files.progress)
@@ -92,9 +92,9 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 		case <-ctx.Done():
 			// A canceled task ends its copy; a session that ends leaves it
 			// running for the next one to follow.
-			a.archiveTasks.mu.Lock()
+			a.targetTasks.mu.Lock()
 			canceled := task.canceled
-			a.archiveTasks.mu.Unlock()
+			a.targetTasks.mu.Unlock()
 			if canceled {
 				job.Kill()
 				removeUploadFiles(files)
@@ -176,7 +176,7 @@ type savedTask struct {
 }
 
 // save writes the tasks to r.path; the caller holds r.mu.
-func (r *archiveRunner) save() {
+func (r *targetRunner) save() {
 	if r.path == "" {
 		return
 	}
@@ -194,7 +194,7 @@ func (r *archiveRunner) save() {
 }
 
 // load reads the tasks an earlier session saved.
-func (r *archiveRunner) load() {
+func (r *targetRunner) load() {
 	data, err := os.ReadFile(r.path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {

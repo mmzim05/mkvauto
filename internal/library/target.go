@@ -14,18 +14,18 @@ import (
 	"unicode"
 )
 
-// The archive is the network storage finished movies are sent to: the
+// The target drive is the network storage finished movies are sent to: the
 // folder of a Jellyfin movie library, with one folder per movie and no
 // Movies/ level of its own:
 //
-//	<archive>/<Name>/<Name>.mkv       the encode (Jellyfin's only version)
-//	<archive>/<Name>/extras/...       other titles from the disc
-//	<archive>/<Name>/poster.jpg, backdrop.jpg, logo.png, movie.txt
-//	<archive>/<Name>/.mkvauto.json    disc details
+//	<target>/<Name>/<Name>.mkv       the encode (Jellyfin's only version)
+//	<target>/<Name>/extras/...       other titles from the disc
+//	<target>/<Name>/poster.jpg, backdrop.jpg, logo.png, movie.txt
+//	<target>/<Name>/.mkvauto.json    disc details
 const logFile = ".mkvauto.log"
 
-// ArchiveMovie is one movie folder on the network storage.
-type ArchiveMovie struct {
+// TargetMovie is one movie folder on the network storage.
+type TargetMovie struct {
 	Info
 	// ID is the folder name.
 	ID string `json:"id"`
@@ -37,35 +37,35 @@ type ArchiveMovie struct {
 	AddedAt time.Time `json:"added_at"`
 }
 
-// Archive is the movie folders under a network storage folder.
-type Archive struct {
+// Target is the movie folders under a network storage folder.
+type Target struct {
 	root  string
-	index *ArchiveIndex
+	index *TargetIndex
 	times ModTimes
 }
 
-// ModTimes gives the modification time of every folder in the archive
+// ModTimes gives the modification time of every folder in the target drive
 // root at once, by name: a network folder answers that in one request,
 // where reading the root through the GVFS mount asks each entry on its own
 // (os.ReadDir took 24 s for 62 folders over a VPN). Its names are then
 // the folder list.
 type ModTimes func() (map[string]time.Time, error)
 
-// NewArchive is the archive in root. index (may be nil) remembers its
+// NewTarget is the target drive folder in root. index (may be nil) remembers its
 // movie folders between listings; times (may be nil: each folder is
 // asked) gives their modification times.
-func NewArchive(root string, index *ArchiveIndex, times ModTimes) *Archive {
-	return &Archive{root: root, index: index, times: times}
+func NewTarget(root string, index *TargetIndex, times ModTimes) *Target {
+	return &Target{root: root, index: index, times: times}
 }
 
-// ArchiveIndex remembers what Movies read from each movie folder, with the
+// TargetIndex remembers what Movies read from each movie folder, with the
 // folder's modification time, so a listing reads again only the folders
 // that changed: an SMB share over a VPN listed 61 movies in 25 s, and in
 // under a second from the index. It is kept on this machine, never on the
 // target drive, where other programs add movies.
 // A folder's time changes whenever a file in it is added, removed or
 // renamed, which is how mkvauto and Jellyfin tools write.
-type ArchiveIndex struct {
+type TargetIndex struct {
 	mu   sync.Mutex
 	path string
 	data indexData
@@ -78,18 +78,18 @@ type indexData struct {
 }
 
 type indexEntry struct {
-	ModTime time.Time    `json:"mod_time"`
-	Movie   ArchiveMovie `json:"movie"`
+	ModTime time.Time   `json:"mod_time"`
+	Movie   TargetMovie `json:"movie"`
 }
 
-// NewArchiveIndex keeps the index in the file at path.
-func NewArchiveIndex(path string) *ArchiveIndex {
-	return &ArchiveIndex{path: path}
+// NewTargetIndex keeps the index in the file at path.
+func NewTargetIndex(path string) *TargetIndex {
+	return &TargetIndex{path: path}
 }
 
 // folders loads the index for root: one for another root starts empty.
 // Callers hold mu.
-func (x *ArchiveIndex) folders(root string) map[string]indexEntry {
+func (x *TargetIndex) folders(root string) map[string]indexEntry {
 	if !x.read {
 		x.read = true
 		if data, err := os.ReadFile(x.path); err == nil {
@@ -105,7 +105,7 @@ func (x *ArchiveIndex) folders(root string) map[string]indexEntry {
 }
 
 // save writes the index through a temporary file. Callers hold mu.
-func (x *ArchiveIndex) save() error {
+func (x *TargetIndex) save() error {
 	data, err := json.Marshal(x.data)
 	if err != nil {
 		return err
@@ -118,24 +118,24 @@ func (x *ArchiveIndex) save() error {
 }
 
 // Dir is the folder of the movie called name.
-func (a *Archive) Dir(name string) string {
+func (a *Target) Dir(name string) string {
 	return filepath.Join(a.root, name)
 }
 
 // Get reads the movie folder called name.
-func (a *Archive) Get(name string) (ArchiveMovie, error) {
+func (a *Target) Get(name string) (TargetMovie, error) {
 	if err := validName(name); err != nil {
-		return ArchiveMovie{}, err
+		return TargetMovie{}, err
 	}
 	dir := a.Dir(name)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ArchiveMovie{}, err
+		return TargetMovie{}, err
 	}
-	movie := ArchiveMovie{ID: name}
+	movie := TargetMovie{ID: name}
 	if data, err := os.ReadFile(filepath.Join(dir, infoFile)); err == nil {
 		if err := json.Unmarshal(data, &movie.Info); err != nil {
-			return ArchiveMovie{}, fmt.Errorf("read %s: %w", infoFile, err)
+			return TargetMovie{}, fmt.Errorf("read %s: %w", infoFile, err)
 		}
 	}
 	for _, entry := range entries {
@@ -157,7 +157,7 @@ func (a *Archive) Get(name string) (ArchiveMovie, error) {
 }
 
 // Movies lists the movie folders, by name.
-func (a *Archive) Movies() ([]ArchiveMovie, error) {
+func (a *Target) Movies() ([]TargetMovie, error) {
 	var times map[string]time.Time
 	if a.times != nil {
 		times, _ = a.times() // without them the root is read
@@ -185,7 +185,7 @@ func (a *Archive) Movies() ([]ArchiveMovie, error) {
 
 // folderNames are the root's folders: the names in times when it has
 // them, else what the root holds.
-func (a *Archive) folderNames(times map[string]time.Time) ([]string, error) {
+func (a *Target) folderNames(times map[string]time.Time) ([]string, error) {
 	var names []string
 	if times != nil {
 		for name := range times {
@@ -208,11 +208,11 @@ func (a *Archive) folderNames(times map[string]time.Time) ([]string, error) {
 // readFolders reads the movie of each folder, except the ones known from
 // the index with the same modification time. known (when not nil) is
 // brought up to date; changed says whether it was.
-func (a *Archive) readFolders(names []string, times map[string]time.Time,
-	known map[string]indexEntry) (movies []ArchiveMovie, changed bool) {
+func (a *Target) readFolders(names []string, times map[string]time.Time,
+	known map[string]indexEntry) (movies []TargetMovie, changed bool) {
 	// Folders are read one by one: reading several at once through a
 	// GVFS mount was four times slower.
-	movies = []ArchiveMovie{}
+	movies = []TargetMovie{}
 	seen := map[string]bool{}
 	for _, name := range names {
 		if strings.HasPrefix(name, ".") || name == "lost+found" {
@@ -253,24 +253,24 @@ func (a *Archive) readFolders(names []string, times map[string]time.Time,
 
 // Rename moves the movie called oldName to newName: its folder, and the
 // files named after it ("<old>.mkv", "<old> - ..."). It records info.
-func (a *Archive) Rename(oldName, newName string, info Info) (ArchiveMovie, error) {
+func (a *Target) Rename(oldName, newName string, info Info) (TargetMovie, error) {
 	if err := validName(oldName); err != nil {
-		return ArchiveMovie{}, err
+		return TargetMovie{}, err
 	}
 	if err := validName(newName); err != nil {
-		return ArchiveMovie{}, err
+		return TargetMovie{}, err
 	}
 	if newName != oldName {
 		if exists(a.Dir(newName)) {
-			return ArchiveMovie{}, fmt.Errorf("a movie folder %q already exists", newName)
+			return TargetMovie{}, fmt.Errorf("a movie folder %q already exists", newName)
 		}
 		if err := os.Rename(a.Dir(oldName), a.Dir(newName)); err != nil {
-			return ArchiveMovie{}, fmt.Errorf("rename movie folder: %w", err)
+			return TargetMovie{}, fmt.Errorf("rename movie folder: %w", err)
 		}
 		dir := a.Dir(newName)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return ArchiveMovie{}, err
+			return TargetMovie{}, err
 		}
 		for _, entry := range entries {
 			file := entry.Name()
@@ -283,12 +283,12 @@ func (a *Archive) Rename(oldName, newName string, info Info) (ArchiveMovie, erro
 			}
 			if err := os.Rename(filepath.Join(dir, file),
 				filepath.Join(dir, newName+rest)); err != nil {
-				return ArchiveMovie{}, fmt.Errorf("rename %s: %w", file, err)
+				return TargetMovie{}, fmt.Errorf("rename %s: %w", file, err)
 			}
 		}
 	}
 	if err := writeInfo(a.Dir(newName), info); err != nil {
-		return ArchiveMovie{}, err
+		return TargetMovie{}, err
 	}
 	return a.Get(newName)
 }
@@ -335,7 +335,7 @@ func (l *Library) removeSent(name string) (bool, error) {
 	return true, nil
 }
 
-// sendFile is one file Send copies: from src to rel in the archive folder.
+// sendFile is one file Send copies: from src to rel in the target drive folder.
 type sendFile struct {
 	src, rel string
 	size     int64
@@ -382,7 +382,7 @@ var videoExts = map[string]bool{
 	".m2ts": true,
 }
 
-// Send moves the movie called name to the archive folder dest (name, or
+// Send moves the movie called name to the target drive folder dest (name, or
 // the folder of the same film already there, MatchFolder): the encode (as
 // "<dest>.mkv"), artwork, extras and disc details. Each file is copied to
 // a .part file, checked by size and SHA-256 against what was read, and
@@ -392,9 +392,9 @@ var videoExts = map[string]bool{
 // (artwork stays while the raw rip does). The raw rip stays. When nothing
 // of the movie but mkvauto's notes is left here, its folder goes too
 // (removed). progress gets the bytes copied so far and in all.
-func (l *Library) Send(name string, archive *Archive, dest string,
+func (l *Library) Send(name string, target *Target, dest string,
 	progress func(done, total int64)) (removed bool, err error) {
-	plan, err := l.SendPlan(name, archive, dest)
+	plan, err := l.SendPlan(name, target, dest)
 	if err != nil {
 		return false, err
 	}

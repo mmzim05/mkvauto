@@ -1,8 +1,8 @@
 // mkvauto Wails frontend
-// Bound Go methods: window.go.ui.WailsApp.*
+// Bound Go methods: window.go.ui.API.*
 // Events from Go: via window.runtime.EventsOn
 
-const go = () => window.go?.ui?.WailsApp;
+const go = () => window.go?.ui?.API;
 const rt = () => window.runtime;
 
 // ---- State ----
@@ -4318,7 +4318,7 @@ async function init() {
   // Wait for Wails runtime to be ready
   const waitForRuntime = () =>
     new Promise(resolve => {
-      if (window.runtime && window.go?.ui?.WailsApp) {
+      if (window.runtime && window.go?.ui?.API) {
         resolve();
       } else {
         window.addEventListener(
@@ -4327,7 +4327,7 @@ async function init() {
             let attempts = 0;
             const check = setInterval(() => {
               attempts++;
-              if (window.runtime && window.go?.ui?.WailsApp) {
+              if (window.runtime && window.go?.ui?.API) {
                 clearInterval(check);
                 resolve();
               } else if (attempts > 50) {

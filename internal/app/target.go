@@ -59,8 +59,8 @@ type MovieTask struct {
 	canceled bool
 }
 
-// archiveRunner holds the movie tasks; the first one runs.
-type archiveRunner struct {
+// targetRunner holds the movie tasks; the first one runs.
+type targetRunner struct {
 	mu    sync.Mutex
 	tasks []*MovieTask
 	wake  chan struct{}
@@ -70,9 +70,9 @@ type archiveRunner struct {
 	emitted time.Time
 }
 
-// ArchiveStatus is what the network storage card shows.
-type ArchiveStatus struct {
-	config.ArchiveConfig
+// TargetStatus is what the network storage card shows.
+type TargetStatus struct {
+	config.TargetConfig
 	Online bool        `json:"online"`
 	Error  string      `json:"error,omitempty"`
 	Total  uint64      `json:"total"`
@@ -80,10 +80,10 @@ type ArchiveStatus struct {
 	Tasks  []MovieTask `json:"tasks"`
 }
 
-// archiveRoot is the local path of the target drive folder; a network
+// targetRoot is the local path of the target drive folder; a network
 // address is mounted first (GVFS, network.Resolve).
-func (a *App) archiveRoot() (string, error) {
-	dir := a.cfg().Archive.Dir
+func (a *App) targetRoot() (string, error) {
+	dir := a.cfg().Target.Dir
 	if dir == "" {
 		return "", errors.New("no target drive is set")
 	}
@@ -93,26 +93,26 @@ func (a *App) archiveRoot() (string, error) {
 	return dir, nil
 }
 
-func (a *App) archive() (*library.Archive, error) {
-	root, err := a.archiveRoot()
+func (a *App) target() (*library.Target, error) {
+	root, err := a.targetRoot()
 	if err != nil {
 		return nil, err
 	}
 	var times library.ModTimes
-	if dir := a.cfg().Archive.Dir; network.IsRemote(dir) {
+	if dir := a.cfg().Target.Dir; network.IsRemote(dir) {
 		times = func() (map[string]time.Time, error) { return network.ModTimes(dir) }
 	}
-	return library.NewArchive(root, a.archiveIndex, times), nil
+	return library.NewTarget(root, a.targetIndex, times), nil
 }
 
 // GetArchiveStatus reports the network storage settings, its space and the
 // movie tasks.
-func (a *App) GetArchiveStatus() ArchiveStatus {
-	status := ArchiveStatus{ArchiveConfig: a.cfg().Archive, Tasks: a.movieTasks()}
+func (a *App) GetArchiveStatus() TargetStatus {
+	status := TargetStatus{TargetConfig: a.cfg().Target, Tasks: a.movieTasks()}
 	if status.Dir == "" {
 		return status
 	}
-	root, err := a.archiveRoot()
+	root, err := a.targetRoot()
 	if err != nil {
 		status.Error = err.Error()
 		return status
@@ -144,8 +144,8 @@ func (a *App) targetSpace(root string) diskStat {
 	return cache.stat
 }
 
-// UpdateArchive saves the network storage settings.
-func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
+// UpdateTarget saves the network storage settings.
+func (a *App) UpdateTarget(settings config.TargetConfig) error {
 	settings.Dir = strings.TrimSpace(settings.Dir)
 	// A new folder on a local drive is made, one level only: a missing
 	// parent may be a drive that is not plugged in.
@@ -155,63 +155,63 @@ func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
 			return fmt.Errorf("create %s: %w", settings.Dir, err)
 		}
 	}
-	if err := config.WriteArchive(a.configPath, settings); err != nil {
+	if err := config.WriteTarget(a.configPath, settings); err != nil {
 		return err
 	}
-	a.UpdateConfig(func(c *config.Config) { c.Archive = settings })
-	a.emitArchive()
+	a.UpdateConfig(func(c *config.Config) { c.Target = settings })
+	a.emitTarget()
 	return nil
 }
 
 // SetTargetFolder sets the target drive folder, keeping the other
 // settings.
 func (a *App) SetTargetFolder(dir string) error {
-	settings := a.cfg().Archive
+	settings := a.cfg().Target
 	settings.Dir = dir
-	return a.UpdateArchive(settings)
+	return a.UpdateTarget(settings)
 }
 
 // SetAutoSend turns sending each movie to the target drive once it is
 // encoded on or off.
 func (a *App) SetAutoSend(on bool) error {
-	settings := a.cfg().Archive
+	settings := a.cfg().Target
 	settings.AutoSend = on
-	return a.UpdateArchive(settings)
+	return a.UpdateTarget(settings)
 }
 
 // SetOverwriteTarget turns sending over the same film already on the
 // target drive without asking on or off.
 func (a *App) SetOverwriteTarget(on bool) error {
-	settings := a.cfg().Archive
+	settings := a.cfg().Target
 	settings.Overwrite = on
-	return a.UpdateArchive(settings)
+	return a.UpdateTarget(settings)
 }
 
 // SetDeleteRaw turns deleting each raw rip once its encode checks out on
 // or off. It works with or without a target drive.
 func (a *App) SetDeleteRaw(on bool) error {
-	settings := a.cfg().Archive
+	settings := a.cfg().Target
 	settings.DeleteRaw = on
-	return a.UpdateArchive(settings)
+	return a.UpdateTarget(settings)
 }
 
 // GetArchive lists the movies on the network storage.
-func (a *App) GetArchive() ([]library.ArchiveMovie, error) {
-	archive, err := a.archive()
+func (a *App) GetArchive() ([]library.TargetMovie, error) {
+	target, err := a.target()
 	if err != nil {
 		return nil, err
 	}
-	movies, err := archive.Movies()
+	movies, err := target.Movies()
 	if err == nil {
-		a.fillArchiveArtwork(movies)
+		a.fillTargetArtwork(movies)
 	}
 	return movies, err
 }
 
 // GetArchive also starts fetching artwork for movies that have none.
-// archiveArt keeps that to one run at a time and each folder to one try
+// targetArt keeps that to one run at a time and each folder to one try
 // per session, so a title TMDB does not know is not looked up again.
-type archiveArt struct {
+type targetArt struct {
 	mu      sync.Mutex
 	running bool
 	tried   map[string]bool
@@ -222,15 +222,15 @@ type archiveArt struct {
 // names stand in ":" with "_", as in "Avengers_ Infinity War (2018)".
 var folderTitle = regexp.MustCompile(`^(.+?)\s*\((\d{4})\)`)
 
-// fillArchiveArtwork saves TMDB artwork (cover, backdrop, logo) into each
+// fillTargetArtwork saves TMDB artwork (cover, backdrop, logo) into each
 // target drive movie folder that has none, found by the folder's title and
 // year. Folders are never renamed: that stays the user's choice (Edit).
-func (a *App) fillArchiveArtwork(movies []library.ArchiveMovie) {
+func (a *App) fillTargetArtwork(movies []library.TargetMovie) {
 	client := a.tmdbClient
 	if client == nil {
 		return
 	}
-	art := &a.archiveArt
+	art := &a.targetArt
 	art.mu.Lock()
 	if art.running {
 		art.mu.Unlock()
@@ -259,13 +259,13 @@ func (a *App) fillArchiveArtwork(movies []library.ArchiveMovie) {
 			art.running = false
 			art.mu.Unlock()
 		}()
-		archive, err := a.archive()
+		target, err := a.target()
 		if err != nil {
 			return
 		}
 		saved := 0
 		for _, id := range todo {
-			if err := a.archiveArtwork(client, archive, id); err != nil {
+			if err := a.targetArtwork(client, target, id); err != nil {
 				a.recordLog(fmt.Sprintf("No artwork for %s: %v", id, err))
 				continue
 			}
@@ -279,9 +279,9 @@ func (a *App) fillArchiveArtwork(movies []library.ArchiveMovie) {
 	}()
 }
 
-// archiveArtwork finds the movie folder id on TMDB by its title and year
+// targetArtwork finds the movie folder id on TMDB by its title and year
 // and saves its top voted artwork there.
-func (a *App) archiveArtwork(client *tmdb.Client, archive *library.Archive, id string) error {
+func (a *App) targetArtwork(client *tmdb.Client, target *library.Target, id string) error {
 	match := folderTitle.FindStringSubmatch(id)
 	title, year := id, ""
 	if match != nil {
@@ -299,7 +299,7 @@ func (a *App) archiveArtwork(client *tmdb.Client, archive *library.Archive, id s
 	if err != nil {
 		return err
 	}
-	_, err = client.DownloadArtwork(info, archive.Dir(id), cover, backdrop)
+	_, err = client.DownloadArtwork(info, target.Dir(id), cover, backdrop)
 	return err
 }
 
@@ -311,13 +311,13 @@ func (a *App) SetArchiveMovie(id string, movieID int,
 	if client == nil {
 		return fmt.Errorf("TMDB is not enabled")
 	}
-	archive, err := a.archive()
+	target, err := a.target()
 	if err != nil {
 		return err
 	}
 	a.renameMu.Lock()
 	defer a.renameMu.Unlock()
-	current, err := archive.Get(id)
+	current, err := target.Get(id)
 	if err != nil {
 		return err
 	}
@@ -328,12 +328,12 @@ func (a *App) SetArchiveMovie(id string, movieID int,
 	meta := current.Info
 	meta.MovieTitle = movieTitle(info.Title, info.Year)
 	meta.TMDBID = info.ID
-	renamed, err := archive.Rename(current.ID,
+	renamed, err := target.Rename(current.ID,
 		library.FolderName(info.Title, info.Year, info.ID), meta)
 	if err != nil {
 		return err
 	}
-	if _, err := client.DownloadArtwork(info, archive.Dir(renamed.ID), cover,
+	if _, err := client.DownloadArtwork(info, target.Dir(renamed.ID), cover,
 		backdrop); err != nil {
 		a.recordLog(fmt.Sprintf("Some artwork for %s failed: %v", renamed.ID, err))
 	}
@@ -343,7 +343,7 @@ func (a *App) SetArchiveMovie(id string, movieID int,
 
 // SendMovie queues a Done movie to be moved to the network storage.
 func (a *App) SendMovie(id string) error {
-	if a.cfg().Archive.Dir == "" {
+	if a.cfg().Target.Dir == "" {
 		return errors.New("set the target drive first")
 	}
 	movie, err := a.lib().Get(id)
@@ -361,7 +361,7 @@ func (a *App) SendMovie(id string) error {
 // clean, a report). A running upload is killed; its partly copied files
 // stay on the target drive as `.part` files, which the next send continues.
 func (a *App) CancelMovieTask(id string) error {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	r.mu.Lock()
 	found := false
 	kept := r.tasks[:0]
@@ -386,7 +386,7 @@ func (a *App) CancelMovieTask(id string) error {
 	if !found {
 		return fmt.Errorf("%s has no task to cancel", id)
 	}
-	a.emitArchive()
+	a.emitTarget()
 	return nil
 }
 
@@ -411,8 +411,8 @@ func (a *App) CleanRaw(id string) error {
 // worker: it queues the after-encode job when one is set.
 func (a *App) encodeFinished(itemID string) {
 	a.emit("rips:update", map[string]interface{}{})
-	finish := a.cfg().Archive.DeleteRaw ||
-		a.cfg().Archive.AutoSend && a.cfg().Archive.Dir != ""
+	finish := a.cfg().Target.DeleteRaw ||
+		a.cfg().Target.AutoSend && a.cfg().Target.Dir != ""
 	for _, item := range a.queue.GetAll() {
 		if item.ID != itemID {
 			continue
@@ -442,7 +442,7 @@ func (a *App) movieOfSource(source string) (library.Movie, bool) {
 }
 
 func (a *App) addMovieTask(id, kind string) {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	r.mu.Lock()
 	for _, task := range r.tasks {
 		if task.ID == id && task.Kind == kind {
@@ -457,11 +457,11 @@ func (a *App) addMovieTask(id, kind string) {
 	case r.wake <- struct{}{}:
 	default:
 	}
-	a.emitArchive()
+	a.emitTarget()
 }
 
 func (a *App) movieTasks() []MovieTask {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	tasks := make([]MovieTask, len(r.tasks))
@@ -473,7 +473,7 @@ func (a *App) movieTasks() []MovieTask {
 
 // tasksPending reports whether a movie task waits or runs.
 func (a *App) tasksPending() bool {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.tasks) > 0
@@ -483,20 +483,20 @@ func (a *App) tasksPending() bool {
 // waiting tasks are saved and an upload runs in a process of its own, so
 // neither holds back a restart.
 func (a *App) taskWorking() bool {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.tasks) > 0 && r.tasks[0].Running && !r.tasks[0].detached
 }
 
-func (a *App) emitArchive() {
+func (a *App) emitTarget() {
 	a.emit("archive:update", a.GetArchiveStatus())
 }
 
 // setTaskStep records how far the running task is; progress reaches the
 // page at most twice a second.
 func (a *App) setTaskStep(task *MovieTask, step string, progress float64) {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	r.mu.Lock()
 	changed := task.Step != step
 	task.Step, task.Progress = step, progress
@@ -506,13 +506,13 @@ func (a *App) setTaskStep(task *MovieTask, step string, progress float64) {
 	}
 	r.mu.Unlock()
 	if due {
-		a.emitArchive()
+		a.emitTarget()
 	}
 }
 
 // runMovieTasks runs the movie tasks one at a time until ctx ends.
 func (a *App) runMovieTasks(ctx context.Context) {
-	r := &a.archiveTasks
+	r := &a.targetTasks
 	for {
 		r.mu.Lock()
 		var task *MovieTask
@@ -531,7 +531,7 @@ func (a *App) runMovieTasks(ctx context.Context) {
 			}
 			continue
 		}
-		a.emitArchive()
+		a.emitTarget()
 		taskCtx, cancel := context.WithCancel(ctx)
 		r.mu.Lock()
 		task.cancel = cancel
@@ -556,7 +556,7 @@ func (a *App) runMovieTasks(ctx context.Context) {
 		r.tasks = r.tasks[1:]
 		r.save()
 		r.mu.Unlock()
-		a.emitArchive()
+		a.emitTarget()
 		a.emit("rips:update", map[string]interface{}{})
 		a.emit("queue:update", map[string]interface{}{})
 		if ctx.Err() != nil {
@@ -570,12 +570,12 @@ func (a *App) runMovieTask(ctx context.Context, task *MovieTask) error {
 	case taskReport:
 		return a.writeReport(ctx, task)
 	case taskFinish:
-		if a.cfg().Archive.DeleteRaw {
+		if a.cfg().Target.DeleteRaw {
 			if err := a.cleanRaw(ctx, task); err != nil {
 				return fmt.Errorf("raw rip kept, movie not sent: %w", err)
 			}
 		}
-		if a.cfg().Archive.AutoSend && a.cfg().Archive.Dir != "" {
+		if a.cfg().Target.AutoSend && a.cfg().Target.Dir != "" {
 			return a.send(ctx, task)
 		}
 		return nil
@@ -605,11 +605,11 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 	}
 	encoded := movie.EncodedPath
 	if encoded == "" && movie.ArchivedTo != "" {
-		archive, err := a.archive()
+		target, err := a.target()
 		if err != nil {
 			return err
 		}
-		sent, err := archive.Get(filepath.Base(movie.ArchivedTo))
+		sent, err := target.Get(filepath.Base(movie.ArchivedTo))
 		if err != nil {
 			return fmt.Errorf("read the sent copy: %w", err)
 		}
@@ -664,7 +664,7 @@ func (a *App) sendDestination(ctx context.Context, id string) (string, error) {
 	if existing == "" {
 		return id, nil
 	}
-	if a.cfg().Archive.Overwrite {
+	if a.cfg().Target.Overwrite {
 		return existing, nil
 	}
 	overwrite, answered := askUser(ctx, a, "target", "send:exists",
@@ -690,7 +690,7 @@ func (a *App) AnswerSendExists(overwrite bool) {
 
 // send moves the movie to the network storage.
 func (a *App) send(ctx context.Context, task *MovieTask) error {
-	archive, err := a.archive()
+	target, err := a.target()
 	if err != nil {
 		return err
 	}
@@ -703,9 +703,9 @@ func (a *App) send(ctx context.Context, task *MovieTask) error {
 	}
 	// An upload an earlier session started is followed, not asked again.
 	if plan, ok := a.savedUpload(movie.ID); ok {
-		a.archiveTasks.mu.Lock()
+		a.targetTasks.mu.Lock()
 		task.Uploading = true
-		a.archiveTasks.mu.Unlock()
+		a.targetTasks.mu.Unlock()
 		removed, err := a.upload(ctx, task, plan)
 		if err != nil {
 			return fmt.Errorf("send to the target drive: %w", err)
@@ -716,27 +716,27 @@ func (a *App) send(ctx context.Context, task *MovieTask) error {
 	if err != nil {
 		return err
 	}
-	a.archiveTasks.mu.Lock()
+	a.targetTasks.mu.Lock()
 	task.Uploading = true
-	a.archiveTasks.mu.Unlock()
+	a.targetTasks.mu.Unlock()
 	a.setTaskStep(task, "Checking space", 0)
 	size, err := a.lib().SendSize(movie.ID)
 	if err != nil {
 		return err
 	}
-	root, err := a.archiveRoot()
+	root, err := a.targetRoot()
 	if err != nil {
 		return err
 	}
 	stat := statDisk(root, networkStatTimeout)
 	if !stat.ok {
-		return fmt.Errorf("cannot reach %s", a.cfg().Archive.Dir)
+		return fmt.Errorf("cannot reach %s", a.cfg().Target.Dir)
 	}
 	if need := uint64(size) + sendSpareSpace; stat.free < need {
 		return fmt.Errorf("not enough space on %s: %s needs %.1f GB, %.1f GB free",
-			a.cfg().Archive.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
+			a.cfg().Target.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
 	}
-	plan, err := a.lib().SendPlan(movie.ID, archive, dest)
+	plan, err := a.lib().SendPlan(movie.ID, target, dest)
 	if err != nil {
 		return err
 	}
@@ -752,7 +752,7 @@ func (a *App) sent(movie library.Movie, removed bool, dest string) error {
 	if removed {
 		a.queue.RemoveFinished(movie.Path)
 	}
-	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.cfg().Archive.Dir,
+	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.cfg().Target.Dir,
 		filepath.Base(dest)))
 	a.emit("archive:changed", map[string]interface{}{})
 	return nil

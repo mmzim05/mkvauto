@@ -44,8 +44,8 @@ type UploadProgress struct {
 }
 
 // SendPlan lists what Send copies of the movie called name into the
-// archive folder dest.
-func (l *Library) SendPlan(name string, archive *Archive, dest string) (UploadPlan, error) {
+// target drive folder dest.
+func (l *Library) SendPlan(name string, target *Target, dest string) (UploadPlan, error) {
 	movie, err := l.Get(name)
 	if err != nil {
 		return UploadPlan{}, err
@@ -62,7 +62,7 @@ func (l *Library) SendPlan(name string, archive *Archive, dest string) (UploadPl
 	}
 	// The encode takes the name of the folder it goes into.
 	files[0].rel = dest + filepath.Ext(files[0].rel)
-	plan := UploadPlan{Name: name, Dest: archive.Dir(dest)}
+	plan := UploadPlan{Name: name, Dest: target.Dir(dest)}
 	for _, f := range files {
 		plan.Files = append(plan.Files, UploadFile{Src: f.src,
 			Dest: filepath.Join(plan.Dest, f.rel), Size: f.size})

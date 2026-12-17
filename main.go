@@ -64,7 +64,7 @@ func main() {
 	if err != nil {
 		exitWith("Failed to load frontend assets: %v", err)
 	}
-	app, err := ui.NewWailsApp(cfg, configPath)
+	app, err := ui.NewAPI(cfg, configPath)
 	if err != nil {
 		exitWith("Setup failed: %v", err)
 	}

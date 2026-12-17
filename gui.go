@@ -48,7 +48,7 @@ func init() {
 // With a system tray, closing the window only hides it: rips and encodes
 // go on, and the tray icon opens the window again or quits. Starting
 // mkvauto again shows the running window instead of a second app.
-func run(app *ui.WailsApp, assets fs.FS, addr string) error {
+func run(app *ui.API, assets fs.FS, addr string) error {
 	srv := web.NewServer(app, assets, "Start")
 	srv.Handle("GET /artwork/", ui.ArtworkHandler(app))
 	hasTray := trayAvailable()

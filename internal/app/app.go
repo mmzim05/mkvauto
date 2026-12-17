@@ -62,7 +62,7 @@ type App struct {
 	power          powerPlan
 	update         updater
 	vision         visionModel
-	archiveTasks   archiveRunner
+	targetTasks    targetRunner
 	// recoveries are the damaged discs being or already recovered;
 	// offers are failed rips whose disc is still in the drive, by device.
 	recoveries recoveryStore
@@ -70,10 +70,10 @@ type App struct {
 	offers     map[string]*RecoveryRecord
 	// appCtx ends when the app does; set by Startup.
 	appCtx context.Context
-	// archiveIndex speeds up listing the target drive's movies.
-	archiveIndex *library.ArchiveIndex
-	// archiveArt fetches artwork for target drive movies with none.
-	archiveArt archiveArt
+	// targetIndex speeds up listing the target drive's movies.
+	targetIndex *library.TargetIndex
+	// targetArt fetches artwork for target drive movies with none.
+	targetArt targetArt
 	// targetSpaceCache keeps the target drive's last space answer.
 	targetSpaceCache struct {
 		mu   sync.Mutex
@@ -124,11 +124,11 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		drives:          make(map[string]bool),
 		logs:            newLogStore(),
 		cluster:         newCluster(filepath.Join(stateDir, "workers.json")),
-		archiveIndex:    library.NewArchiveIndex(filepath.Join(stateDir, "archive-index.json")),
+		targetIndex:     library.NewTargetIndex(filepath.Join(stateDir, "archive-index.json")),
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},
-		archiveTasks: archiveRunner{wake: make(chan struct{}, 1),
+		targetTasks: targetRunner{wake: make(chan struct{}, 1),
 			path: filepath.Join(stateDir, "movie-tasks.json")},
 	}, nil
 }
@@ -294,7 +294,7 @@ func (a *App) launchWork(ctx context.Context, dir string) {
 	go a.handleScanRequests(ctx, logCh)
 	go a.handlePresetAssignments(ctx, logCh)
 	go a.watchPower(ctx)
-	a.archiveTasks.load()
+	a.targetTasks.load()
 	go a.runMovieTasks(ctx)
 	a.recoveries.path = filepath.Join(dir, "recovery.json")
 	go a.resumeRecoveries(ctx)

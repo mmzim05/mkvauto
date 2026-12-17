@@ -8,7 +8,7 @@ import (
 // ArtworkHandler serves saved movie artwork at /artwork/<folder>/<kind>,
 // where kind is "cover" or "backdrop". Both the desktop asset server and
 // the headless web server mount it.
-func ArtworkHandler(w *WailsApp) http.Handler {
+func ArtworkHandler(w *API) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rest, ok := strings.CutPrefix(r.URL.Path, "/artwork/")
 		folder, kind, found := strings.Cut(rest, "/")
@@ -18,7 +18,7 @@ func ArtworkHandler(w *WailsApp) http.Handler {
 		}
 		find := w.backend.ArtworkFile
 		if r.URL.Query().Get("archive") == "1" {
-			find = w.backend.ArchiveArtworkFile
+			find = w.backend.TargetArtworkFile
 		}
 		path, err := find(folder, kind)
 		if err != nil {
