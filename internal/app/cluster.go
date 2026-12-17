@@ -38,6 +38,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
+	"github.com/mmzim/mkvauto/internal/wire"
 )
 
 const (
@@ -162,37 +163,6 @@ type WorkerInfo struct {
 	// Stats is how busy a remote worker's machine is, while it is online.
 	// The page reads this machine's own from GetSystemStats.
 	Stats *sysstats.Stats `json:"stats,omitempty"`
-}
-
-// Job kinds: a worker encodes a movie, or detects its encoder settings.
-const (
-	jobEncode = ""
-	jobDetect = "detect"
-)
-
-// Job is what a worker needs to encode one queue item, or to detect its
-// settings (Kind jobDetect, with Hints).
-type Job struct {
-	ID         string        `json:"id"`
-	Kind       string        `json:"kind,omitempty"`
-	Title      string        `json:"title"`
-	SourceName string        `json:"source_name"`
-	SourceSize int64         `json:"source_size"`
-	PresetFile string        `json:"preset_file"`
-	PresetName string        `json:"preset_name,omitempty"`
-	DiscType   disk.DiscType `json:"disc_type"`
-	AudioLangs []string      `json:"audio_langs,omitempty"`
-	SubLangs   []string      `json:"subtitle_langs,omitempty"`
-	OutputExt  string        `json:"output_ext"`
-	// Settings are the encoder settings chosen by the profile selector.
-	Settings *profile.Settings `json:"profile,omitempty"`
-	// Threads is the core limit chosen for this worker in the window; 0
-	// leaves the worker's own default.
-	Threads int `json:"threads,omitempty"`
-	// Foreground: the worker runs the job at normal priority, not adaptive.
-	Foreground bool `json:"foreground,omitempty"`
-	// Hints are the facts a settings detection needs from the server.
-	Hints *profile.Hints `json:"hints,omitempty"`
 }
 
 // cluster keeps the joined workers and open join codes.
@@ -841,7 +811,7 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 		}
 		job.Threads, job.Foreground = worker.Threads, worker.Foreground
 		took := "took"
-		if job.Kind == jobDetect {
+		if job.Kind == wire.JobDetect {
 			took = "detects the settings of"
 		}
 		a.recordLog(fmt.Sprintf("[encode:%s] %s %s %s", item.ID, worker.Name, took, job.Title))
@@ -881,10 +851,10 @@ func (a *App) claimFor(r *http.Request, worker *workerRecord) *encode.QueueItem 
 }
 
 // jobFor describes a queue item for a worker.
-func (a *App) jobFor(item encode.QueueItem) (Job, error) {
+func (a *App) jobFor(item encode.QueueItem) (wire.Job, error) {
 	info, err := os.Stat(item.SourcePath)
 	if err != nil {
-		return Job{}, fmt.Errorf("source is gone: %w", err)
+		return wire.Job{}, fmt.Errorf("source is gone: %w", err)
 	}
 	if item.Analyzing {
 		hints := a.detectHints(item)
@@ -892,7 +862,7 @@ func (a *App) jobFor(item encode.QueueItem) (Job, error) {
 		if title == "" {
 			title = item.TitleName
 		}
-		return Job{ID: item.ID, Kind: jobDetect, Title: title,
+		return wire.Job{ID: item.ID, Kind: wire.JobDetect, Title: title,
 			SourceName: filepath.Base(item.SourcePath), SourceSize: info.Size(),
 			DiscType: item.DiscType, Hints: &hints}, nil
 	}
@@ -903,7 +873,7 @@ func (a *App) jobFor(item encode.QueueItem) (Job, error) {
 	case disk.DiscTypeUHD4K:
 		prof = a.config.HandBrake.UHD4K
 	}
-	job := Job{
+	job := wire.Job{
 		ID:         item.ID,
 		Title:      item.MovieTitle,
 		SourceName: filepath.Base(item.SourcePath),
@@ -931,7 +901,7 @@ func (a *App) jobFor(item encode.QueueItem) (Job, error) {
 	// which every worker has too.
 	if job.PresetFile != "" {
 		if _, err := os.Stat(a.presetPath(job.PresetFile)); err != nil {
-			return Job{}, fmt.Errorf("preset %s is missing: %w", job.PresetFile, err)
+			return wire.Job{}, fmt.Errorf("preset %s is missing: %w", job.PresetFile, err)
 		}
 	}
 	return job, nil
@@ -1101,7 +1071,7 @@ func (a *App) handleComplete(w http.ResponseWriter, r *http.Request, worker *wor
 	defer a.cluster.lockUpload(item.ID)()
 
 	path := partPath(item)
-	sum, size, err := fileSHA256(path)
+	sum, size, err := wire.FileSHA256(path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -1127,20 +1097,6 @@ func (a *App) handleComplete(w http.ResponseWriter, r *http.Request, worker *wor
 	a.emit("queue:update", map[string]interface{}{})
 	a.encodeFinished(item.ID)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func fileSHA256(path string) (string, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 func (a *App) handleFail(w http.ResponseWriter, r *http.Request, worker *workerRecord) {

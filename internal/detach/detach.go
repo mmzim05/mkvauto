@@ -1,8 +1,8 @@
 // Package detach runs a program in a session of its own, with its output
 // in a log file and its exit code written to a file once it ends. Nothing
 // ties it to mkvauto: an update restart leaves it running, and the next
-// session reads its record and follows it. Encodes do the same in
-// internal/encode/run.go.
+// session reads its record and follows it. Uploads, recoveries and encodes
+// all run this way.
 package detach
 
 import (
@@ -96,40 +96,41 @@ func (job *Job) Alive() bool {
 	return ok && state != 'Z' && state != 'X' && start == job.Started
 }
 
-// Interrupt asks the job's whole process group to stop, as Ctrl-C does, so
-// programs such as ddrescue save their state first.
-func (job *Job) Interrupt() error {
+// Signal sends sig to the job's whole process group, if it still runs.
+func (job *Job) Signal(sig syscall.Signal) error {
 	if !job.Alive() {
 		return nil
 	}
-	if err := syscall.Kill(-job.PID, syscall.SIGINT); err != nil &&
+	if err := syscall.Kill(-job.PID, sig); err != nil &&
 		!errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	return nil
 }
 
+// Interrupt asks the job's whole process group to stop, as Ctrl-C does, so
+// programs such as ddrescue save their state first.
+func (job *Job) Interrupt() error { return job.Signal(syscall.SIGINT) }
+
 // Kill ends the job's whole process group, if it still runs.
-func (job *Job) Kill() error {
-	if !job.Alive() {
-		return nil
+func (job *Job) Kill() error { return job.Signal(syscall.SIGKILL) }
+
+// ExitCode is the code the ended job left; ok is false when it left none
+// (it was killed, or still runs).
+func (job *Job) ExitCode() (code int, ok bool) {
+	data, err := os.ReadFile(job.Exit)
+	if err != nil {
+		return 0, false
 	}
-	if err := syscall.Kill(-job.PID, syscall.SIGKILL); err != nil &&
-		!errors.Is(err, syscall.ESRCH) {
-		return err
-	}
-	return nil
+	code, err = strconv.Atoi(strings.TrimSpace(string(data)))
+	return code, err == nil
 }
 
 // Result is how the ended job went: nil for exit code 0, else its exit
 // code and the last line of its log, or "killed" when it left no code.
 func (job *Job) Result() error {
-	data, err := os.ReadFile(job.Exit)
-	if err != nil {
-		return errors.New("it was killed")
-	}
-	code, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
+	code, ok := job.ExitCode()
+	if !ok {
 		return errors.New("it was killed")
 	}
 	if code == 0 {
@@ -140,7 +141,10 @@ func (job *Job) Result() error {
 
 // lastLine is the log's last non-empty line.
 func lastLine(path string) string {
-	data, _ := os.ReadFile(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	return lines[len(lines)-1]
 }

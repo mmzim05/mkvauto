@@ -58,51 +58,32 @@ func (dw *DiscordWebhook) SendError(operation string, errorMsg string) error {
 
 // sendEmbed sends a Discord embed message. It is a no-op when no webhook is configured.
 func (dw *DiscordWebhook) sendEmbed(embed map[string]interface{}) error {
-	if dw.webhookURL == "" {
-		return nil
-	}
-	payload := map[string]interface{}{
+	return dw.post(map[string]interface{}{
 		"embeds": []map[string]interface{}{embed},
-	}
-
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("failed to marshal webhook payload: %w", err)
-	}
-
-	resp, err := http.Post(dw.webhookURL, "application/json", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to send webhook: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook returned status %d", resp.StatusCode)
-	}
-
-	return nil
+	})
 }
 
 // SendMessage sends a simple text message (no embed)
 func (dw *DiscordWebhook) SendMessage(message string) error {
-	payload := map[string]string{
-		"content": message,
-	}
+	return dw.post(map[string]string{"content": message})
+}
 
+// post sends payload to the webhook; it does nothing without one.
+func (dw *DiscordWebhook) post(payload interface{}) error {
+	if dw.webhookURL == "" {
+		return nil
+	}
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal webhook payload: %w", err)
 	}
-
 	resp, err := http.Post(dw.webhookURL, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to send webhook: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned status %d", resp.StatusCode)
 	}
-
 	return nil
 }

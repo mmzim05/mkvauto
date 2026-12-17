@@ -1,18 +1,16 @@
 package encode
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mmzim/mkvauto/internal/detach"
 )
 
 // An encode runs HandBrakeCLI under a small sh in a session of its own,
@@ -55,46 +53,37 @@ type runJob struct {
 	adopted bool
 }
 
-// runScript runs the encoder with its output in the log and writes its
-// exit code once it ends.
-const runScript = `"$@" >"$MKVAUTO_LOG" 2>&1 </dev/null; echo $? >"$MKVAUTO_EXIT"`
-
 // start starts name with args in a session of its own and records it.
 func (hb *HandBrake) start(itemID, partial string, textFiles []string,
 	name string, args []string) (*runJob, error) {
 	job := &runJob{ItemID: itemID, Partial: partial, Log: partial + ".log",
 		Exit: partial + ".exit", TextFiles: textFiles}
-	if err := removeFiles(job.Log, job.Exit); err != nil {
-		return nil, err
-	}
-	cmd := exec.Command("sh", append([]string{"-c", runScript,
-		"mkvauto-encode", name}, args...)...)
-	cmd.Env = append(os.Environ(), "MKVAUTO_LOG="+job.Log,
-		"MKVAUTO_EXIT="+job.Exit)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	started, err := detach.Start(job.Log, job.Exit, name, args...)
+	if err != nil {
 		return nil, fmt.Errorf("start HandBrakeCLI: %w", err)
 	}
-	job.PID = cmd.Process.Pid
-	job.exited = make(chan struct{})
-	go func() {
-		cmd.Wait() // the exit code is in job.Exit
-		close(job.exited)
-	}()
-	start, err := procStart(job.PID)
-	if err == nil {
-		job.Start = start
-		err = writeJob(hb.RunFile, job)
-	}
-	if err != nil {
-		job.signal(syscall.SIGKILL)
+	job.PID, job.Start = started.PID, started.Started
+	job.watch()
+	if err := writeJob(hb.RunFile, job); err != nil {
+		killErr := job.signal(syscall.SIGKILL)
 		<-job.exited
-		return nil, errors.Join(err, removeFiles(job.Log, job.Exit))
+		return nil, errors.Join(err, killErr, removeFiles(job.Log, job.Exit))
 	}
 	hb.pauseMu.Lock()
 	hb.job, hb.paused = job, false
 	hb.pauseMu.Unlock()
 	return job, nil
+}
+
+// watch closes job.exited once the encode's session leader has ended.
+func (job *runJob) watch() {
+	job.exited = make(chan struct{})
+	go func() {
+		for job.alive() {
+			time.Sleep(adoptPoll)
+		}
+		close(job.exited)
+	}()
 }
 
 // readJob reads the run file; the job it records is watched for its end.
@@ -110,13 +99,7 @@ func readJob(path string) (*runJob, bool) {
 	if err := json.Unmarshal(data, job); err != nil || job.PID <= 0 {
 		return nil, false
 	}
-	job.exited = make(chan struct{})
-	go func() {
-		for job.alive() {
-			time.Sleep(adoptPoll)
-		}
-		close(job.exited)
-	}()
+	job.watch()
 	return job, true
 }
 
@@ -158,75 +141,32 @@ func (job *runJob) adoptable() bool {
 	return err == nil
 }
 
+// detached is the job as the detach package knows it.
+func (job *runJob) detached() *detach.Job {
+	return &detach.Job{PID: job.PID, Started: job.Start, Log: job.Log,
+		Exit: job.Exit}
+}
+
 // alive reports whether the encode's session leader still runs (a zombie
 // has ended).
-func (job *runJob) alive() bool {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", job.PID))
-	if err != nil {
-		return false
-	}
-	state, start, ok := parseStat(data)
-	return ok && state != 'Z' && state != 'X' && start == job.Start
-}
+func (job *runJob) alive() bool { return job.detached().Alive() }
 
 // signal sends sig to the encode's whole process group, if it still runs.
 func (job *runJob) signal(sig syscall.Signal) error {
-	if !job.alive() {
-		return nil
-	}
-	if err := syscall.Kill(-job.PID, sig); err != nil &&
-		!errors.Is(err, syscall.ESRCH) {
-		return err
-	}
-	return nil
+	return job.detached().Signal(sig)
 }
 
 // result is how the encode ended: its exit code, or killed when it left
 // none.
 func (job *runJob) result() error {
-	data, err := os.ReadFile(job.Exit)
-	if err != nil {
-		return errors.New("HandBrakeCLI was killed")
-	}
-	code, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
+	code, ok := job.detached().ExitCode()
+	if !ok {
 		return errors.New("HandBrakeCLI was killed")
 	}
 	if code != 0 {
 		return fmt.Errorf("HandBrakeCLI failed: exit status %d", code)
 	}
 	return nil
-}
-
-// procStart reads when pid started.
-func procStart(pid int) (uint64, error) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, err
-	}
-	_, start, ok := parseStat(data)
-	if !ok {
-		return 0, fmt.Errorf("read /proc/%d/stat", pid)
-	}
-	return start, nil
-}
-
-// parseStat reads the state (field 3) and start time (field 22) of a
-// /proc/PID/stat line; the command (field 2) may hold spaces and ")".
-func parseStat(data []byte) (state byte, start uint64, ok bool) {
-	end := bytes.LastIndexByte(data, ')')
-	if end < 0 {
-		return 0, 0, false
-	}
-	fields := strings.Fields(string(data[end+1:]))
-	if len(fields) < 20 {
-		return 0, 0, false
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	if err != nil || len(fields[0]) == 0 {
-		return 0, 0, false
-	}
-	return fields[0][0], start, true
 }
 
 // tailLog sends the lines of the log at path from offset on (split at

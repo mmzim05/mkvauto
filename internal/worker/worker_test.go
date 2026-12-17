@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mmzim/mkvauto/internal/proc"
+	"github.com/mmzim/mkvauto/internal/wire"
 )
 
 func TestSavedTokenWinsOverSpentJoinCode(t *testing.T) {
@@ -63,10 +64,10 @@ func TestApplyPauseWithoutEncode(t *testing.T) {
 // core limit wins over the worker's own.
 func TestJobLimits(t *testing.T) {
 	w := &Worker{opts: Options{Threads: 4}}
-	if got := w.limits(&Job{}); got != (proc.Limits{Cores: 4, Adaptive: true}) {
+	if got := w.limits(&wire.Job{}); got != (proc.Limits{Cores: 4, Adaptive: true}) {
 		t.Errorf("default job = %+v", got)
 	}
-	if got := w.limits(&Job{Threads: 8, Foreground: true}); got != (proc.Limits{Cores: 8}) {
+	if got := w.limits(&wire.Job{Threads: 8, Foreground: true}); got != (proc.Limits{Cores: 8}) {
 		t.Errorf("foreground job = %+v", got)
 	}
 }

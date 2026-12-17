@@ -12,8 +12,6 @@ package worker
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,12 +28,12 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
-	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
+	"github.com/mmzim/mkvauto/internal/wire"
 )
 
 const (
@@ -57,34 +55,6 @@ type Options struct {
 	StatePath string // saved token and current job
 	Threads   int    // CPU cores HandBrake may use (0 = all)
 	HandBrake string // HandBrakeCLI binary
-}
-
-// jobDetect is the Kind of a job that detects a movie's settings.
-const jobDetect = "detect"
-
-// Job mirrors app.Job.
-type Job struct {
-	ID         string        `json:"id"`
-	Kind       string        `json:"kind,omitempty"`
-	Title      string        `json:"title"`
-	SourceName string        `json:"source_name"`
-	SourceSize int64         `json:"source_size"`
-	PresetFile string        `json:"preset_file"`
-	PresetName string        `json:"preset_name,omitempty"`
-	DiscType   disk.DiscType `json:"disc_type"`
-	AudioLangs []string      `json:"audio_langs,omitempty"`
-	SubLangs   []string      `json:"subtitle_langs,omitempty"`
-	OutputExt  string        `json:"output_ext"`
-	// Settings are encoder settings chosen by the server's profile selector.
-	Settings *profile.Settings `json:"profile,omitempty"`
-	// Threads comes from the server's per-worker settings and wins over
-	// this worker's own --threads when set.
-	Threads int `json:"threads,omitempty"`
-	// Foreground runs the job at normal priority; otherwise it is adaptive
-	// (idle priority, see internal/proc).
-	Foreground bool `json:"foreground,omitempty"`
-	// Hints are the server's facts about the movie, for a detection.
-	Hints *profile.Hints `json:"hints,omitempty"`
 }
 
 type state struct {
@@ -376,7 +346,7 @@ func setStats(header http.Header) {
 
 // claim asks for a job. With none, the server may name a version to
 // update to instead.
-func (w *Worker) claim(ctx context.Context) (*Job, string, error) {
+func (w *Worker) claim(ctx context.Context) (*wire.Job, string, error) {
 	header := http.Header{
 		"X-Mkvauto-Cores":   {strconv.Itoa(runtime.NumCPU())},
 		"X-Mkvauto-Detect":  {"1"},
@@ -399,7 +369,7 @@ func (w *Worker) claim(ctx context.Context) (*Job, string, error) {
 	if err := expect(resp, http.StatusOK); err != nil {
 		return nil, "", err
 	}
-	var job Job
+	var job wire.Job
 	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
 		return nil, "", err
 	}
@@ -444,7 +414,7 @@ func (p *progress) get() (string, float64) {
 
 // runJob downloads one job, then encodes and uploads it, or detects its
 // settings.
-func (w *Worker) runJob(parent context.Context, job *Job) error {
+func (w *Worker) runJob(parent context.Context, job *wire.Job) error {
 	log.Printf("took %s (%d MB)", job.Title, job.SourceSize>>20)
 	// Only one kept source at a time: drop it unless this job uses it.
 	if w.state.Have != "" && w.state.Have != job.ID {
@@ -488,7 +458,7 @@ func (w *Worker) runJob(parent context.Context, job *Job) error {
 	if err := w.download(ctx, "/worker/jobs/"+job.ID+"/source", source, job.SourceSize, status); err != nil {
 		return w.stopped(ctx, job, err, &done)
 	}
-	if job.Kind == jobDetect {
+	if job.Kind == wire.JobDetect {
 		return w.detect(ctx, job, source, status, &done, &keep)
 	}
 	presetPath := ""
@@ -530,7 +500,7 @@ func (w *Worker) runJob(parent context.Context, job *Job) error {
 // limits are how the programs of job run: the server's core limit for
 // this worker, else its own --threads, and adaptive unless the server says
 // foreground.
-func (w *Worker) limits(job *Job) proc.Limits {
+func (w *Worker) limits(job *wire.Job) proc.Limits {
 	cores := w.opts.Threads
 	if job.Threads > 0 {
 		cores = job.Threads
@@ -540,7 +510,7 @@ func (w *Worker) limits(job *Job) proc.Limits {
 
 // detect picks the encoder settings of a downloaded movie and sends them
 // to the server, keeping the source when the server took them.
-func (w *Worker) detect(ctx context.Context, job *Job, source string,
+func (w *Worker) detect(ctx context.Context, job *wire.Job, source string,
 	status *progress, done, keep *bool) error {
 	status.set("detecting", 0)
 	detectCtx, cancel := context.WithTimeout(
@@ -579,7 +549,7 @@ func (w *Worker) detect(ctx context.Context, job *Job, source string,
 
 // stopped explains why a job ended early. A job the server took back
 // needs no release.
-func (w *Worker) stopped(ctx context.Context, job *Job, err error, done *bool) error {
+func (w *Worker) stopped(ctx context.Context, job *wire.Job, err error, done *bool) error {
 	if cause := context.Cause(ctx); errors.Is(cause, errGone) || errors.Is(err, errGone) {
 		*done = true
 		return errGone
@@ -588,7 +558,7 @@ func (w *Worker) stopped(ctx context.Context, job *Job, err error, done *bool) e
 }
 
 // fail reports an encode error, so the job is not handed out again.
-func (w *Worker) fail(job *Job, err error, done *bool) error {
+func (w *Worker) fail(job *wire.Job, err error, done *bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	resp, ferr := w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/fail",
@@ -717,7 +687,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (w *Worker) encode(ctx context.Context, job *Job, source, preset, output string,
+func (w *Worker) encode(ctx context.Context, job *wire.Job, source, preset, output string,
 	status *progress) error {
 	cfg := &config.Config{}
 	cfg.HandBrake.BinaryPath = w.opts.HandBrake
@@ -836,7 +806,7 @@ func (w *Worker) upload(ctx context.Context, id, path string, status *progress) 
 }
 
 func (w *Worker) complete(ctx context.Context, id, path string) error {
-	sum, size, err := fileSHA256(path)
+	sum, size, err := wire.FileSHA256(path)
 	if err != nil {
 		return err
 	}
@@ -847,18 +817,4 @@ func (w *Worker) complete(ctx context.Context, id, path string) error {
 	}
 	defer resp.Body.Close()
 	return expect(resp, http.StatusNoContent, http.StatusOK)
-}
-
-func fileSHA256(path string) (string, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
 }

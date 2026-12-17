@@ -18,6 +18,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/notify"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
+	"github.com/mmzim/mkvauto/internal/wire"
 	"github.com/mmzim/mkvauto/internal/worker"
 )
 
@@ -328,7 +329,7 @@ func TestWorkerSettingsAreValidatedAndSentWithJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var job Job
+	var job wire.Job
 	json.NewDecoder(resp.Body).Decode(&job)
 	// good leaves Adaptive off: the job runs in the foreground.
 	if job.ID != item.ID || job.Threads != 6 || !job.Foreground {

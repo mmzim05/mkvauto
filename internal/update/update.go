@@ -171,43 +171,35 @@ func arch() string {
 
 // Install downloads version and puts it in place: the binary at once, the
 // page files in webDir.next for the next start.
-func Install(ctx context.Context, version, webDir string) (err error) {
+func Install(ctx context.Context, version, webDir string) error {
 	if kind := Kind(webDir); kind != KindSelf {
 		return fmt.Errorf("this copy is a %s install; update it that way", kind)
 	}
-	exe, err := executable()
-	if err != nil {
-		return err
-	}
-	work, err := os.MkdirTemp(filepath.Dir(exe), ".mkvauto-update-")
-	if err != nil {
-		return fmt.Errorf("update folder: %w", err)
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
-
-	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
-	defer cancel()
-	extracted, err := fetch(ctx, asset(version), version, work)
-	if err != nil {
-		return err
-	}
-	next := webDir + ".next"
-	if err := os.RemoveAll(next); err != nil {
-		return err
-	}
-	if err := move(filepath.Join(extracted, "frontend"), next); err != nil {
-		return fmt.Errorf("stage the new page: %w", err)
-	}
-	if err := os.Rename(filepath.Join(extracted, "mkvauto"), exe); err != nil {
-		return fmt.Errorf("replace the binary: %w", err)
-	}
-	return nil
+	return replaceBinary(ctx, asset(version), version,
+		func(extracted string) error {
+			next := webDir + ".next"
+			if err := os.RemoveAll(next); err != nil {
+				return err
+			}
+			if err := move(filepath.Join(extracted, "frontend"), next); err != nil {
+				return fmt.Errorf("stage the new page: %w", err)
+			}
+			return nil
+		})
 }
 
 // InstallWorker puts the worker build of version over the running binary,
 // wherever it is installed (in the Docker image, /usr/local/bin). The
 // caller starts it in place of itself.
-func InstallWorker(ctx context.Context, version string) (err error) {
+func InstallWorker(ctx context.Context, version string) error {
+	return replaceBinary(ctx, workerAsset(version), version, nil)
+}
+
+// replaceBinary downloads the release file name of version next to the
+// running binary and renames its binary over it. stage, when set, first
+// puts the rest of the release in place; it gets the unpacked folder.
+func replaceBinary(ctx context.Context, name, version string,
+	stage func(extracted string) error) (err error) {
 	exe, err := executable()
 	if err != nil {
 		return err
@@ -220,9 +212,14 @@ func InstallWorker(ctx context.Context, version string) (err error) {
 
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
-	extracted, err := fetch(ctx, workerAsset(version), version, work)
+	extracted, err := fetch(ctx, name, version, work)
 	if err != nil {
 		return err
+	}
+	if stage != nil {
+		if err := stage(extracted); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(filepath.Join(extracted, "mkvauto"), exe); err != nil {
 		return fmt.Errorf("replace the binary: %w", err)
