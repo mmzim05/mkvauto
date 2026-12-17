@@ -22,7 +22,7 @@ instance) before touching render code. Do you want a build step at all?
 
 ## 2. Should `App` be split into services?
 
-`internal/app` imports 15 packages. `App` holds about 40 fields; the
+`internal/app` imports 15 packages. `App` holds 47 fields; the
 drive/rip flow, the encode hub (`cluster.go`, 1,150 lines), movie tasks
 (`archive.go`), recoveries, power and updates all hang off it and share its
 mutexes. `discrip.go` and `recovery.go` already show the shape I would use:
@@ -43,7 +43,7 @@ should the key, the wizard text and the docs go?
 
 ## 4. Which methods are the supported API?
 
-The page calls 90 bound methods; 8 are never called by it (`QueueFile`,
+`WailsApp` binds 90 methods; 8 are never called by the page (`QueueFile`,
 `StopEncode`, `DeleteEncode`, `ClearCompleted`, `RetryFailed`,
 `GetPresets`, `InstallPreset`, `DeletePreset`). The same methods are an
 HTTP API (`POST /api/call/{Method}`) on port 8080 with no login. Questions:
@@ -139,8 +139,8 @@ repo depends on it, or leave? I would rename `WailsApp` to `ui.API` and
 
 ## 13. Releases and docs
 
-30 or so commits have not been released (installed: 0.2.24, nothing pushed).
-CLAUDE.md is 35 KB and holds the whole design. Options: cut 0.3.0 now and
+33 commits since v0.2.24 are unreleased and unpushed (installed: 0.2.24).
+CLAUDE.md is 47 KB and holds the whole design. Options: cut 0.3.0 now and
 push; move the design sections into `docs/` (one file per area) and keep
 CLAUDE.md as the map. Which first, and should pushes wait until the
 questioning is done?
@@ -150,5 +150,5 @@ questioning is done?
 Log lines are strings with a prefix (`[encode:<id>]`, `[/dev/sr0]`) that
 `logStore` splits back into sources by parsing. Structured events
 (`source`, `level`, `message`) would remove the parsing and let the page
-filter by level, at the cost of touching every `recordLog` call (about 150).
+filter by level, at the cost of touching every `recordLog` call (68) and the log channels.
 Worth it?
