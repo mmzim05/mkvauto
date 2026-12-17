@@ -231,23 +231,7 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 	for index, track := range a.Subtitles {
 		s.SubtitleTracks[index] = track.Language
 	}
-	fullest, mostForced, soundOnly := -1, -1, -1
-	for index, track := range a.Subtitles {
-		if track.Language != subtitleLanguage || track.Captions == 0 {
-			continue
-		}
-		if track.SoundOnly {
-			soundOnly = index
-			continue
-		}
-		if fullest < 0 || track.Captions > a.Subtitles[fullest].Captions {
-			fullest = index
-		}
-		if track.Forced > 0 && (mostForced < 0 ||
-			track.Forced > a.Subtitles[mostForced].Forced) {
-			mostForced = index
-		}
-	}
+	fullest, mostForced, soundOnly := englishTracks(a)
 	main := fullest
 	switch {
 	case fullest < 0 && soundOnly >= 0:
@@ -268,39 +252,75 @@ func chooseSubtitles(a *Analysis, s *Settings) {
 			"%d captions of English track %d are forced (foreign dialogue): they get a track of their own that shows by default",
 			a.Subtitles[mostForced].Forced, mostForced+1))
 	default:
-		for index, track := range a.Subtitles {
-			if index != fullest && track.Language == subtitleLanguage &&
-				track.Captions > 0 && !track.SoundOnly &&
-				float64(track.Captions) <= forcedTrackShare*float64(a.Subtitles[fullest].Captions) &&
-				repeats(track, a.Subtitles[fullest]) {
-				s.SubtitleForcedOnly, s.SubtitleDefault = index+1, index+1
-				s.Reasons = append(s.Reasons, fmt.Sprintf(
-					"English track %d has %d captions against %d: only the foreign parts, shown by default",
-					index+1, track.Captions, a.Subtitles[fullest].Captions))
-				break
-			}
-		}
-		if s.SubtitleForcedOnly == 0 {
-			s.Reasons = append(s.Reasons, fmt.Sprintf(
-				"no forced English captions: English track %d kept, not shown by default",
-				fullest+1))
-		}
+		useForcedOnlyTrack(a, s, fullest)
 	}
 	if main >= 0 {
-		var dropped []string
-		for index, track := range a.Subtitles {
-			if track.Language == subtitleLanguage && index != main &&
-				index+1 != s.SubtitleForcedOnly {
-				s.SubtitleDropped = append(s.SubtitleDropped, index+1)
-				dropped = append(dropped, strconv.Itoa(index+1))
-			}
-		}
-		if len(dropped) > 0 {
-			s.Reasons = append(s.Reasons, "other English tracks dropped "+
-				"(commentary, trivia, copies): "+strings.Join(dropped, ", "))
-		}
+		dropOtherEnglish(a, s, main)
 	}
 	addTextSubtitles(a, s, main)
+}
+
+// englishTracks finds the English tracks that matter: the one with the
+// most captions, the one with the most forced captions and the last that
+// only describes sounds (-1 for none).
+func englishTracks(a *Analysis) (fullest, mostForced, soundOnly int) {
+	fullest, mostForced, soundOnly = -1, -1, -1
+	for index, track := range a.Subtitles {
+		if track.Language != subtitleLanguage || track.Captions == 0 {
+			continue
+		}
+		if track.SoundOnly {
+			soundOnly = index
+			continue
+		}
+		if fullest < 0 || track.Captions > a.Subtitles[fullest].Captions {
+			fullest = index
+		}
+		if track.Forced > 0 && (mostForced < 0 ||
+			track.Forced > a.Subtitles[mostForced].Forced) {
+			mostForced = index
+		}
+	}
+	return fullest, mostForced, soundOnly
+}
+
+// useForcedOnlyTrack looks for a short English track whose captions repeat
+// the full track's: it holds only the foreign parts, so it shows by
+// default. Without one the full track stays, not shown.
+func useForcedOnlyTrack(a *Analysis, s *Settings, fullest int) {
+	full := a.Subtitles[fullest]
+	for index, track := range a.Subtitles {
+		if index != fullest && track.Language == subtitleLanguage &&
+			track.Captions > 0 && !track.SoundOnly &&
+			float64(track.Captions) <= forcedTrackShare*float64(full.Captions) &&
+			repeats(track, full) {
+			s.SubtitleForcedOnly, s.SubtitleDefault = index+1, index+1
+			s.Reasons = append(s.Reasons, fmt.Sprintf(
+				"English track %d has %d captions against %d: only the foreign parts, shown by default",
+				index+1, track.Captions, full.Captions))
+			return
+		}
+	}
+	s.Reasons = append(s.Reasons, fmt.Sprintf(
+		"no forced English captions: English track %d kept, not shown by default",
+		fullest+1))
+}
+
+// dropOtherEnglish drops the English tracks besides main and the
+// forced-only one: commentary, trivia and copies.
+func dropOtherEnglish(a *Analysis, s *Settings, main int) {
+	var dropped []string
+	for index, track := range a.Subtitles {
+		if track.Language == subtitleLanguage && index != main &&
+			index+1 != s.SubtitleForcedOnly {
+			s.SubtitleDropped = append(s.SubtitleDropped, index+1)
+			dropped = append(dropped, strconv.Itoa(index+1))
+		}
+	}
+	if len(dropped) > 0 {
+		s.Reasons = append(s.Reasons, "other English tracks dropped "+
+			"(commentary, trivia, copies): "+strings.Join(dropped, ", "))
+	}
 }
 
 // repeats reports whether most captions of short start with one of full:
