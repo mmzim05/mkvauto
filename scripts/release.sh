@@ -47,6 +47,7 @@ build_archive() {
     exit 1
   fi
   cp -r frontend "$stage/frontend"
+  rm -rf "$stage/frontend/tests" # the page tests are not part of the page
   tar -C "$stage" -czf "$archive" mkvauto frontend
   (cd "$(dirname "$archive")" &&
     sha256sum "$(basename "$archive")" >"$(basename "$archive").sha256")

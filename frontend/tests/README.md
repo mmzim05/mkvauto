@@ -9,6 +9,7 @@ cd frontend/tests
 npm install
 npx playwright install chromium   # once
 npx playwright test
+npm run lint        # names a module uses but does not import
 ```
 
 A test calls `backend.start({ GetConfig: {...}, ... })` with the answers

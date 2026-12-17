@@ -100,6 +100,7 @@ install_home() {
   mkdir -p "$(dirname "$web_dir")"
   rm -rf "$web_dir"
   cp -r frontend "$web_dir"
+  rm -rf "$web_dir/tests"
   launcher_files "$HOME/.local/bin/mkvauto" "$HOME/.local/share"
   if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     warn "Add ~/.local/bin to your PATH to run mkvauto by name"
@@ -112,6 +113,7 @@ install_system() {
   sudo rm -rf /usr/share/mkvauto/web
   sudo install -d /usr/share/mkvauto
   sudo cp -r frontend /usr/share/mkvauto/web
+  sudo rm -rf /usr/share/mkvauto/web/tests
   sudo bash -c "$(declare -f launcher_files); launcher_files /usr/local/bin/mkvauto /usr/local/share"
   success "Installed to /usr/local/bin/mkvauto (update by running this again)"
 }
@@ -145,6 +147,7 @@ package() {
   echo sg >"\$pkgdir/usr/lib/modules-load.d/mkvauto.conf"
   install -d "\$pkgdir/usr/share/mkvauto"
   cp -r frontend "\$pkgdir/usr/share/mkvauto/web"
+  rm -rf "\$pkgdir/usr/share/mkvauto/web/tests"
   install -Dm644 build/mkvauto.desktop \\
     "\$pkgdir/usr/share/applications/mkvauto.desktop"
   install -Dm644 build/appicon.png \\

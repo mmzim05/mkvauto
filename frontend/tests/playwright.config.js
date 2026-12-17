@@ -8,7 +8,7 @@ module.exports = defineConfig({
   testMatch: '*.spec.js',
   use: { baseURL: 'http://127.0.0.1:4173' },
   webServer: {
-    command: 'python3 -m http.server 4173 --bind 127.0.0.1 --directory ..',
+    command: `python3 -m http.server 4173 --bind 127.0.0.1 --directory ${process.env.FRONTEND_DIR || '..'}`,
     url: 'http://127.0.0.1:4173/index.html',
     reuseExistingServer: true
   }
