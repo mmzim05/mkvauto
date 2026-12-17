@@ -89,98 +89,120 @@ const (
 	encoderPresetDefault = "4"
 )
 
+// selection is the settings being chosen for an analysis, rule by rule.
+type selection struct {
+	a    *Analysis
+	s    Settings
+	opts []string
+	size string // "4K", "HD" or "SD"
+}
+
+// why records the reason for a choice.
+func (sel *selection) why(format string, args ...interface{}) {
+	sel.s.Reasons = append(sel.s.Reasons, fmt.Sprintf(format, args...))
+}
+
 // Select picks settings for an analysis.
 func Select(a *Analysis) Settings {
-	s := Settings{Encoder: encoder, EncoderPreset: encoderPresetDefault}
-	opts := []string{}
-	why := func(format string, args ...interface{}) {
-		s.Reasons = append(s.Reasons, fmt.Sprintf(format, args...))
-	}
-
+	sel := &selection{a: a, s: Settings{Encoder: encoder,
+		EncoderPreset: encoderPresetDefault}}
 	if a.Clip {
-		return selectClip(a, s)
+		return selectClip(a, sel.s)
 	}
+	sel.pictureSize()
+	sel.brightness()
+	sel.grain()
+	// High frame rates cost more bits per second of film.
+	if a.FPS > 30 {
+		sel.s.Quality += 1
+		sel.why("%.0f fps: CRF +1 (more frames share the detail)", a.FPS)
+	}
+	// Old interlaced DVDs need deinterlacing or they show combing.
+	if a.Interlaced {
+		sel.s.Deinterlace = true
+		sel.why("interlaced picture: deinterlace")
+	}
+	sel.colour()
+	if a.SubtitleError != "" {
+		sel.s.Reasons = append(sel.s.Reasons, "subtitles not read ("+a.SubtitleError+"): all kept, none shown by default")
+	} else {
+		chooseSubtitles(a, &sel.s)
+	}
+	sel.s.Options = strings.Join(sel.opts, ":")
+	sel.s.Class = className(a, sel.size)
+	return sel.s
+}
 
-	// Picture size sets the base quality.
-	size := "HD"
+// pictureSize sets the base quality from the picture size.
+func (sel *selection) pictureSize() {
+	a := sel.a
+	sel.size = "HD"
 	switch {
 	case a.Width >= 3000 || a.Height >= 1800:
-		size, s.Quality = "4K", crfUHD
+		sel.size, sel.s.Quality = "4K", crfUHD
 	case a.Width >= 1200 || a.Height >= 700:
-		s.Quality = crfHD
+		sel.s.Quality = crfHD
 	default:
-		size, s.Quality = "SD", crfSD
+		sel.size, sel.s.Quality = "SD", crfSD
 	}
-	why("%s picture (%dx%d): base quality CRF %.0f", size, a.Width, a.Height, s.Quality)
+	sel.why("%s picture (%dx%d): base quality CRF %.0f", sel.size, a.Width, a.Height, sel.s.Quality)
 	// Never upscale: the encode keeps the source's size.
-	s.MaxWidth, s.MaxHeight = a.Width, a.Height
+	sel.s.MaxWidth, sel.s.MaxHeight = a.Width, a.Height
+}
 
-	// Dark footage shows banding and blocking first: spend more bits.
+// brightness spends more bits on dark footage, which shows banding and
+// blocking first.
+func (sel *selection) brightness() {
+	a := sel.a
 	if a.Dark >= 0.35 || a.Luma < 0.15 {
-		s.Quality -= 2
-		opts = append(opts, "enable-variance-boost=1", "variance-boost-strength=3",
-			"variance-octile=4")
-		why("dark film (mean brightness %.0f%%, %.0f%% of samples dark): CRF -2 and stronger variance boost against banding",
+		sel.s.Quality -= 2
+		sel.opts = append(sel.opts, "enable-variance-boost=1",
+			"variance-boost-strength=3", "variance-octile=4")
+		sel.why("dark film (mean brightness %.0f%%, %.0f%% of samples dark): CRF -2 and stronger variance boost against banding",
 			a.Luma*100, a.Dark*100)
-	} else {
-		opts = append(opts, "enable-variance-boost=1", "variance-boost-strength=2")
-		why("normal brightness: standard variance boost")
+		return
 	}
+	sel.opts = append(sel.opts, "enable-variance-boost=1", "variance-boost-strength=2")
+	sel.why("normal brightness: standard variance boost")
+}
 
-	// Grain: measured, never assumed from the genre (stop-motion is shot on
-	// film, and digital animation often has grain added). The real grain is
-	// kept (no denoising) and grain synthesis tops up what the encoder
-	// smooths away; MatchGrain sets the level from trial encodes, this is
-	// the estimate used without them.
+// grain: measured, never assumed from the genre (stop-motion is shot on
+// film, and digital animation often has grain added). The real grain is
+// kept (no denoising) and grain synthesis tops up what the encoder
+// smooths away; MatchGrain sets the level from trial encodes, this is
+// the estimate used without them.
+func (sel *selection) grain() {
+	a := sel.a
 	if a.Animated {
-		why("animation: quality is not relaxed, flat gradients band easily")
+		sel.why("animation: quality is not relaxed, flat gradients band easily")
 	}
 	switch a.GrainLevel {
 	case GrainHeavy:
-		s.Quality--
-		why("heavy grain (%.1f/%.1f fine/coarse): CRF -1, grain eats bits the picture needs", a.Grain.Fine, a.Grain.Coarse)
+		sel.s.Quality--
+		sel.why("heavy grain (%.1f/%.1f fine/coarse): CRF -1, grain eats bits the picture needs", a.Grain.Fine, a.Grain.Coarse)
 	case GrainMedium:
-		why("medium grain (%.1f/%.1f fine/coarse)", a.Grain.Fine, a.Grain.Coarse)
+		sel.why("medium grain (%.1f/%.1f fine/coarse)", a.Grain.Fine, a.Grain.Coarse)
 	case GrainLight:
-		why("light grain (%.1f/%.1f fine/coarse)", a.Grain.Fine, a.Grain.Coarse)
+		sel.why("light grain (%.1f/%.1f fine/coarse)", a.Grain.Fine, a.Grain.Coarse)
 	default:
-		why("no grain (%.1f): no grain handling", a.Grain.Fine)
+		sel.why("no grain (%.1f): no grain handling", a.Grain.Fine)
 	}
 	if level := estimateGrainLevel(a.Grain.Fine); level > 0 {
-		opts = append(opts, grainOptions(level, false))
-		why("grain synthesis film-grain=%d (estimate from the grain measure)", level)
+		sel.opts = append(sel.opts, grainOptions(level, false))
+		sel.why("grain synthesis film-grain=%d (estimate from the grain measure)", level)
 	}
+}
 
-	// High frame rates cost more bits per second of film.
-	if a.FPS > 30 {
-		s.Quality += 1
-		why("%.0f fps: CRF +1 (more frames share the detail)", a.FPS)
-	}
-
-	// Old interlaced DVDs need deinterlacing or they show combing.
-	if a.Interlaced {
-		s.Deinterlace = true
-		why("interlaced picture: deinterlace")
-	}
-
-	switch a.Range {
+// colour notes how the picture's range is handled.
+func (sel *selection) colour() {
+	switch sel.a.Range {
 	case HDR10, HLG:
-		why("%s: 10-bit, colour metadata passed through", strings.ToUpper(a.Range))
+		sel.why("%s: 10-bit, colour metadata passed through", strings.ToUpper(sel.a.Range))
 	case DolbyVision:
-		why("Dolby Vision: the HDR10 base layer is kept; AV1 in HandBrake cannot carry the Dolby Vision layer")
+		sel.why("Dolby Vision: the HDR10 base layer is kept; AV1 in HandBrake cannot carry the Dolby Vision layer")
 	default:
-		why("SDR: 10-bit encode anyway, it avoids banding")
+		sel.why("SDR: 10-bit encode anyway, it avoids banding")
 	}
-
-	if a.SubtitleError != "" {
-		s.Reasons = append(s.Reasons, "subtitles not read ("+a.SubtitleError+"): all kept, none shown by default")
-	} else {
-		chooseSubtitles(a, &s)
-	}
-
-	s.Options = strings.Join(opts, ":")
-	s.Class = className(a, size)
-	return s
 }
 
 // estimateGrainLevel guesses the film-grain level that restores the
