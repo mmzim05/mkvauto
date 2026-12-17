@@ -11,18 +11,18 @@ was checked on an isolated headless instance.
 
 | Measure | Before | After |
 |---|---|---|
-| Go functions over 60 lines | 24 | 8 |
-| Longest Go function | 122 lines (`RipTitle`) | 89 lines (`MatchDetail`) |
+| Go functions over 60 lines | 24 | 4 |
+| Longest Go function | 122 lines (`RipTitle`) | 66 lines (`WriteDefaultConfig`) |
 | JS functions over 100 lines | 3 (405, 254, 106) | 2 (`renderRipCard` 106, `setupSettingsDialog` 102) |
 | Clones (jscpd, non-test code) | 6 (105 lines) | 0 Go, 0 CSS |
 | Unreachable functions (`deadcode`) | 7 | 2 (`profile/repack.go`, not mine) |
 | Exported names without a doc comment | 36 | 14 (interface methods: `Error`, `Write`, `Send*`) |
-| Packages without tests that hold logic | `detach`, `notify` | `notify` |
+| Packages without tests that hold logic | `detach`, `notify` | none (`wire` is two small helpers) |
 | `go vet`, `gofmt`, `go test -race` | clean | clean |
 
 Coverage after: `proc` 95%, `rescue` 84%, `detach` 79%, `tmdb` 75%,
 `sysstats` 74%, `library` 72%, `config` 72%, `encode` 68%, `makemkv` 66%,
-`profile` 45%, `worker` 42%, `subtitle` 35%, `disk` 36%, `app` 33%,
+`profile` 45%, `worker` 44%, `subtitle` 35%, `disk` 36%, `app` 33%,
 `update` 31%, `setup` 30%, `network` 23%, the `main` package 5%.
 
 ## Findings fixed
@@ -58,7 +58,7 @@ Coverage after: `proc` 95%, `rescue` 84%, `detach` 79%, `tmdb` 75%,
    named: `App.Startup`, `lookupMovie`, `makemkv.RipTitle` and `ScanDisc`,
    `Worker.encodeItem`, `HandBrake.follow`, `tryGrainTable`, `MatchGrain`,
    `Select`, `chooseSubtitles`, `Report`, `ParseInfo`, `network.mount`,
-   `Archive.Movies`, `worker.runJob`, `main`/`addFileToQueue`,
+   `Archive.Movies`, `worker.runJob` and `download`, `MatchDetail`, `analyze`, `GetWorkers`, `main`/`addFileToQueue`,
    `setupControls`, `setupEvents`. Two helpers that were buried in them are
    now tested directly: answering `gio mount` prompts and sorting its
    failures.
@@ -72,7 +72,7 @@ Coverage after: `proc` 95%, `rescue` 84%, `detach` 79%, `tmdb` 75%,
 
 | Finding | Why it stays |
 |---|---|
-| 8 Go functions of 60 to 89 lines: `MatchDetail`, `analyze`, `WriteDefaultConfig`, `subtitle.Convert`, `network.mount`, `drawRLE`, `worker.download`, `App.GetWorkers` | Each is one loop with little shared state; splitting them is possible but gains little. `MatchDetail` is the one worth doing next. |
+| 4 Go functions of 61 to 66 lines: `WriteDefaultConfig`, `subtitle.Convert`, `network.mount`, `drawRLE` | Each is one pass with little shared state; splitting gains little. |
 | `renderRipCard` (106 lines), `setupSettingsDialog` (102), `setupMovieDialogs` (94), `setupDriveEvents` (94), `renderQueueCard` (89) | The page has no tests; splitting render functions without them is risky. See question 1. |
 | `frontend/app.js` is one 4,350-line module with 150 functions and one shared `state` | Needs a design decision (question 1). |
 | `internal/app` imports 15 packages and holds `App` with 47 fields (`app.go` 960 lines, `cluster.go` 1,150) | Needs a design decision (question 2). |
