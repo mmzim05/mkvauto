@@ -3309,10 +3309,12 @@ function selectPreset(dtype, filename) {
 
 // ---- Event handlers from Go ----
 
-function setupEvents() {
-  const on = (name, fn) => rt()?.EventsOn?.(name, fn);
+// Listens for an event from the backend.
+const onEvent = (name, fn) => rt()?.EventsOn?.(name, fn);
 
-  on('disc:detected', ({ driveID }) => {
+// What happens to the discs in the drives and their rips.
+function setupDriveEvents() {
+  onEvent('disc:detected', ({ driveID }) => {
     // A new disc starts clean: the last disc's failure no longer applies.
     const card = getDriveCard(driveID);
     card.errorText = '';
@@ -3320,13 +3322,13 @@ function setupEvents() {
     renderDrives();
   });
 
-  on('status', ({ driveID, status }) => {
+  onEvent('status', ({ driveID, status }) => {
     const card = getDriveCard(driveID);
     card.statusText = status;
     renderDrives();
   });
 
-  on('scan:complete', ({ driveID, discName, discType }) => {
+  onEvent('scan:complete', ({ driveID, discName, discType }) => {
     const card = getDriveCard(driveID);
     card.state = 'ripping';
     card.discName = discName;
@@ -3338,14 +3340,14 @@ function setupEvents() {
     renderDrives();
   });
 
-  on('title:select', ({ driveID, titles }) => {
+  onEvent('title:select', ({ driveID, titles }) => {
     const card = getDriveCard(driveID);
     card.state = 'disc-type-select';
     renderDrives();
     openTitleSelectModal(driveID, titles);
   });
 
-  on(
+  onEvent(
     'rip:progress',
     ({ driveID, progress, currentTitle, totalTitles, titleName }) => {
       const card = getDriveCard(driveID);
@@ -3358,7 +3360,7 @@ function setupEvents() {
     }
   );
 
-  on('rip:complete', ({ driveID }) => {
+  onEvent('rip:complete', ({ driveID }) => {
     const card = getDriveCard(driveID);
     card.state = 'complete';
     card.progress = 100;
@@ -3382,7 +3384,7 @@ function setupEvents() {
     }, 5000);
   });
 
-  on('error', ({ driveID, error }) => {
+  onEvent('error', ({ driveID, error }) => {
     if (driveID) {
       const card = getDriveCard(driveID);
       card.state = 'error';
@@ -3393,7 +3395,7 @@ function setupEvents() {
     }
   });
 
-  on('recovery:update', info => {
+  onEvent('recovery:update', info => {
     const at = state.recoveries.findIndex(r => r.id === info.id);
     if (info.removed) {
       state.recoveries = state.recoveries.filter(r => r.id !== info.id);
@@ -3404,23 +3406,26 @@ function setupEvents() {
     }
     renderDrives();
   });
+}
 
-  on('update:state', renderUpdate);
+// Encodes, queue, workers, updates and the target drive.
+function setupWorkEvents() {
+  onEvent('update:state', renderUpdate);
 
-  on('power:update', ({ action }) => {
+  onEvent('power:update', ({ action }) => {
     showWhenDone(action);
     stopPowerCountdown();
   });
 
-  on('power:pending', ({ action, seconds }) => {
+  onEvent('power:pending', ({ action, seconds }) => {
     startPowerCountdown(action, seconds);
   });
 
-  on('workers:update', () => {
+  onEvent('workers:update', () => {
     refreshWorkers();
   });
 
-  on('encode:progress', ({ itemID, progress, stage }) => {
+  onEvent('encode:progress', ({ itemID, progress, stage }) => {
     const item = state.queue.find(i => i.id === itemID);
     if (item) {
       item.progress = progress;
@@ -3436,71 +3441,74 @@ function setupEvents() {
     }
   });
 
-  on('encode:complete', () => {
+  onEvent('encode:complete', () => {
     refreshQueue();
     refreshStorage();
   });
 
-  on('vision:update', refreshVisionModel);
-  on('queue:update', () => {
+  onEvent('vision:update', refreshVisionModel);
+  onEvent('queue:update', () => {
     refreshQueue();
   });
 
-  on('drive:movie', ({ driveID, title }) => {
+  onEvent('drive:movie', ({ driveID, title }) => {
     getDriveCard(driveID).movieTitle = title;
     renderDrives();
   });
 
-  on('drive:artwork', ({ driveID, artwork }) => {
+  onEvent('drive:artwork', ({ driveID, artwork }) => {
     getDriveCard(driveID).artwork = artwork;
     renderDrives();
   });
 
-  on('archive:update', showArchiveStatus);
-  on('archive:changed', () => {
+  onEvent('archive:update', showArchiveStatus);
+  onEvent('archive:changed', () => {
     if (view.page === 'archive') refreshArchiveMovies();
   });
-  on('rips:update', () => {
+  onEvent('rips:update', () => {
     refreshRips();
   });
 
-  on('log', ({ line, source }) => {
+  onEvent('log', ({ line, source }) => {
     appendLog(line, source || '');
   });
 
-  on('drive:paused', ({ driveID, paused }) => {
+  onEvent('drive:paused', ({ driveID, paused }) => {
     getDriveCard(driveID).paused = paused;
     renderDrives();
   });
 
-  on('encode:paused', ({ paused }) => {
+  onEvent('encode:paused', ({ paused }) => {
     state.encodePaused = paused;
     refreshWorkers(); // the local worker card shows this pause too
   });
 
-  on('all:paused', ({ paused }) => {
+  onEvent('all:paused', ({ paused }) => {
     state.allPaused = paused;
     renderPauseAll();
   });
+}
 
-  on('send:exists', ({ movie, existing, seconds }) => {
+// Questions from the backend, and fatal errors.
+function setupPromptEvents() {
+  onEvent('send:exists', ({ movie, existing, seconds }) => {
     openSendExistsModal(movie, existing);
     startCountdown('send:exists', seconds);
   });
 
-  on('rip:exists', ({ driveID, discName, files, seconds }) => {
+  onEvent('rip:exists', ({ driveID, discName, files, seconds }) => {
     openRipExistsModal(driveID, discName, files || []);
     startCountdown('rip:exists', seconds);
   });
 
   // The drive was unplugged: its card goes.
-  on('drive:removed', ({ driveID }) => {
+  onEvent('drive:removed', ({ driveID }) => {
     delete state.drives[driveID];
     renderDrives();
   });
 
   // The backend stopped everything for this drive (e.g. rip cancelled).
-  on('drive:reset', ({ driveID, status }) => {
+  onEvent('drive:reset', ({ driveID, status }) => {
     resetDriveCard(driveID, status);
     // A question about this drive is moot now.
     if (state.promptDrive === driveID && state.promptEvent) {
@@ -3509,30 +3517,30 @@ function setupEvents() {
     }
   });
 
-  on('rip:skipped', ({ driveID, status }) => {
+  onEvent('rip:skipped', ({ driveID, status }) => {
     const card = getDriveCard(driveID);
     card.state = 'complete';
     card.statusText = status;
     renderDrives();
   });
 
-  on('tmdb:select', ({ driveID, discName, candidates, query, seconds }) => {
+  onEvent('tmdb:select', ({ driveID, discName, candidates, query, seconds }) => {
     openTMDBSelectModal(driveID, discName, candidates || [], query);
     startCountdown('tmdb:select', seconds);
   });
 
-  on('artwork:select', ({ driveID, title, posters, backdrops, seconds }) => {
+  onEvent('artwork:select', ({ driveID, title, posters, backdrops, seconds }) => {
     openArtworkSelectModal(driveID, title, posters, backdrops);
     startCountdown('artwork:select', seconds);
   });
 
   // Someone (here or in another window) started using the dialog.
-  on('prompt:held', ({ event, seconds }) => {
+  onEvent('prompt:held', ({ event, seconds }) => {
     if (countdown.event === event) holdCountdown(seconds);
   });
 
   // The backend stopped waiting (timeout or cancelled rip).
-  on('prompt:expired', ({ event }) => {
+  onEvent('prompt:expired', ({ event }) => {
     if (countdown.event === event) stopCountdown();
     if (state.promptEvent === event) {
       state.promptEvent = null;
@@ -3540,7 +3548,7 @@ function setupEvents() {
     }
   });
 
-  on('keydb:needed', ({ driveID, sourceURL }) => {
+  onEvent('keydb:needed', ({ driveID, sourceURL }) => {
     showKeyDBBanner(
       `MakeMKV has no decryption key for the disc in ${
         driveID
@@ -3549,19 +3557,25 @@ function setupEvents() {
     );
   });
 
-  on('license:needed', () => {
+  onEvent('license:needed', () => {
     openLicenseModal(true);
   });
 
-  on('license:activated', () => {
+  onEvent('license:activated', () => {
     hideModal();
     appendLog('MakeMKV license activated.');
   });
 
-  on('fatal-error', ({ error }) => {
+  onEvent('fatal-error', ({ error }) => {
     appendLog('FATAL: ' + error);
     alert('Fatal error: ' + error);
   });
+}
+
+function setupEvents() {
+  setupDriveEvents();
+  setupWorkEvents();
+  setupPromptEvents();
 }
 
 let queueRequest = 0;
@@ -3654,7 +3668,8 @@ function subtitleLanguages() {
 
 // ---- Wiring UI controls ----
 
-function setupControls() {
+// Reload and Escape keys.
+function setupPageKeys() {
   // F5 / Ctrl+R reload the page in the desktop window too, which picks up
   // page changes when the files come from MKVAUTO_WEB_DIR.
   window.addEventListener('keydown', e => {
@@ -3668,7 +3683,10 @@ function setupControls() {
   });
 
   // Title list uses pointerdown on each item directly — no delegation needed
+}
 
+// The header, the card icons and the log dialog.
+function setupHeaderControls() {
   // Header buttons
   setupPromptHold();
   document
@@ -3716,7 +3734,10 @@ function setupControls() {
     .addEventListener('click', hideModal);
 
   setupQueueDrag();
+}
 
+// Board sort, view and legend.
+function setupBoardView() {
   // Board view: sort, card / list / details, card size.
   document.getElementById('board-legend').addEventListener('click', e => {
     const chip = e.target.closest('[data-stage]');
@@ -3741,6 +3762,10 @@ function setupControls() {
     saveView();
     renderBoard();
   });
+}
+
+// Page tabs, worker and update buttons, When all done.
+function setupPageControls() {
   document.querySelectorAll('#page-tabs [role="tab"]').forEach(tab =>
     tab.addEventListener('click', () => {
       view.page = tab.dataset.page;
@@ -3776,7 +3801,10 @@ function setupControls() {
     // Skipping keeps the preselected (top-rated) artwork.
     document.getElementById('btn-confirm-artwork').click();
   });
+}
 
+// Title, movie and artwork questions and the edit dialog.
+function setupMovieDialogs() {
   // Title selection modal
   document.getElementById('btn-select-all').addEventListener('click', () => {
     state.pendingTitles.forEach(t => (t.selected = true));
@@ -3869,7 +3897,10 @@ function setupControls() {
         renderArtworkOptions(kind);
       });
   }
+}
 
+// The key database upload and the license key.
+function setupLicenseDialogs() {
   const keyDBInput = document.getElementById('keydb-input');
   keyDBInput.addEventListener('change', () => {
     uploadKeyDB(keyDBInput.files[0]);
@@ -3914,7 +3945,10 @@ function setupControls() {
   document
     .getElementById('btn-cancel-license')
     .addEventListener('click', hideModal);
+}
 
+// The settings dialog.
+function setupSettingsDialog() {
   // Settings modal
   document
     .getElementById('btn-save-settings')
@@ -4015,7 +4049,10 @@ function setupControls() {
     .addEventListener('click', hideModal);
   setupVisionControls();
   setupSettingsTabs();
+}
 
+// The preset manager.
+function setupPresetManager() {
   // Preset manager
   document
     .getElementById('btn-close-presets')
@@ -4058,6 +4095,17 @@ function setupControls() {
         appendLog('Error saving presets dir: ' + e);
       }
     });
+}
+
+function setupControls() {
+  setupPageKeys();
+  setupHeaderControls();
+  setupBoardView();
+  setupPageControls();
+  setupMovieDialogs();
+  setupLicenseDialogs();
+  setupSettingsDialog();
+  setupPresetManager();
 }
 
 function openSettingsModal() {
