@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -49,5 +50,47 @@ func TestParseModTimes(t *testing.T) {
 	want := time.Unix(1772723022, 326562000)
 	if len(times) != 1 || !times["Wreck-It Ralph (2012)"].Equal(want) {
 		t.Fatalf("got %v", times)
+	}
+}
+
+func TestLoginAnswersGioMountsQuestions(t *testing.T) {
+	login := &Login{User: "mike", Domain: "HOME", Password: "pw"}
+	passwords := 0
+	for kind, want := range map[string]string{"User": "mike", "Domain": "HOME", "Password": "pw"} {
+		if got, ok := answerPrompt(kind, "", login, &passwords); !ok || got != want {
+			t.Errorf("%s: %q, %v; want %q", kind, got, ok, want)
+		}
+	}
+	if _, ok := answerPrompt("Password", "", login, &passwords); ok {
+		t.Error("answered a second password question: the server refused the first")
+	}
+}
+
+func TestWithoutALoginTheUserQuestionIsRefused(t *testing.T) {
+	passwords := 0
+	if _, ok := answerPrompt("User", "", nil, &passwords); ok {
+		t.Error("answered the user question with no login")
+	}
+	if got, ok := answerPrompt("Domain", "", nil, &passwords); !ok || got != "" {
+		t.Errorf("domain: %q, %v; want an empty answer", got, ok)
+	}
+}
+
+func TestMountFailuresAreSortedByWhatTheServerSaid(t *testing.T) {
+	var loginErr *LoginError
+	err := mountFailure("smb://nas/x", "nas", "Failed: Anonymous access denied", nil)
+	if !errors.As(err, &loginErr) || loginErr.Refused {
+		t.Errorf("anonymous refusal: %v; want a login needed", err)
+	}
+	err = mountFailure("smb://nas/x", "nas", "Login incorrect", &Login{})
+	if !errors.As(err, &loginErr) || !loginErr.Refused {
+		t.Errorf("bad password: %v; want a refused login", err)
+	}
+	if err := mountFailure("smb://nas/x", "nas", "Location is already mounted", nil); err != nil {
+		t.Errorf("already mounted: %v; want none", err)
+	}
+	if err := mountFailure("smb://nas/x", "nas", "no route to host", nil); err == nil ||
+		errors.As(err, &loginErr) {
+		t.Errorf("other failure: %v; want a plain error", err)
 	}
 }

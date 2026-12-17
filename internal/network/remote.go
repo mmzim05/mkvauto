@@ -247,26 +247,8 @@ func mount(address, server string, login *Login) error {
 		n, readErr := buffered.Read(chunk)
 		output.Write(chunk[:n])
 		if match := gioPrompt.FindStringSubmatch(output.String()); match != nil {
-			answer, ok := "", true
-			switch match[1] {
-			case "User":
-				ok = login != nil
-				if ok {
-					answer = login.User
-				}
-			case "Domain":
-				if login != nil {
-					answer = login.Domain
-				}
-			case "Password":
-				passwords++
-				ok = login != nil && passwords == 1
-				if login != nil {
-					answer = login.Password
-				}
-			case "Choice":
-				answer, ok = connectAnyway(output.String())
-			}
+			answer, ok := answerPrompt(match[1], output.String(), login,
+				&passwords)
 			if !ok {
 				loginErr = &LoginError{Server: server, Refused: passwords > 1}
 				stdin.Close()
@@ -290,19 +272,55 @@ func mount(address, server string, login *Login) error {
 		if ctx.Err() == context.DeadlineExceeded {
 			text = "no answer from " + server
 		}
-		lower := strings.ToLower(text)
-		if strings.Contains(lower, "already mounted") {
-			return nil
-		}
-		// Refused as anonymous (SMB says so; others deny the login).
-		if strings.Contains(lower, "anonymous access denied") ||
-			strings.Contains(lower, "login incorrect") ||
-			strings.Contains(lower, "permission denied") && login == nil {
-			return &LoginError{Server: server, Refused: login != nil}
-		}
-		return fmt.Errorf("mount %s: %s", address, text)
+		return mountFailure(address, server, text, login)
 	}
 	return nil
+}
+
+// answerPrompt answers one question of gio mount (kind: User, Domain,
+// Password or Choice; output is what it printed). ok is false when the
+// login cannot answer it: none was given, or the password was asked for
+// again, so the server refused it. passwords counts the password questions
+// so far.
+func answerPrompt(kind, output string, login *Login, passwords *int) (answer string, ok bool) {
+	switch kind {
+	case "User":
+		if login == nil {
+			return "", false
+		}
+		return login.User, true
+	case "Domain":
+		if login == nil {
+			return "", true
+		}
+		return login.Domain, true
+	case "Password":
+		*passwords++
+		if login == nil || *passwords > 1 {
+			return "", false
+		}
+		return login.Password, true
+	case "Choice":
+		return connectAnyway(output)
+	}
+	return "", true
+}
+
+// mountFailure is the error for a gio mount that failed with text: nil
+// when the volume was mounted already, a LoginError when the server wants
+// a login or refused it.
+func mountFailure(address, server, text string, login *Login) error {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "already mounted") {
+		return nil
+	}
+	// Refused as anonymous (SMB says so; others deny the login).
+	if strings.Contains(lower, "anonymous access denied") ||
+		strings.Contains(lower, "login incorrect") ||
+		strings.Contains(lower, "permission denied") && login == nil {
+		return &LoginError{Server: server, Refused: login != nil}
+	}
+	return fmt.Errorf("mount %s: %s", address, text)
 }
 
 // connectAnyway answers a question gio mount asks with its "… Anyway"
