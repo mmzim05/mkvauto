@@ -3,24 +3,26 @@ package app
 import (
 	"context"
 	"testing"
+
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
 func TestLogStoreKeepsLinesPerSource(t *testing.T) {
-	logs := newLogStore()
-	logs.add("[/dev/sr0] Scan: Opening Blu-ray disc")
-	logs.add("[encode:abc] Encoding: task 1 of 1, 5%")
-	logs.add("Settings saved")
-	if got := logs.lines("/dev/sr0"); len(got) != 1 {
+	store := newLogStore()
+	store.add(logs.Infof("/dev/sr0", "Scan: Opening Blu-ray disc"))
+	store.add(logs.Infof("encode:abc", "Encoding: task 1 of 1, 5%%"))
+	store.add(logs.Infof("", "Settings saved"))
+	if got := store.lines("/dev/sr0"); len(got) != 1 {
 		t.Errorf("drive log = %v, want its one line", got)
 	}
-	if got := logs.lines("encode:abc"); len(got) != 1 {
+	if got := store.lines("encode:abc"); len(got) != 1 {
 		t.Errorf("encode log = %v, want its one line", got)
 	}
-	if got := logs.lines(""); len(got) != 3 {
+	if got := store.lines(""); len(got) != 3 {
 		t.Errorf("all logs = %v, want 3 lines", got)
 	}
-	logs.reset("/dev/sr0")
-	if got := logs.lines("/dev/sr0"); len(got) != 0 {
+	store.reset("/dev/sr0")
+	if got := store.lines("/dev/sr0"); len(got) != 0 {
 		t.Errorf("drive log after reset = %v, want empty", got)
 	}
 }

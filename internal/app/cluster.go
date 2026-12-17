@@ -35,6 +35,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
@@ -525,7 +526,7 @@ func (a *App) noteVersion(r *http.Request, worker *workerRecord) string {
 		next = w.UpdateTo
 	})
 	if failed != "" {
-		a.recordLog(fmt.Sprintf("worker %s could not update: %s", worker.Name, failed))
+		a.recordLog(logs.Errorf("", "worker %s could not update: %s", worker.Name, failed))
 	}
 	a.emit("workers:update", map[string]interface{}{})
 	return next
@@ -660,9 +661,9 @@ func (a *App) serveWorkers(ctx context.Context, addr string) {
 		srv.Close()
 	}()
 	go a.reapLeases(ctx)
-	a.recordLog(fmt.Sprintf("Encode workers can connect on %s", addr))
+	a.recordLog(logs.Infof("", "Encode workers can connect on %s", addr))
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		a.recordLog(fmt.Sprintf("Worker API stopped: %v", err))
+		a.recordLog(logs.Errorf("", "Worker API stopped: %v", err))
 	}
 }
 
@@ -691,8 +692,7 @@ func (a *App) reapLeases(ctx context.Context) {
 		case <-ticker.C:
 			for _, item := range a.queue.ReapExpired(time.Now()) {
 				os.Remove(partPath(item))
-				a.recordLog(fmt.Sprintf("[encode:%s] %s stopped checking in; %s is back in the queue",
-					item.ID, item.WorkerName, item.TitleName))
+				a.recordLog(logs.Errorf("encode:"+item.ID, "%s stopped checking in; %s is back in the queue", item.WorkerName, item.TitleName))
 				a.emit("queue:update", map[string]interface{}{})
 			}
 		}
@@ -733,7 +733,7 @@ func (a *App) handleJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	a.recordLog(fmt.Sprintf("Encode worker %q joined", record.Name))
+	a.recordLog(logs.Infof("", "Encode worker %q joined", record.Name))
 	a.emit("workers:update", map[string]interface{}{})
 	writeJSON(w, http.StatusOK, map[string]string{"id": record.ID, "token": token})
 }
@@ -819,7 +819,7 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 			// A job that cannot be encoded anywhere fails here instead of
 			// bouncing between workers.
 			a.queue.FinishRemote(item.ID, worker.ID, err)
-			a.recordLog(fmt.Sprintf("[encode:%s] %v", item.ID, err))
+			a.recordLog(logs.Infof("encode:"+item.ID, "%v", err))
 			a.emit("queue:update", map[string]interface{}{})
 			continue
 		}
@@ -828,7 +828,7 @@ func (a *App) handleClaim(w http.ResponseWriter, r *http.Request, worker *worker
 		if job.Kind == wire.JobDetect {
 			took = "detects the settings of"
 		}
-		a.recordLog(fmt.Sprintf("[encode:%s] %s %s %s", item.ID, worker.Name, took, job.Title))
+		a.recordLog(logs.Infof("encode:"+item.ID, "%s %s %s", worker.Name, took, job.Title))
 		a.emit("queue:update", map[string]interface{}{})
 		writeJSON(w, http.StatusOK, job)
 		return
@@ -992,7 +992,7 @@ func (a *App) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *wo
 	}
 	if req.Step != "" {
 		if a.queue.SetAnalysisStep(id, req.Step, req.Progress) {
-			a.recordLog(fmt.Sprintf("[encode:%s] %s: %s", id, worker.Name, req.Step))
+			a.recordLog(logs.Infof("encode:"+id, "%s: %s", worker.Name, req.Step))
 			a.emit("queue:update", map[string]interface{}{})
 		}
 	}
@@ -1105,8 +1105,7 @@ func (a *App) handleComplete(w http.ResponseWriter, r *http.Request, worker *wor
 		http.Error(w, err.Error(), http.StatusGone)
 		return
 	}
-	a.recordLog(fmt.Sprintf("[encode:%s] %s finished %s (%d MB, checksum ok)",
-		item.ID, worker.Name, filepath.Base(item.DestPath), size>>20))
+	a.recordLog(logs.Infof("encode:"+item.ID, "%s finished %s (%d MB, checksum ok)", worker.Name, filepath.Base(item.DestPath), size>>20))
 	a.notifier.SendEncodeComplete(item.TitleName, item.DiscType.String())
 	a.emit("queue:update", map[string]interface{}{})
 	a.encodeFinished(item.ID)
@@ -1124,14 +1123,13 @@ func (a *App) handleFail(w http.ResponseWriter, r *http.Request, worker *workerR
 		req.Error = "encode failed on " + worker.Name
 	}
 	if err := os.Remove(partPath(item)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		a.recordLog(fmt.Sprintf("[encode:%s] could not remove the partial upload: %v",
-			item.ID, err))
+		a.recordLog(logs.Errorf("encode:"+item.ID, "could not remove the partial upload: %v", err))
 	}
 	if err := a.queue.FinishRemote(item.ID, worker.ID, errors.New(req.Error)); err != nil {
 		http.Error(w, err.Error(), http.StatusGone)
 		return
 	}
-	a.recordLog(fmt.Sprintf("[encode:%s] %s failed: %s", item.ID, worker.Name, req.Error))
+	a.recordLog(logs.Errorf("encode:"+item.ID, "%s failed: %s", worker.Name, req.Error))
 	a.notifier.SendError("Encode", req.Error)
 	a.emit("queue:update", map[string]interface{}{})
 	w.WriteHeader(http.StatusNoContent)
@@ -1144,7 +1142,7 @@ func (a *App) handleRelease(w http.ResponseWriter, r *http.Request, worker *work
 	}
 	os.Remove(partPath(item))
 	a.queue.Release(item.ID, worker.ID)
-	a.recordLog(fmt.Sprintf("[encode:%s] %s gave back %s", item.ID, worker.Name, item.TitleName))
+	a.recordLog(logs.Infof("encode:"+item.ID, "%s gave back %s", worker.Name, item.TitleName))
 	a.emit("queue:update", map[string]interface{}{})
 	w.WriteHeader(http.StatusNoContent)
 }

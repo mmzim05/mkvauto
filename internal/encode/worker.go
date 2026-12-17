@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
 type WorkerControl int
@@ -29,7 +31,7 @@ type Worker struct {
 	handbrake           *HandBrake
 	progressCh          chan<- ProgressUpdate
 	controlCh           <-chan WorkerControl
-	logCh               chan<- string
+	logCh               chan<- logs.Entry
 	paused              bool
 	shouldDeleteCurrent bool
 	// TakeJobs, when set, says whether to start the next queued item by
@@ -48,7 +50,7 @@ type Worker struct {
 }
 
 // NewWorker is an encoder that takes items from queue and runs them with handbrake.
-func NewWorker(queue *Queue, handbrake *HandBrake, progressCh chan<- ProgressUpdate, controlCh <-chan WorkerControl, logCh chan<- string) *Worker {
+func NewWorker(queue *Queue, handbrake *HandBrake, progressCh chan<- ProgressUpdate, controlCh <-chan WorkerControl, logCh chan<- logs.Entry) *Worker {
 	return &Worker{
 		queue:      queue,
 		handbrake:  handbrake,
@@ -130,7 +132,7 @@ func (w *Worker) handleControl(ctrl WorkerControl) {
 // encodeFunc runs an encode: HandBrake.Encode, or Adopt for one an
 // earlier session left running.
 type encodeFunc func(ctx context.Context, item *QueueItem,
-	progressCh chan<- float64, logCh chan<- string) error
+	progressCh chan<- float64, logCh chan<- logs.Entry) error
 
 // encodeItem encodes a single item, already marked encoding.
 func (w *Worker) encodeItem(ctx context.Context, item *QueueItem, run encodeFunc) {
@@ -139,12 +141,10 @@ func (w *Worker) encodeItem(ctx context.Context, item *QueueItem, run encodeFunc
 
 	progressCh := make(chan float64, 10)
 	forwardDone := w.forwardProgress(item.ID, progressCh)
-	itemLog, stopLog := w.tagLog(item.ID)
-	defer stopLog()
 
 	encodeDone := make(chan error, 1)
 	go func() {
-		encodeDone <- run(ctx, item, progressCh, itemLog)
+		encodeDone <- run(ctx, item, progressCh, w.logCh)
 	}()
 	// Control commands are handled while the encode runs.
 	var err error
@@ -176,26 +176,6 @@ func (w *Worker) forwardProgress(id string, progressCh <-chan float64) <-chan st
 	return done
 }
 
-// tagLog returns the channel HandBrake's log lines go to, tagged with the
-// item so its card can show them, and the function that ends it.
-func (w *Worker) tagLog(id string) (lines chan<- string, stop func()) {
-	if w.logCh == nil {
-		return w.logCh, func() {}
-	}
-	tagged := make(chan string, 100)
-	forwarded := make(chan struct{})
-	go func() {
-		defer close(forwarded)
-		for line := range tagged {
-			w.logCh <- fmt.Sprintf("[encode:%s] %s", id, line)
-		}
-	}()
-	return tagged, func() {
-		close(tagged)
-		<-forwarded
-	}
-}
-
 // finishItem records how the item's encode ended.
 func (w *Worker) finishItem(ctx context.Context, item *QueueItem, err error) {
 	switch {
@@ -204,13 +184,13 @@ func (w *Worker) finishItem(ctx context.Context, item *QueueItem, err error) {
 		// was left running, else starts it over.
 	case errors.Is(err, ErrNotRunning):
 		if err := w.queue.Requeue(item.ID); err != nil {
-			w.log(item.ID, "Requeue: %v", err)
+			w.log(logs.Error, item.ID, "Requeue: %v", err)
 		}
 	case errors.Is(err, ErrKilled):
 		w.finishKilled(item)
 	case err != nil:
 		w.queue.Fail(item.ID, err)
-		w.log(item.ID, "Encoding failed: %v", err)
+		w.log(logs.Error, item.ID, "Encoding failed: %v", err)
 	default:
 		w.queue.Complete(item.ID)
 		if w.Finished != nil {
@@ -224,19 +204,19 @@ func (w *Worker) finishItem(ctx context.Context, item *QueueItem, err error) {
 func (w *Worker) finishKilled(item *QueueItem) {
 	if w.shouldDeleteCurrent {
 		w.queue.Remove(item.ID)
-		w.log(item.ID, "Encoding cancelled and removed: %s", item.TitleName)
+		w.log(logs.Info, item.ID, "Encoding cancelled and removed: %s", item.TitleName)
 		w.shouldDeleteCurrent = false
 		return
 	}
 	if err := w.queue.Stop(item.ID); err != nil {
-		w.log(item.ID, "Requeue stopped encode: %v", err)
+		w.log(logs.Error, item.ID, "Requeue stopped encode: %v", err)
 	}
-	w.log(item.ID, "Encoding stopped, queued on hold: %s", item.TitleName)
+	w.log(logs.Info, item.ID, "Encoding stopped, queued on hold: %s", item.TitleName)
 }
 
 // log adds a line about an item's encode to the log, if it is kept.
-func (w *Worker) log(id, format string, args ...interface{}) {
+func (w *Worker) log(level logs.Level, id, format string, args ...interface{}) {
 	if w.logCh != nil {
-		w.logCh <- fmt.Sprintf("[encode:%s] ", id) + fmt.Sprintf(format, args...)
+		w.logCh <- logs.New("encode:"+id, level, format, args...)
 	}
 }

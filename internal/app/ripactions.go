@@ -13,6 +13,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/tmdb"
 )
@@ -191,7 +192,7 @@ func (a *App) setRipMovie(id string, movieID int,
 	}
 	if _, err := client.DownloadArtwork(info, a.lib().Dir(renamed.ID), cover,
 		backdrop); err != nil {
-		a.recordLog(fmt.Sprintf("Some artwork for %s failed: %v", renamed.ID, err))
+		a.recordLog(logs.Errorf("", "Some artwork for %s failed: %v", renamed.ID, err))
 	}
 	renamed, err = a.lib().Get(renamed.ID)
 	if err != nil {

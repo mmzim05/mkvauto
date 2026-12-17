@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/update"
 )
 
@@ -174,10 +175,10 @@ func (a *App) InstallUpdate() error {
 			s.Status = "installed"
 		})
 		if err != nil {
-			a.recordLog("Update to " + state.Version + " failed: " + err.Error())
+			a.recordLog(logs.Errorf("", "Update to %s failed: %v", state.Version, err))
 			return
 		}
-		a.recordLog("Update " + state.Version + " installed; it runs from the next start")
+		a.recordLog(logs.Infof("", "Update %s installed; it runs from the next start", state.Version))
 	}()
 	return nil
 }
@@ -193,7 +194,7 @@ func (a *App) RestartForUpdate(ctx context.Context) error {
 		return nil
 	}
 	a.emit("update:state", a.GetUpdate())
-	a.recordLog("Restarting for the update once the running work is done")
+	a.recordLog(logs.Infof("", "Restarting for the update once the running work is done"))
 	go func() {
 		ticker := time.NewTicker(restartPoll)
 		defer ticker.Stop()
@@ -262,7 +263,7 @@ func (a *App) restartNow() {
 		encoder.Detach()
 	}
 	if err := startAfterExit(); err != nil {
-		a.recordLog("Could not restart for the update: " + err.Error())
+		a.recordLog(logs.Errorf("", "Could not restart for the update: %v", err))
 		a.update.restarting.Store(false)
 		a.emit("update:state", a.GetUpdate())
 		return

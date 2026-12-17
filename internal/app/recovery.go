@@ -15,6 +15,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/rescue"
 )
 
@@ -199,14 +200,12 @@ func (a *App) offerRecovery(record *RecoveryRecord) {
 // autoRecover starts the recovery an offer stands for. When it cannot
 // start (no room, no tools) the offer stays, with the reason on its card.
 func (a *App) autoRecover(record *RecoveryRecord) {
-	a.recordLog(fmt.Sprintf("[%s] Recovering the damaged disc automatically",
-		record.Device))
+	a.recordLog(logs.Infof(record.Device, "Recovering the damaged disc automatically"))
 	err := a.StartRecovery(record.Device)
 	if err == nil {
 		return
 	}
-	a.recordLog(fmt.Sprintf("[%s] Automatic recovery did not start: %v",
-		record.Device, err))
+	a.recordLog(logs.Infof(record.Device, "Automatic recovery did not start: %v", err))
 	a.offersMu.Lock()
 	record.Error = err.Error()
 	a.offersMu.Unlock()
@@ -282,7 +281,7 @@ func (a *App) launchRecovery(record *RecoveryRecord, plan rescue.Plan) error {
 	if err := a.recoveries.save(); err != nil {
 		return fmt.Errorf("save the recovery: %w", err)
 	}
-	a.recordLog(fmt.Sprintf("Recovering %s from %s", record.DiscName, record.Device))
+	a.recordLog(logs.Infof("", "Recovering %s from %s", record.DiscName, record.Device))
 	go a.followRecovery(a.runCtx(), record.ID)
 	return nil
 }
@@ -352,15 +351,14 @@ func (a *App) finishRecovery(id string, processErr error) {
 	if err == nil {
 		var movie library.Movie
 		if movie, err = a.fileRecovered(record, result); err == nil {
-			a.recordLog(fmt.Sprintf("Recovered %s: %.0f s of the film is lost",
-				movie.ID, result.Gaps.Lost))
+			a.recordLog(logs.Infof("", "Recovered %s: %.0f s of the film is lost", movie.ID, result.Gaps.Lost))
 			a.setRecovery(id, recoveryFiled, "", movie.ID)
 			a.ejectDisc(record.Device)
 			a.emit("rips:update", map[string]interface{}{})
 			return
 		}
 	}
-	a.recordLog(fmt.Sprintf("Recovery of %s failed: %v", record.DiscName, err))
+	a.recordLog(logs.Errorf("", "Recovery of %s failed: %v", record.DiscName, err))
 	a.notifier.SendError("Disc Recovery", err.Error())
 	a.setRecovery(id, recoveryFailed, err.Error(), "")
 }
@@ -383,7 +381,7 @@ func (a *App) setRecovery(id, status, message, movie string) {
 	}
 	a.recoveries.mu.Unlock()
 	if err := a.recoveries.setStatus(id, status, message); err != nil {
-		a.recordLog(fmt.Sprintf("Could not save the recovery state: %v", err))
+		a.recordLog(logs.Errorf("", "Could not save the recovery state: %v", err))
 	}
 	if status != recoveryRunning {
 		a.releaseDrive(a.recoveries.get(id).Device)
@@ -514,7 +512,7 @@ func (a *App) recoveryInfo(record RecoveryRecord) RecoveryInfo {
 // resumeRecoveries follows the recoveries an earlier session started.
 func (a *App) resumeRecoveries(ctx context.Context) {
 	if err := a.recoveries.load(); err != nil {
-		a.recordLog(fmt.Sprintf("Could not read the recoveries: %v", err))
+		a.recordLog(logs.Errorf("", "Could not read the recoveries: %v", err))
 		return
 	}
 	for _, record := range a.recoveries.all() {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
 // Uploads to the target drive run in a process of their own (mkvauto
@@ -74,9 +75,9 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 		if job, err = startUpload(files, plan); err != nil {
 			return false, err
 		}
-		a.recordLog(fmt.Sprintf("Uploading %s to %s", plan.Name, plan.Dest))
+		a.recordLog(logs.Infof("", "Uploading %s to %s", plan.Name, plan.Dest))
 	} else {
-		a.recordLog(fmt.Sprintf("Following the upload of %s", plan.Name))
+		a.recordLog(logs.Infof("", "Following the upload of %s", plan.Name))
 	}
 	a.targetTasks.mu.Lock()
 	task.detached = true

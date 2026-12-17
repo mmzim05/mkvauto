@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"path/filepath"
 	"testing"
 )
@@ -21,18 +22,18 @@ func encodingWorker(t *testing.T) (*Worker, *Queue, *QueueItem, *[]string) {
 		t.Fatal(err)
 	}
 	progress := make(chan ProgressUpdate, 100)
-	logs := make(chan string, 100)
+	logLines := make(chan logs.Entry, 100)
 	finished := []string{}
-	worker := NewWorker(queue, nil, progress, make(chan WorkerControl), logs)
+	worker := NewWorker(queue, nil, progress, make(chan WorkerControl), logLines)
 	worker.Finished = func(id string) { finished = append(finished, id) }
 	return worker, queue, item, &finished
 }
 
 func running(err error) encodeFunc {
 	return func(ctx context.Context, item *QueueItem, progress chan<- float64,
-		logs chan<- string) error {
+		logLines chan<- logs.Entry) error {
 		progress <- 50
-		logs <- "Encoding: 50 %"
+		logLines <- logs.Infof("encode:"+item.ID, "Encoding: 50 %%")
 		return err
 	}
 }
@@ -99,18 +100,18 @@ func TestProgressAndLogLinesReachThePageTaggedWithTheItem(t *testing.T) {
 	item := &QueueItem{ID: "a"}
 	queue.Add(item)
 	progress := make(chan ProgressUpdate, 100)
-	logs := make(chan string, 100)
-	worker := NewWorker(queue, nil, progress, make(chan WorkerControl), logs)
+	logLines := make(chan logs.Entry, 100)
+	worker := NewWorker(queue, nil, progress, make(chan WorkerControl), logLines)
 	worker.encodeItem(context.Background(), item, running(errors.New("boom")))
 	close(progress)
-	close(logs)
+	close(logLines)
 	var sawHalf bool
 	for update := range progress {
 		sawHalf = sawHalf || update.Progress == 50
 	}
 	var tagged bool
-	for line := range logs {
-		tagged = tagged || line == "[encode:a] Encoding: 50 %"
+	for entry := range logLines {
+		tagged = tagged || entry.Line() == "[encode:a] Encoding: 50 %"
 	}
 	if !sawHalf || !tagged {
 		t.Fatalf("progress seen %v, tagged log seen %v", sawHalf, tagged)

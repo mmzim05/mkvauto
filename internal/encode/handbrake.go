@@ -15,6 +15,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/proc"
 )
 
@@ -55,7 +56,7 @@ func NewLiveHandBrake(store *config.Store) *HandBrake {
 // runs in a session of its own (see run.go): an update restart leaves it
 // encoding, and the next start follows it with Adopt.
 func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem,
-	progressCh chan<- float64, logCh chan<- string) error {
+	progressCh chan<- float64, logCh chan<- logs.Entry) error {
 	partial := PartialPath(item.DestPath)
 	textFiles, err := writeTextSubtitles(item, partial)
 	if err != nil {
@@ -75,7 +76,7 @@ func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem,
 // left running (or that finished meanwhile), then finishes it like
 // Encode. ErrNotRunning means there is none.
 func (hb *HandBrake) Adopt(ctx context.Context, item *QueueItem,
-	progressCh chan<- float64, logCh chan<- string) error {
+	progressCh chan<- float64, logCh chan<- logs.Entry) error {
 	job, ok := readJob(hb.RunFile)
 	if !ok || job.ItemID != item.ID || !job.adoptable() {
 		return ErrNotRunning
@@ -89,7 +90,7 @@ func (hb *HandBrake) Adopt(ctx context.Context, item *QueueItem,
 		return err
 	}
 	if logCh != nil {
-		logCh <- "Following the encode the previous session left running"
+		logCh <- logs.Infof("", "Following the encode the previous session left running")
 	}
 	// Only the end of its log: the rest was shown by the session before.
 	var from int64
@@ -104,7 +105,7 @@ func (hb *HandBrake) Adopt(ctx context.Context, item *QueueItem,
 // to restart for an update: then it keeps encoding and ErrDetached says
 // so.
 func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
-	from int64, progressCh chan<- float64, logCh chan<- string) (err error) {
+	from int64, progressCh chan<- float64, logCh chan<- logs.Entry) (err error) {
 	defer func() {
 		if errors.Is(err, ErrDetached) {
 			return // it goes on encoding; the next session finishes it
@@ -112,7 +113,7 @@ func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
 		err = errors.Join(err, hb.forget(job, err != nil))
 	}()
 
-	stopReading := readLog(ctx, job.Log, from, progressCh, logCh)
+	stopReading := readLog(ctx, "encode:"+item.ID, job.Log, from, progressCh, logCh)
 	select {
 	case <-job.exited:
 	case <-ctx.Done():
@@ -132,8 +133,8 @@ func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
 
 // readLog shows HandBrake's log from offset from on, as progress and log
 // lines, until the function it returns is called.
-func readLog(ctx context.Context, path string, from int64,
-	progressCh chan<- float64, logCh chan<- string) (stop func()) {
+func readLog(ctx context.Context, source, path string, from int64,
+	progressCh chan<- float64, logCh chan<- logs.Entry) (stop func()) {
 	lines := make(chan string, 64)
 	tailDone := make(chan struct{})
 	stopTail := make(chan struct{})
@@ -145,7 +146,7 @@ func readLog(ctx context.Context, path string, from int64,
 	go func() {
 		defer close(readDone)
 		for line := range lines {
-			handleLine(ctx, line, progressCh, logCh)
+			handleLine(ctx, source, line, progressCh, logCh)
 		}
 	}()
 	return func() {
@@ -174,11 +175,11 @@ func (hb *HandBrake) forget(job *runJob, failed bool) error {
 // the table the encode still carries the encoder's own grain, so a failure
 // is reported but does not fail hours of encoding.
 func (hb *HandBrake) keepEncode(ctx context.Context, item *QueueItem,
-	partial string, progressCh chan<- float64, logCh chan<- string) error {
+	partial string, progressCh chan<- float64, logCh chan<- logs.Entry) error {
 	if item.Settings != nil && item.Settings.GrainTable != "" {
 		note := func(line string) {
 			if logCh != nil {
-				logCh <- line
+				logCh <- logs.Infof("encode:"+item.ID, "%s", line)
 			}
 		}
 		note("Writing the film's grain table into the encode (grav1synth)")
@@ -207,8 +208,8 @@ var progressPattern = regexp.MustCompile(`(?:Encoding:|Progress:).*?(\d+\.\d+)\s
 
 // handleLine passes one line of HandBrake's output on: progress lines as
 // progress, the others to the log.
-func handleLine(ctx context.Context, line string, progressCh chan<- float64,
-	logCh chan<- string) {
+func handleLine(ctx context.Context, source, line string, progressCh chan<- float64,
+	logCh chan<- logs.Entry) {
 	if matches := progressPattern.FindStringSubmatch(line); len(matches) > 1 {
 		if percentage, err := strconv.ParseFloat(matches[1], 64); err == nil {
 			select {
@@ -223,7 +224,7 @@ func handleLine(ctx context.Context, line string, progressCh chan<- float64,
 		return
 	}
 	select {
-	case logCh <- line:
+	case logCh <- logs.Infof(source, "%s", line):
 	case <-ctx.Done():
 	default:
 	}

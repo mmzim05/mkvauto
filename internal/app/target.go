@@ -15,6 +15,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/proc"
@@ -266,13 +267,12 @@ func (a *App) fillTargetArtwork(movies []library.TargetMovie) {
 		saved := 0
 		for _, id := range todo {
 			if err := a.targetArtwork(client, target, id); err != nil {
-				a.recordLog(fmt.Sprintf("No artwork for %s: %v", id, err))
+				a.recordLog(logs.Infof("", "No artwork for %s: %v", id, err))
 				continue
 			}
 			saved++
 		}
-		a.recordLog(fmt.Sprintf("Artwork saved for %d of %d target drive movies that had none",
-			saved, len(todo)))
+		a.recordLog(logs.Infof("", "Artwork saved for %d of %d target drive movies that had none", saved, len(todo)))
 		if saved > 0 {
 			a.emit("archive:changed", map[string]interface{}{})
 		}
@@ -335,7 +335,7 @@ func (a *App) SetArchiveMovie(id string, movieID int,
 	}
 	if _, err := client.DownloadArtwork(info, target.Dir(renamed.ID), cover,
 		backdrop); err != nil {
-		a.recordLog(fmt.Sprintf("Some artwork for %s failed: %v", renamed.ID, err))
+		a.recordLog(logs.Errorf("", "Some artwork for %s failed: %v", renamed.ID, err))
 	}
 	a.emit("archive:changed", map[string]interface{}{})
 	return nil
@@ -547,9 +547,9 @@ func (a *App) runMovieTasks(ctx context.Context) {
 		canceled := task.canceled
 		r.mu.Unlock()
 		if canceled {
-			a.recordLog(fmt.Sprintf("%s: %s canceled", task.ID, task.Kind))
+			a.recordLog(logs.Infof("", "%s: %s canceled", task.ID, task.Kind))
 		} else if err != nil {
-			a.recordLog(fmt.Sprintf("%s: %v", task.ID, err))
+			a.recordLog(logs.Infof("", "%s: %v", task.ID, err))
 			a.notifier.SendError("After encode", fmt.Sprintf("%s: %v", task.ID, err))
 		}
 		r.mu.Lock()
@@ -599,8 +599,7 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 		return nil // already gone
 	}
 	if movie.Recovery != nil {
-		a.recordLog(fmt.Sprintf("Kept the raw rip of %s: it was recovered from "+
-			"a damaged disc and cannot be ripped again", movie.ID))
+		a.recordLog(logs.Errorf("", "Kept the raw rip of %s: it was recovered from a damaged disc and cannot be ripped again", movie.ID))
 		return nil
 	}
 	encoded := movie.EncodedPath
@@ -631,18 +630,18 @@ func (a *App) cleanRaw(ctx context.Context, task *MovieTask) error {
 	a.setTaskStep(task, "Saving test clips", 0)
 	if saved, err := profile.SaveClips(ctx, movie.Path, profile.ClipsPath(movie.ID),
 		func(done float64) { a.setTaskStep(task, "Saving test clips", 100*done) }); err != nil {
-		a.recordLog(fmt.Sprintf("Test clips of %s not saved: %v", movie.ID, err))
+		a.recordLog(logs.Infof("", "Test clips of %s not saved: %v", movie.ID, err))
 	} else if saved {
-		a.recordLog(fmt.Sprintf("Saved test clips of %s in %s", movie.ID, profile.ClipsDir()))
+		a.recordLog(logs.Infof("", "Saved test clips of %s in %s", movie.ID, profile.ClipsDir()))
 	}
 	removed, err := a.lib().RemoveRaw(movie.ID)
 	if err != nil {
 		return err
 	}
 	a.queue.RemoveFinished(movie.Path)
-	a.recordLog(fmt.Sprintf("Deleted the raw rip of %s (encode checked)", movie.ID))
+	a.recordLog(logs.Infof("", "Deleted the raw rip of %s (encode checked)", movie.ID))
 	if removed {
-		a.recordLog(fmt.Sprintf("%s is now only on the target drive", movie.ID))
+		a.recordLog(logs.Infof("", "%s is now only on the target drive", movie.ID))
 	}
 	return nil
 }
@@ -752,8 +751,7 @@ func (a *App) sent(movie library.Movie, removed bool, dest string) error {
 	if removed {
 		a.queue.RemoveFinished(movie.Path)
 	}
-	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.cfg().Target.Dir,
-		filepath.Base(dest)))
+	a.recordLog(logs.Infof("", "Sent %s to %s as %s", movie.ID, a.cfg().Target.Dir, filepath.Base(dest)))
 	a.emit("archive:changed", map[string]interface{}{})
 	return nil
 }
@@ -786,6 +784,6 @@ func (a *App) writeReport(ctx context.Context, task *MovieTask) error {
 	if err := os.WriteFile(path, []byte(report), 0o644); err != nil {
 		return fmt.Errorf("encode report: %w", err)
 	}
-	a.recordLog("Encode report saved: " + path)
+	a.recordLog(logs.Infof("", "Encode report saved: %s", path))
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/rescue"
@@ -185,7 +186,7 @@ func (a *App) SetDriveMovie(device string, movieID int,
 	saved, err := client.DownloadArtwork(info, a.lib().Dir(folder), cover,
 		backdrop)
 	if err != nil {
-		a.recordLog(fmt.Sprintf("[%s] Some artwork failed: %v", device, err))
+		a.recordLog(logs.Errorf(device, "Some artwork failed: %v", err))
 	}
 	if saved > 0 {
 		match.artwork = folder
@@ -205,8 +206,7 @@ func (a *App) SetDriveMovie(device string, movieID int,
 // for a movie the disc turned out not to be.
 func (a *App) removeArtworkOnly(device, folder string) {
 	if err := a.lib().RemoveArtworkOnly(folder); err != nil {
-		a.recordLog(fmt.Sprintf("[%s] Could not remove the artwork of %s: %v",
-			device, folder, err))
+		a.recordLog(logs.Errorf(device, "Could not remove the artwork of %s: %v", folder, err))
 	}
 }
 
@@ -220,7 +220,7 @@ func (a *App) writeRipLog(device, folder string) {
 	path := filepath.Join(a.lib().Dir(folder), ".mkvauto.log")
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"),
 		0644); err != nil {
-		a.recordLog(fmt.Sprintf("[%s] Could not save the rip log: %v", device, err))
+		a.recordLog(logs.Errorf(device, "Could not save the rip log: %v", err))
 	}
 }
 

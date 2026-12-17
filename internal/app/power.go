@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
 // Power actions a user can ask for once every movie is processed.
@@ -91,9 +92,9 @@ func (a *App) watchPower(ctx context.Context) {
 		case <-ticker.C:
 		}
 		if action := a.powerDue(a.workPending(), time.Now()); action != "" {
-			a.recordLog("All movies processed: " + action)
+			a.recordLog(logs.Infof("", "All movies processed: %s", action))
 			if err := exec.Command("systemctl", action).Run(); err != nil {
-				a.recordLog(fmt.Sprintf("systemctl %s failed: %v", action, err))
+				a.recordLog(logs.Errorf("", "systemctl %s failed: %v", action, err))
 			}
 		}
 	}

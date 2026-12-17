@@ -29,6 +29,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
@@ -760,17 +761,15 @@ func (w *Worker) encode(ctx context.Context, job *wire.Job, source, preset, outp
 		Settings: job.Settings,
 	}
 	progressCh := make(chan float64, 16)
-	logCh := make(chan string, 256)
+	logCh := make(chan logs.Entry, 256)
 	finished := make(chan struct{})
 	go func() {
 		for {
 			select {
 			case p := <-progressCh:
 				status.set("encoding", p)
-			case line := <-logCh:
-				if !strings.HasPrefix(line, "[HB-RAW]") && !strings.HasPrefix(line, "[PROGRESS-PARSED]") {
-					log.Printf("[HandBrake] %s", line)
-				}
+			case entry := <-logCh:
+				log.Printf("[HandBrake] %s", entry.Message)
 			case <-finished:
 				return
 			}

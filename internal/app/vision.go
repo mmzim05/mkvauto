@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/subtitle"
 )
@@ -113,9 +114,9 @@ func (a *App) DownloadVisionModel() error {
 			vision.state.Error = ""
 		case err != nil:
 			vision.state.Error = err.Error()
-			a.recordLog("Vision model download failed: " + err.Error())
+			a.recordLog(logs.Errorf("", "Vision model download failed: %v", err))
 		default:
-			a.recordLog("Vision model downloaded to " + vision.model.Dir)
+			a.recordLog(logs.Infof("", "Vision model downloaded to %s", vision.model.Dir))
 		}
 		vision.mu.Unlock()
 		a.emit("vision:update", map[string]interface{}{})

@@ -2,9 +2,9 @@ package app
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
 )
@@ -26,14 +26,14 @@ func (a *App) detectNext(ctx context.Context) bool {
 // detectLocally inspects a claimed movie on this machine and stores the
 // encoder settings picked for it, which lets encoders take it.
 func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
-	tag := fmt.Sprintf("[encode:%s] ", item.ID)
+	source := "encode:" + item.ID
 	ctx, cancel := context.WithTimeout(parent, profile.DetectTimeout)
 	defer cancel()
 	ctx = proc.WithLimits(ctx, a.cfg().HandBrake.Limits())
 	ctx = a.visionContext(ctx)
 	step := func(text string, done float64) {
 		if a.queue.SetAnalysisStep(item.ID, text, done*100) {
-			a.recordLog(tag + text)
+			a.recordLog(logs.Infof(source, "%s", text))
 		}
 		a.emit("queue:update", map[string]interface{}{})
 	}
@@ -50,7 +50,7 @@ func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
 // finishDetect stores the settings a worker detected for a movie, after
 // the config's encoder preset override, and logs why each was chosen.
 func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
-	tag := fmt.Sprintf("[encode:%s] ", id)
+	source := "encode:" + id
 	if p := a.cfg().HandBrake.EncoderPreset; p != "" {
 		settings.EncoderPreset = p
 		settings.Reasons = append(settings.Reasons,
@@ -58,12 +58,12 @@ func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
 	}
 	if err := a.queue.SetProfile(id, worker, &settings); err != nil {
 		// The item was removed or handed elsewhere during the inspection.
-		a.recordLog(tag + "Dropped the detected settings: " + err.Error())
+		a.recordLog(logs.Errorf(source, "Dropped the detected settings: %v", err))
 		return err
 	}
-	a.recordLog(tag + "Profile: " + settings.Class)
+	a.recordLog(logs.Infof(source, "Profile: %s", settings.Class))
 	for _, reason := range settings.Reasons {
-		a.recordLog(tag + "  - " + reason)
+		a.recordLog(logs.Infof(source, "  - %s", reason))
 	}
 	a.emit("queue:update", map[string]interface{}{})
 	return nil
@@ -117,7 +117,7 @@ func (a *App) tmdbIDForSource(path string) int {
 // table) on the movie's card, with its own progress.
 func (a *App) encodeStep(id, text string, done float64) {
 	if a.queue.SetAnalysisStep(id, text, done*100) {
-		a.recordLog(fmt.Sprintf("[encode:%s] %s", id, text))
+		a.recordLog(logs.Infof("encode:"+id, "%s", text))
 	}
 	a.emit("queue:update", map[string]interface{}{})
 }

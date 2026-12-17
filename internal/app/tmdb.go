@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/tmdb"
 )
@@ -40,18 +41,17 @@ type movieMatch struct {
 // for it to check for duplicates. The zero movieMatch result means no
 // movie was found (the rip is then named after the disc label).
 func (a *App) fetchArtwork(ctx context.Context, client *tmdb.Client,
-	device, discName string, logCh chan<- string, identified func(movieMatch)) movieMatch {
+	device, discName string, logCh chan<- logs.Entry, identified func(movieMatch)) movieMatch {
 	info, artwork, err := a.lookupMovie(ctx, client, device, discName, logCh, identified)
 	defer identified(movieMatch{}) // no-op once the movie was reported
 	switch {
 	case ctx.Err() != nil:
 		return movieMatch{}
 	case err != nil:
-		logCh <- fmt.Sprintf("[%s] TMDB lookup failed: %v", device, err)
+		logCh <- logs.Errorf(device, "TMDB lookup failed: %v", err)
 		return movieMatch{}
 	case info == nil:
-		logCh <- fmt.Sprintf("[%s] No TMDB movie for %q; no artwork", device,
-			discName)
+		logCh <- logs.Infof(device, "No TMDB movie for %q; no artwork", discName)
 		return movieMatch{}
 	}
 	folder := library.FolderName(info.Title, info.Year, info.ID)
@@ -60,23 +60,22 @@ func (a *App) fetchArtwork(ctx context.Context, client *tmdb.Client,
 		folder: folder,
 		tmdbID: info.ID,
 	}
-	logCh <- fmt.Sprintf("[%s] TMDB match: %s -> %s (%s)", device, discName,
-		folder, info.WebURL)
+	logCh <- logs.Infof(device, "TMDB match: %s -> %s (%s)", discName, folder, info.WebURL)
 
 	dir := a.lib().Dir(folder)
 	if existing, err := a.lib().Get(folder); err == nil && existing.Artwork != "" && !artwork.chosen {
 		// The film is in the library already (a duplicate rip): keep the
 		// artwork picked for it then, rather than the top voted.
-		logCh <- fmt.Sprintf("[%s] %s already has artwork; keeping it", device, folder)
+		logCh <- logs.Infof(device, "%s already has artwork; keeping it", folder)
 		match.artwork = folder
 		return match
 	}
 	saved, err := client.DownloadArtwork(info, dir, artwork.cover,
 		artwork.backdrop)
 	if err != nil {
-		logCh <- fmt.Sprintf("[%s] Some TMDB artwork failed: %v", device, err)
+		logCh <- logs.Errorf(device, "Some TMDB artwork failed: %v", err)
 	}
-	logCh <- fmt.Sprintf("[%s] Saved %d TMDB images to %s", device, saved, dir)
+	logCh <- logs.Infof(device, "Saved %d TMDB images to %s", saved, dir)
 	if ctx.Err() != nil {
 		// The user chose a movie meanwhile; theirs wins.
 		return movieMatch{}
@@ -106,7 +105,7 @@ func movieTitle(title, year string) string {
 // It returns a nil MovieInfo when there is no match or the user chose
 // "none of these".
 func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
-	device, discName string, logCh chan<- string,
+	device, discName string, logCh chan<- logs.Entry,
 	identified func(movieMatch)) (*tmdb.MovieInfo, artworkPick, error) {
 	var artwork artworkPick
 	// The movie and artwork questions for one disc come one after the
@@ -165,11 +164,10 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 // movie means none. askArtwork is true when the user picked the movie, so
 // they are there to pick its artwork too.
 func (a *App) pickMovie(ctx context.Context, client *tmdb.Client,
-	device, discName string, movies []tmdb.Movie, logCh chan<- string,
+	device, discName string, movies []tmdb.Movie, logCh chan<- logs.Entry,
 ) (movie *tmdb.Movie, askArtwork bool, err error) {
 	if len(movies) == 1 && tmdb.Resembles(discName, movies[0].Title) {
-		logCh <- fmt.Sprintf("[%s] One TMDB match, %q: taking it and its top voted artwork",
-			device, movies[0].Title)
+		logCh <- logs.Infof(device, "One TMDB match, %q: taking it and its top voted artwork", movies[0].Title)
 		return &movies[0], false, nil
 	}
 	id, answered := ask(ctx, a, device, "tmdb:select",
@@ -186,15 +184,13 @@ func (a *App) pickMovie(ctx context.Context, client *tmdb.Client,
 	case !answered && len(movies) == 0:
 		return nil, false, nil
 	case !answered && !tmdb.Resembles(discName, movies[0].Title):
-		logCh <- fmt.Sprintf("[%s] No TMDB choice made; best match %q does not look like %q, so the disc keeps its label (Edit names it)",
-			device, movies[0].Title, discName)
+		logCh <- logs.Infof(device, "No TMDB choice made; best match %q does not look like %q, so the disc keeps its label (Edit names it)", movies[0].Title, discName)
 		return nil, false, nil
 	case !answered:
-		logCh <- fmt.Sprintf("[%s] No TMDB choice made; using best match %q",
-			device, movies[0].Title)
+		logCh <- logs.Infof(device, "No TMDB choice made; using best match %q", movies[0].Title)
 		return &movies[0], false, nil
 	case id <= 0:
-		logCh <- fmt.Sprintf("[%s] TMDB match skipped by user", device)
+		logCh <- logs.Infof(device, "TMDB match skipped by user")
 		return nil, false, nil
 	}
 	// The user may have picked a result of their own search, so look the ID
@@ -210,7 +206,7 @@ func (a *App) pickMovie(ctx context.Context, client *tmdb.Client,
 // after the timeout the top voted ones in artwork stay.
 func (a *App) pickArtwork(ctx context.Context, device string,
 	info *tmdb.MovieInfo, posters, backdrops []model.ArtworkOption,
-	artwork artworkPick, logCh chan<- string) (artworkPick, error) {
+	artwork artworkPick, logCh chan<- logs.Entry) (artworkPick, error) {
 	choice, answered := ask(ctx, a, device, "artwork:select",
 		map[string]interface{}{
 			"driveID":   device,
@@ -222,8 +218,7 @@ func (a *App) pickArtwork(ctx context.Context, device string,
 		return artwork, err
 	}
 	if !answered {
-		logCh <- fmt.Sprintf("[%s] No artwork choice made; using top voted",
-			device)
+		logCh <- logs.Infof(device, "No artwork choice made; using top voted")
 		return artwork, nil
 	}
 	artwork.chosen = true
@@ -231,12 +226,12 @@ func (a *App) pickArtwork(ctx context.Context, device string,
 	artwork.cover, err = chosenArtwork(posters, choice.Poster,
 		choice.PosterUpload, artwork.cover)
 	if err != nil {
-		logCh <- fmt.Sprintf("[%s] Uploaded cover rejected: %v", device, err)
+		logCh <- logs.Errorf(device, "Uploaded cover rejected: %v", err)
 	}
 	artwork.backdrop, err = chosenArtwork(backdrops, choice.Backdrop,
 		choice.BackdropUpload, artwork.backdrop)
 	if err != nil {
-		logCh <- fmt.Sprintf("[%s] Uploaded banner rejected: %v", device, err)
+		logCh <- logs.Errorf(device, "Uploaded banner rejected: %v", err)
 	}
 	return artwork, nil
 }

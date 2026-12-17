@@ -2,7 +2,8 @@ package app
 
 import (
 	"context"
-	"fmt"
+
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
 // askIfRippedBefore checks the library for an earlier rip of this disc:
@@ -12,10 +13,10 @@ import (
 // user chooses: overwrite replaces its raw rip, skip keeps it and rips
 // nothing. Without an answer the earlier rip is kept.
 func (a *App) askIfRippedBefore(ctx context.Context, device, discName string,
-	match movieMatch, logCh chan<- string) (overwrite, skip bool) {
+	match movieMatch, logCh chan<- logs.Entry) (overwrite, skip bool) {
 	movies, err := a.lib().FindDuplicates(discName, match.tmdbID)
 	if err != nil {
-		logCh <- fmt.Sprintf("[%s] Could not check the library: %v", device, err)
+		logCh <- logs.Errorf(device, "Could not check the library: %v", err)
 		return false, false
 	}
 	if len(movies) == 0 {
@@ -33,10 +34,10 @@ func (a *App) askIfRippedBefore(ctx context.Context, device, discName string,
 			"files":    folders,
 		}, a.overwriteCh)
 	if answered && answer {
-		logCh <- fmt.Sprintf("[%s] Ripping again over %v", device, folders)
+		logCh <- logs.Infof(device, "Ripping again over %v", folders)
 		return true, false
 	}
-	logCh <- fmt.Sprintf("[%s] Already ripped as %v; keeping it", device, folders)
+	logCh <- logs.Infof(device, "Already ripped as %v; keeping it", folders)
 	return false, true
 }
 

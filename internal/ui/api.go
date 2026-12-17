@@ -11,6 +11,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/setup"
@@ -265,7 +266,7 @@ func (w *API) GetWhenDone() string {
 }
 
 // GetLogs returns log lines of a drive, an encode ("encode:<id>") or all.
-func (w *API) GetLogs(source string) []string {
+func (w *API) GetLogs(source string) []logs.Entry {
 	return w.backend.GetLogs(source)
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
 // encodePaused mirrors the worker's pause state for the page.
@@ -52,7 +53,7 @@ func (a *App) PauseAll() {
 	a.PauseEncode()
 	for _, device := range a.makemkvClient.RippingDevices() {
 		if err := a.PauseRip(device); err != nil {
-			a.recordLog(fmt.Sprintf("[%s] Could not pause: %v", device, err))
+			a.recordLog(logs.Errorf(device, "Could not pause: %v", err))
 		}
 	}
 	a.emit("all:paused", map[string]interface{}{"paused": true})
@@ -63,7 +64,7 @@ func (a *App) ResumeAll() {
 	a.ResumeEncode()
 	for _, device := range a.makemkvClient.RippingDevices() {
 		if err := a.ResumeRip(device); err != nil {
-			a.recordLog(fmt.Sprintf("[%s] Could not resume: %v", device, err))
+			a.recordLog(logs.Errorf(device, "Could not resume: %v", err))
 		}
 	}
 	a.emit("all:paused", map[string]interface{}{"paused": false})
@@ -89,7 +90,7 @@ func (a *App) DeleteMovie(id string) error {
 	if err := os.RemoveAll(a.lib().Dir(movie.ID)); err != nil {
 		return fmt.Errorf("delete %s: %w", movie.ID, err)
 	}
-	a.recordLog(fmt.Sprintf("Deleted %s", movie.ID))
+	a.recordLog(logs.Infof("", "Deleted %s", movie.ID))
 	a.emit("rips:update", map[string]interface{}{})
 	a.emit("queue:update", map[string]interface{}{})
 	return nil
@@ -140,8 +141,7 @@ func (a *App) StopQueueItem(id string) error {
 		if err := a.queue.Stop(id); err != nil {
 			return err
 		}
-		a.recordLog(fmt.Sprintf("[encode:%s] Stopped on %s, queued on hold",
-			id, item.WorkerName))
+		a.recordLog(logs.Infof("encode:"+id, "Stopped on %s, queued on hold", item.WorkerName))
 		a.emit("queue:update", map[string]interface{}{})
 		return nil
 	}
@@ -183,7 +183,7 @@ func (a *App) EjectDrive(device string) error {
 	if err := disk.Eject(device); err != nil {
 		return fmt.Errorf("eject %s: %w", device, err)
 	}
-	a.recordLog(fmt.Sprintf("[%s] Ejected", device))
+	a.recordLog(logs.Infof(device, "Ejected"))
 	a.emit("drive:reset", map[string]interface{}{"driveID": device, "status": "Ejected"})
 	return nil
 }

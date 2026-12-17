@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/setup"
 )
 
@@ -36,6 +37,6 @@ func (a *App) logSystemProblems() {
 		if c.Fix != "" {
 			line += ". Fix: " + c.Fix
 		}
-		a.recordLog(line)
+		a.recordLog(logs.Warnf("", "%s", line))
 	}
 }

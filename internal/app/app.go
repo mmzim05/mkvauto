@@ -18,6 +18,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/network"
@@ -275,7 +276,7 @@ func (a *App) makeFolders() error {
 // folder.
 func (a *App) launchWork(ctx context.Context, dir string) {
 	progressCh := make(chan encode.ProgressUpdate, 10)
-	logCh := make(chan string, 100)
+	logCh := make(chan logs.Entry, 100)
 	go a.startEncodingWorker(ctx, progressCh, logCh)
 
 	diskCh := a.watchDrives(ctx)
@@ -283,7 +284,7 @@ func (a *App) launchWork(ctx context.Context, dir string) {
 	go a.checkAndPromptLicense(ctx, logCh)
 	go a.watchUpdates(ctx)
 	if err := a.cluster.load(); err != nil {
-		a.recordLog(fmt.Sprintf("Could not read the worker list: %v", err))
+		a.recordLog(logs.Errorf("", "Could not read the worker list: %v", err))
 	}
 	if addr := a.WorkerListen(); addr != "" {
 		go a.serveWorkers(ctx, addr)
@@ -332,7 +333,7 @@ func (a *App) InstallKeyDB(data []byte) error {
 		return err
 	}
 	path, _ := makemkv.KeyDBPath()
-	a.recordLog("Installed MakeMKV key file " + path)
+	a.recordLog(logs.Infof("", "Installed MakeMKV key file %s", path))
 	return nil
 }
 
@@ -346,7 +347,7 @@ func (a *App) SaveLicense(key string) error {
 	case a.licenseRespCh <- key:
 	default:
 	}
-	a.recordLog("MakeMKV license key saved to ~/.MakeMKV/settings.conf")
+	a.recordLog(logs.Infof("", "MakeMKV license key saved to ~/.MakeMKV/settings.conf"))
 	a.emit("license:activated", map[string]interface{}{})
 	return nil
 }
@@ -450,9 +451,9 @@ func (a *App) removeLeftovers() {
 					break
 				}
 				if err := os.RemoveAll(path); err != nil {
-					a.recordLog(fmt.Sprintf("Could not remove leftover %s: %v", path, err))
+					a.recordLog(logs.Errorf("", "Could not remove leftover %s: %v", path, err))
 				} else {
-					a.recordLog("Removed leftover " + path)
+					a.recordLog(logs.Infof("", "Removed leftover %s", path))
 				}
 				break
 			}
@@ -527,14 +528,14 @@ func newTMDBClient(cfg *config.Config) *tmdb.Client {
 
 // --- Internal goroutines ---
 
-func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.ProgressUpdate, logCh chan<- string) {
+func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.ProgressUpdate, logCh chan<- logs.Entry) {
 	if a.cfg().HandBrake.NoLocalEncode {
-		a.recordLog("This machine does not encode (handbrake.no_local_encode); encode workers take the jobs")
+		a.recordLog(logs.Infof("", "This machine does not encode (handbrake.no_local_encode); encode workers take the jobs"))
 		if item := a.queue.GetCurrent(); item != nil {
 			// An encode left running by the previous session is not
 			// followed here: it starts over on a worker.
 			if err := a.queue.Requeue(item.ID); err != nil {
-				a.recordLog("Requeue " + item.ID + ": " + err.Error())
+				a.recordLog(logs.Errorf("encode:"+item.ID, "Requeue: %v", err))
 			}
 		}
 		return
@@ -573,7 +574,7 @@ func (a *App) watchDrives(ctx context.Context) <-chan disk.DetectedDisc {
 				driveCtx, stop := context.WithCancel(ctx)
 				stops[device] = stop
 				a.setDrive(device, true)
-				a.recordLog(fmt.Sprintf("[%s] Drive found", device))
+				a.recordLog(logs.Infof(device, "Drive found"))
 				a.emit("disc:detected", map[string]interface{}{"driveID": device})
 				go forwardDiscs(driveCtx, disk.NewDetector(device).Start(driveCtx), merged)
 			}
@@ -582,7 +583,7 @@ func (a *App) watchDrives(ctx context.Context) <-chan disk.DetectedDisc {
 					stop()
 					delete(stops, device)
 					a.setDrive(device, false)
-					a.recordLog(fmt.Sprintf("[%s] Drive unplugged", device))
+					a.recordLog(logs.Infof(device, "Drive unplugged"))
 					a.emit("drive:removed", map[string]interface{}{"driveID": device})
 				}
 			}
@@ -644,7 +645,7 @@ func (a *App) hasDrive(device string) bool {
 	return a.drives[device]
 }
 
-func (a *App) checkAndPromptLicense(ctx context.Context, logCh chan<- string) {
+func (a *App) checkAndPromptLicense(ctx context.Context, logCh chan<- logs.Entry) {
 	if makemkv.IsActivated() {
 		return
 	}
@@ -659,7 +660,7 @@ func (a *App) checkAndPromptLicense(ctx context.Context, logCh chan<- string) {
 	}
 }
 
-func (a *App) handleDisks(ctx context.Context, diskCh <-chan disk.DetectedDisc, logCh chan<- string) {
+func (a *App) handleDisks(ctx context.Context, diskCh <-chan disk.DetectedDisc, logCh chan<- logs.Entry) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -674,7 +675,7 @@ func (a *App) handleDisks(ctx context.Context, diskCh <-chan disk.DetectedDisc, 
 			}
 			a.startDisc(ctx, disc, logCh)
 		case disc := <-a.rescanCh:
-			logCh <- fmt.Sprintf("[%s] Retrying scan", disc.Device)
+			logCh <- logs.Infof(disc.Device, "Retrying scan")
 			a.startDisc(ctx, disc, logCh)
 		}
 	}
@@ -703,11 +704,11 @@ func (a *App) RetryScan(device string) error {
 }
 
 // startDisc processes a disc unless its drive is already being processed.
-func (a *App) startDisc(ctx context.Context, disc disk.DetectedDisc, logCh chan<- string) {
+func (a *App) startDisc(ctx context.Context, disc disk.DetectedDisc, logCh chan<- logs.Entry) {
 	a.activeDrivesMu.Lock()
 	if a.activeDrives[disc.Device] {
 		a.activeDrivesMu.Unlock()
-		logCh <- fmt.Sprintf("Drive %s is already being processed, ignoring duplicate detection", disc.Device)
+		logCh <- logs.Infof("", "Drive %s is already being processed, ignoring duplicate detection", disc.Device)
 		return
 	}
 	a.activeDrives[disc.Device] = true
@@ -723,7 +724,7 @@ func (a *App) startDisc(ctx context.Context, disc disk.DetectedDisc, logCh chan<
 	}()
 }
 
-func (a *App) handleLogs(ctx context.Context, logCh <-chan string) {
+func (a *App) handleLogs(ctx context.Context, logCh <-chan logs.Entry) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -734,13 +735,16 @@ func (a *App) handleLogs(ctx context.Context, logCh <-chan string) {
 	}
 }
 
-// recordLog stores a log line (for the per-card log popups), writes it to
-// the log file and sends it to the page with its source.
-func (a *App) recordLog(line string) {
-	source := a.logs.add(line)
-	a.emit("log", map[string]interface{}{"line": line, "source": source})
+// recordLog stores an entry (for the per-card log popups), writes it to
+// the log file and sends it to the page.
+func (a *App) recordLog(entry logs.Entry) {
+	if entry.Time.IsZero() {
+		entry.Time = time.Now()
+	}
+	a.logs.add(entry)
+	a.emit("log", entry)
 	if a.logFile != nil {
-		fmt.Fprintln(a.logFile, line)
+		fmt.Fprintln(a.logFile, entry.Line())
 	}
 }
 
@@ -770,7 +774,7 @@ func (a *App) handleEncodeProgress(ctx context.Context, progressCh <-chan encode
 	}
 }
 
-func (a *App) handleScanRequests(ctx context.Context, logCh chan<- string) {
+func (a *App) handleScanRequests(ctx context.Context, logCh chan<- logs.Entry) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -781,7 +785,7 @@ func (a *App) handleScanRequests(ctx context.Context, logCh chan<- string) {
 	}
 }
 
-func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- string) {
+func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- logs.Entry) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -818,14 +822,14 @@ func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- string) 
 				continue
 			}
 			if err := config.WriteDiscTypePreset(a.configPath, discTypeName, assignment.File, assignment.Name); err != nil {
-				logCh <- fmt.Sprintf("Failed to persist preset assignment: %v", err)
+				logCh <- logs.Errorf("", "Failed to persist preset assignment: %v", err)
 			} else {
 				if assignment.File != "" {
-					logCh <- fmt.Sprintf("Preset for %s set to %s", discTypeName, assignment.File)
+					logCh <- logs.Infof("", "Preset for %s set to %s", discTypeName, assignment.File)
 				} else if assignment.Name != "" {
-					logCh <- fmt.Sprintf("Preset for %s set to %s (built-in)", discTypeName, assignment.Name)
+					logCh <- logs.Infof("", "Preset for %s set to %s (built-in)", discTypeName, assignment.Name)
 				} else {
-					logCh <- fmt.Sprintf("Preset for %s cleared", discTypeName)
+					logCh <- logs.Infof("", "Preset for %s cleared", discTypeName)
 				}
 			}
 		}
@@ -866,7 +870,7 @@ func (a *App) discRemoved(device string) {
 // ejectDisc opens a drive's tray, logging (not hiding) a failure.
 func (a *App) ejectDisc(device string) {
 	if err := disk.Eject(device); err != nil {
-		a.recordLog(fmt.Sprintf("[%s] Could not eject: %v", device, err))
+		a.recordLog(logs.Errorf(device, "Could not eject: %v", err))
 	}
 }
 
@@ -947,8 +951,8 @@ func mapDiscTypeString(s string) disk.DiscType {
 	return disk.DiscTypeBluRay
 }
 
-func (a *App) scanForMissingEncodes(logCh chan<- string) error {
-	logCh <- "Looking for ripped movies without an encode..."
+func (a *App) scanForMissingEncodes(logCh chan<- logs.Entry) error {
+	logCh <- logs.Infof("", "Looking for ripped movies without an encode...")
 	missing, err := a.moviesMissingEncodes()
 	if err != nil {
 		return fmt.Errorf("failed to read the library: %w", err)
@@ -956,13 +960,13 @@ func (a *App) scanForMissingEncodes(logCh chan<- string) error {
 	added := 0
 	for _, movie := range missing {
 		a.queueEncode(movie, a.presetFor(movie.DiscType))
-		logCh <- fmt.Sprintf("Added to queue: %s", movie.ID)
+		logCh <- logs.Infof("", "Added to queue: %s", movie.ID)
 		added++
 	}
 	if added == 0 {
-		logCh <- "No missing encodes found"
+		logCh <- logs.Infof("", "No missing encodes found")
 	} else {
-		logCh <- fmt.Sprintf("Added %d item(s) to encoding queue", added)
+		logCh <- logs.Infof("", "Added %d item(s) to encoding queue", added)
 	}
 	return nil
 }

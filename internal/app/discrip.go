@@ -15,6 +15,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
 )
@@ -36,7 +37,7 @@ type discRip struct {
 	// cfg is the config snapshot this disc is processed with.
 	cfg    *config.Config
 	disc   disk.DetectedDisc
-	logCh  chan<- string
+	logCh  chan<- logs.Entry
 	parent context.Context
 	// ctx ends when the disc is cancelled or the app stops.
 	ctx       context.Context
@@ -58,7 +59,7 @@ type discRip struct {
 }
 
 // processDisc runs one disc from detection to the end of its rips.
-func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh chan<- string) {
+func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh chan<- logs.Entry) {
 	a.logs.reset(disc.Device) // a drive's log covers its current disc
 	rip := &discRip{app: a, cfg: a.cfg(), disc: disc, logCh: logCh, parent: ctx}
 	rip.ctx, rip.cancelRip = context.WithCancel(ctx)
@@ -112,8 +113,7 @@ func (r *discRip) fail(text string) {
 }
 
 func (r *discRip) log(format string, args ...interface{}) {
-	r.logCh <- fmt.Sprintf("[%s] ", r.disc.Device) +
-		fmt.Sprintf(format, args...)
+	r.logCh <- logs.Infof(r.disc.Device, format, args...)
 }
 
 // run goes through the steps; any step that ends the disc's work returns
@@ -461,7 +461,7 @@ func (r *discRip) forwardRip(index int, title makemkv.Title) (chan float64, chan
 			if status, ok := strings.CutPrefix(line, "STATUS: "); ok {
 				r.status("Rip: " + status)
 			}
-			r.logCh <- fmt.Sprintf("[%s] %s", r.disc.Device, line)
+			r.logCh <- logs.Infof(r.disc.Device, "%s", line)
 		}
 	}()
 	return progressCh, ripLogCh

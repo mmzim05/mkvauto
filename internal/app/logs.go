@@ -1,75 +1,76 @@
 package app
 
 import (
-	"regexp"
 	"sync"
+
+	"github.com/mmzim/mkvauto/internal/logs"
 )
 
-// Log lines are tagged with where they came from: "[/dev/sr0] ..." for a
-// drive, "[encode:<item id>] ..." for an encode. The tag selects the log a
-// card shows.
-var logSourcePattern = regexp.MustCompile(`^\[([^\]]+)\] ?`)
-
 const (
-	maxLogLines       = 5000 // all lines
+	maxLogLines       = 5000 // all entries
 	maxSourceLogLines = 3000 // per drive or encode
 )
 
-// logStore keeps recent log lines, overall and per source.
+// logStore keeps recent log entries, overall and per source (a drive or an
+// encode), for the log popups of the cards.
 type logStore struct {
 	mu       sync.Mutex
-	all      []string
-	bySource map[string][]string
+	all      []logs.Entry
+	bySource map[string][]logs.Entry
 }
 
 func newLogStore() *logStore {
-	return &logStore{bySource: map[string][]string{}}
+	return &logStore{bySource: map[string][]logs.Entry{}}
 }
 
-// add records a line and returns its source ("" when untagged).
-func (s *logStore) add(line string) string {
-	source := ""
-	if m := logSourcePattern.FindStringSubmatch(line); m != nil {
-		source = m[1]
-	}
+// add records an entry.
+func (s *logStore) add(entry logs.Entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.all = appendCapped(s.all, line, maxLogLines)
-	if source != "" {
-		s.bySource[source] = appendCapped(s.bySource[source], line,
-			maxSourceLogLines)
+	s.all = appendCapped(s.all, entry, maxLogLines)
+	if entry.Source != "" {
+		s.bySource[entry.Source] = appendCapped(s.bySource[entry.Source],
+			entry, maxSourceLogLines)
 	}
-	return source
 }
 
-// lines returns the lines of one source, or all lines for "".
-func (s *logStore) lines(source string) []string {
+// entries returns the entries of one source, or all of them for "".
+func (s *logStore) entries(source string) []logs.Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	src := s.all
 	if source != "" {
 		src = s.bySource[source]
 	}
-	return append([]string{}, src...)
+	return append([]logs.Entry{}, src...)
 }
 
-// reset forgets a source's lines, e.g. when a drive starts a new disc.
+// lines returns the entries of one source as lines of text.
+func (s *logStore) lines(source string) []string {
+	var lines []string
+	for _, entry := range s.entries(source) {
+		lines = append(lines, entry.Line())
+	}
+	return lines
+}
+
+// reset forgets a source's entries, e.g. when a drive starts a new disc.
 func (s *logStore) reset(source string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.bySource, source)
 }
 
-func appendCapped(lines []string, line string, max int) []string {
-	lines = append(lines, line)
-	if len(lines) > max {
-		lines = lines[len(lines)-max:]
+func appendCapped(entries []logs.Entry, entry logs.Entry, max int) []logs.Entry {
+	entries = append(entries, entry)
+	if len(entries) > max {
+		entries = entries[len(entries)-max:]
 	}
-	return lines
+	return entries
 }
 
-// GetLogs returns recent log lines of a drive ("/dev/sr0"), an encode
-// ("encode:<item id>"), or all lines for "".
-func (a *App) GetLogs(source string) []string {
-	return a.logs.lines(source)
+// GetLogs returns recent log entries of a drive ("/dev/sr0"), an encode
+// ("encode:<item id>"), or all of them for "".
+func (a *App) GetLogs(source string) []logs.Entry {
+	return a.logs.entries(source)
 }

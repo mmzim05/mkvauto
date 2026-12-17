@@ -10,7 +10,8 @@ const rt = () => window.runtime;
 const state = {
   drives: {}, // driveID -> DriveCard state
   queue: [], // array of QueueItem
-  logs: [], // { time, line, source }
+  logs: [], // { time, source, level, message }
+  logShown: [], // the entries the log popup shows
   // Log popup: the source it shows ('' = everything), or null when closed.
   logView: null,
   workers: [], // array of WorkerInfo
@@ -548,7 +549,7 @@ async function refreshRecoveries() {
     state.recoveries = (await go()?.GetRecoveries()) || [];
     renderDrives();
   } catch (e) {
-    appendLog('Could not load the recoveries: ' + e);
+    appendLog('Could not load the recoveries: ' + e, '', 'error');
   }
 }
 
@@ -2475,40 +2476,60 @@ function detailsTable(entries) {
   return table;
 }
 
-function appendLog(line, source = '') {
-  const entry = { time: new Date().toLocaleTimeString(), line, source };
+// LOG_LEVELS orders the levels, so a filter shows its level and worse.
+const LOG_LEVELS = { info: 0, warn: 1, error: 2 };
+
+// A log entry from the backend: { time, source, level, message }. Entries
+// the page makes itself (appendLog) have the same shape.
+function appendLog(message, source = '', level = 'info') {
+  addLog({ time: new Date().toISOString(), source, level, message });
+}
+
+function addLog(entry) {
   state.logs.push(entry);
   if (state.logs.length > 2000) state.logs.shift();
   const view = state.logView;
-  if (view !== null && (view === '' || view === source)) {
+  if (view !== null && (view === '' || view === entry.source)) {
+    state.logShown.push(entry);
     addLogLine(entry);
   }
 }
 
-function addLogLine({ time, line }) {
+function addLogLine({ time, level = 'info', message }) {
+  const filter = document.getElementById('log-level').value;
+  if (LOG_LEVELS[level] < LOG_LEVELS[filter]) return;
   const output = document.getElementById('log-output');
   const nearBottom =
     output.scrollHeight - output.scrollTop - output.clientHeight < 40;
   const div = document.createElement('div');
-  div.className = 'log-line';
-  div.textContent = (time ? time + ' ' : '') + line;
+  div.className = `log-line log-${level}`;
+  const clock = time ? new Date(time).toLocaleTimeString() + ' ' : '';
+  div.textContent = clock + message;
   output.appendChild(div);
   if (nearBottom) {
     output.scrollTop = output.scrollHeight;
   }
 }
 
-// Log popup. source is a drive ("/dev/sr0"), an encode ("encode:<id>") or
-// '' for everything; it keeps following new lines. A ripped movie's log is
-// a saved file, so it is shown as is (live = false).
-function openLogs(title, lines, source = '', live = true) {
-  document.getElementById('logs-title').textContent = title;
+function renderLogs() {
   document.getElementById('log-output').innerHTML = '';
-  lines.forEach(line => addLogLine({ line }));
-  state.logView = live ? source : null;
-  showModal('modal-logs');
+  state.logShown.forEach(addLogLine);
   const output = document.getElementById('log-output');
   output.scrollTop = output.scrollHeight;
+}
+
+// Log popup. source is a drive ("/dev/sr0"), an encode ("encode:<id>") or
+// '' for everything; it keeps following new entries. A ripped movie's log is
+// a saved file, so its lines are shown as is (live = false).
+function openLogs(title, entries, source = '', live = true) {
+  document.getElementById('logs-title').textContent = title;
+  document.getElementById('log-level').value = 'info';
+  state.logShown = entries.map(entry =>
+    typeof entry === 'string' ? { message: entry } : entry
+  );
+  state.logView = live ? source : null;
+  showModal('modal-logs');
+  renderLogs();
 }
 
 // ---- Modals ----
@@ -3154,7 +3175,7 @@ function loadUpload(kind, file) {
     pick.previewURL = URL.createObjectURL(file);
     renderArtworkOptions(kind);
   };
-  reader.onerror = () => appendLog('Could not read ' + file.name);
+  reader.onerror = () => appendLog('Could not read ' + file.name, '', 'error');
   reader.readAsDataURL(file);
 }
 
@@ -3210,7 +3231,7 @@ function uploadKeyDB(file) {
       alert('Key file not added: ' + e);
     }
   };
-  reader.onerror = () => appendLog('Could not read ' + file.name);
+  reader.onerror = () => appendLog('Could not read ' + file.name, '', 'error');
   reader.readAsDataURL(file);
 }
 
@@ -3239,7 +3260,7 @@ async function refreshPresets() {
     const cfg = await go()?.GetConfig();
     if (cfg) state.config = cfg;
   } catch (e) {
-    appendLog('Error loading presets: ' + e);
+    appendLog('Error loading presets: ' + e, '', 'error');
   }
 }
 
@@ -3391,7 +3412,7 @@ function setupDriveEvents() {
       card.errorText = error;
       renderDrives();
     } else {
-      appendLog('Error: ' + error);
+      appendLog('Error: ' + error, '', 'error');
     }
   });
 
@@ -3469,8 +3490,8 @@ function setupWorkEvents() {
     refreshRips();
   });
 
-  onEvent('log', ({ line, source }) => {
-    appendLog(line, source || '');
+  onEvent('log', entry => {
+    addLog(entry);
   });
 
   onEvent('drive:paused', ({ driveID, paused }) => {
@@ -3524,14 +3545,14 @@ function setupPromptEvents() {
     renderDrives();
   });
 
-  onEvent('tmdb:select', ({ driveID, discName, candidates, query, seconds }) => {
-    openTMDBSelectModal(driveID, discName, candidates || [], query);
-    startCountdown('tmdb:select', seconds);
+  onEvent('tmdb:select', e => {
+    openTMDBSelectModal(e.driveID, e.discName, e.candidates || [], e.query);
+    startCountdown('tmdb:select', e.seconds);
   });
 
-  onEvent('artwork:select', ({ driveID, title, posters, backdrops, seconds }) => {
-    openArtworkSelectModal(driveID, title, posters, backdrops);
-    startCountdown('artwork:select', seconds);
+  onEvent('artwork:select', e => {
+    openArtworkSelectModal(e.driveID, e.title, e.posters, e.backdrops);
+    startCountdown('artwork:select', e.seconds);
   });
 
   // Someone (here or in another window) started using the dialog.
@@ -3567,7 +3588,7 @@ function setupPromptEvents() {
   });
 
   onEvent('fatal-error', ({ error }) => {
-    appendLog('FATAL: ' + error);
+    appendLog('FATAL: ' + error, '', 'error');
     alert('Fatal error: ' + error);
   });
 }
@@ -3600,7 +3621,7 @@ async function refreshRips() {
     state.rips = rips;
     renderRips();
   } catch (e) {
-    appendLog('Could not load rip history: ' + e);
+    appendLog('Could not load rip history: ' + e, '', 'error');
   }
 }
 
@@ -3787,6 +3808,7 @@ function setupPageControls() {
   document
     .getElementById('btn-close-logs')
     .addEventListener('click', hideModal);
+  document.getElementById('log-level').addEventListener('change', renderLogs);
   setupWorkerSettings();
   setupTargetSettings();
   document
@@ -3938,7 +3960,7 @@ function setupLicenseDialogs() {
         hideModal();
         appendLog('License key submitted.');
       } catch (e) {
-        appendLog('License error: ' + e);
+        appendLog('License error: ' + e, '', 'error');
         alert('License key not saved: ' + e);
       }
     });
@@ -4041,7 +4063,7 @@ function setupSettingsDialog() {
         hideModal();
         appendLog('Settings saved.');
       } catch (e) {
-        appendLog('Error saving settings: ' + e);
+        appendLog('Error saving settings: ' + e, '', 'error');
       }
     });
   document
@@ -4092,7 +4114,7 @@ function setupPresetManager() {
         renderPresetManager();
         appendLog('Presets directory saved.');
       } catch (e) {
-        appendLog('Error saving presets dir: ' + e);
+        appendLog('Error saving presets dir: ' + e, '', 'error');
       }
     });
 }
