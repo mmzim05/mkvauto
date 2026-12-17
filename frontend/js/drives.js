@@ -80,6 +80,7 @@ export function driveCard(d) {
   }
   if (d.state === 'error') {
     actions.push({ name: 'retry', title: 'Retry scan' });
+    actions.push({ name: 'report', title: 'Report this problem' });
   }
   actions.push({
     name: 'eject',
@@ -173,6 +174,9 @@ export function recoveryDriveCard(d, recovery) {
     });
   }
   if (!running) actions.push({ name: 'eject', title: 'Eject' });
+  if (!running && !offered) {
+    actions.push({ name: 'report', title: 'Report this problem' });
+  }
   actions.push({ name: 'logs', title: 'Logs' });
   const pct = (recovery.fraction * 100).toFixed(1);
   const read =

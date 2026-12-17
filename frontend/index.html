@@ -39,6 +39,9 @@
             Pause all
           </button>
           <button id="btn-update" hidden></button>
+          <button id="btn-report" title="Save what is needed to debug a problem">
+            Report a problem
+          </button>
           <button id="btn-settings" title="Settings">Settings</button>
         </div>
       </header>
@@ -222,6 +225,33 @@
             Skip
           </button>
           <button class="btn-cancel-rip">Cancel rip</button>
+        </div>
+      </div>
+
+      <!-- Problem report: the app collects what is needed to debug it -->
+      <div id="modal-report" class="modal hidden">
+        <h3>Report a problem</h3>
+        <p class="setting-desc" id="report-about"></p>
+        <label class="setting-label" for="report-note">
+          What went wrong? (optional)
+        </label>
+        <textarea id="report-note" rows="4"></textarea>
+        <p class="setting-desc">
+          The report holds the versions, setup checks, settings (keys
+          removed), the queue, the logs and the files of the movie
+          concerned. It is saved on this computer; nothing is sent.
+        </p>
+        <div id="report-result" class="hidden">
+          <p>Saved: <code id="report-path"></code></p>
+          <div class="btn-row">
+            <button id="btn-report-copy-path">Copy path</button>
+            <button id="btn-report-copy-text">Copy the report</button>
+          </div>
+          <p class="setting-desc" id="report-help"></p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-report-create" class="btn-primary">Create report</button>
+          <button id="btn-close-report">Close</button>
         </div>
       </div>
 

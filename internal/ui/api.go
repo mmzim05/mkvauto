@@ -13,6 +13,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/hub"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
+	"github.com/mmzim/mkvauto/internal/report"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/setup"
@@ -264,6 +265,13 @@ func (w *API) SetWhenDone(action string) error {
 // GetWhenDone returns the action set with SetWhenDone.
 func (w *API) GetWhenDone() string {
 	return w.backend.GetWhenDone()
+}
+
+// CreateReport collects what is needed to debug a problem into one file
+// (secrets removed) and returns where it is. subject is "" for the app as a
+// whole, or "drive:/dev/sr0", "item:<id>", "movie:<id>", "recovery:<id>".
+func (w *API) CreateReport(subject, note string) (report.Saved, error) {
+	return w.backend.CreateReport(subject, note)
 }
 
 // GetLogs returns log lines of a drive, an encode ("encode:<id>") or all.

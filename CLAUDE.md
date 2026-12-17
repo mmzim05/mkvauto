@@ -80,7 +80,10 @@ scripts/release.sh        Builds and publishes a release (gh)
 | `~/.config/mkvauto/settings.json` | What the Settings dialog and the card switches saved; wins over config.yaml (`config.SettingsPath`) |
 | `~/.mkvauto/queue.json` | Persistent encode queue |
 | `~/.mkvauto/mkvauto.lock` | Single-instance lock (PID inside) |
-| `~/.mkvauto/mkvauto.log` | Session log (truncated on each start) |
+| `~/.mkvauto/mkvauto.log`, `.1` | Session log; the last session's stays as `.1` |
+| `~/.mkvauto/stderr.log`, `.1` | What the program writes to stderr (a crash's stack trace); the last session's stays as `.1` |
+| `~/.mkvauto/errors.log`, `.1` | Warnings and errors of all sessions (JSON lines, `logs.Journal`) |
+| `~/.mkvauto/reports/` | Problem reports (`mkvauto-report-<time>.md`, newest 20, and `latest.md`) |
 | `~/.mkvauto/workers.json` | Joined encode workers (token hashes only) |
 | `~/.mkvauto/network-logins.json` | Network folder logins (0600) |
 | `~/.mkvauto/archive-index.json` | Target drive listing cache (folder times) |
@@ -104,6 +107,7 @@ The long design notes live in `docs/`; read the file for the area you change:
 
 - **`interactionMu`** — serializes all UI prompts (title selection, already-ripped, TMDB movie/artwork) across concurrent drives; every prompt goes through `askUser` and times out to a safe default.
 - **No transcode question:** every rip is queued for encoding (with the disc type's preset, or the profile selector when none is set). Whether it encodes right away is per worker: **Auto encode** on a worker card (`WorkerSettings.AutoEncode`, stored inverted as `hub.Worker.Manual`) lets it take queued jobs by itself; off, it finishes its job and `Claim` returns 204 (the local encoder checks `encode.Worker.TakeJobs`). The Workers panel button sets all (`SetAutoEncodeAll`). The Ripped card's **Encode** (`EncodeRip`) queues older rips; its badge reads **Encoded** once the encode exists. **Edit** (`SetRipMovie`) names an earlier rip after a TMDB movie: renames its folder/files, saves artwork, and moves its queue items (`Queue.Relocate`). Changing a disc's movie before its rip lands removes the artwork-only folder of the earlier choice (`Library.RemoveArtworkOnly`, also when the lookup finishes after the edit).
+- **Problem report** (`internal/report`, `App.CreateReport`, `internal/app/problem.go`, `frontend/js/report.js`): the header's **Report a problem** button and the flag icon on a failed drive, encode or recovery card and on ripped movie cards collect one Markdown file in `~/.mkvauto/reports/` (also `latest.md`): versions of the program and its tools, setup checks, settings, drives, queue, workers, tasks, recoveries, detached jobs, then what belongs to the card (its log, the encoder's own output, the movie folder's listing and notes, ffprobe of the raw and the encode, the recovery's plan, progress and report) and the logs (the warnings and errors of every session, stderr, this and the last session's log). Secrets (TMDB key, webhook, ntfy URL, vision key, MakeMKV key, tokens, URL logins) are removed by `report.Redact`. Nothing is sent: the user tells Claude "read the latest report".
 - **Logs:** every entry is a `logs.Entry` (`internal/logs`: time, source, level, message); the source is a drive (`/dev/srN`) or `encode:<item id>`. `logStore` (`internal/app/logs.go`) keeps them per source for the card log popups (`GetLogs`, which the page filters by level), the file log gets `[source] message` lines, and each movie folder gets its rip log as `.mkvauto.log` (`GetMovieLog`).
 - **Edit while ripping:** `driveRip` (`internal/app/driverip.go`) holds the disc's movie; a user edit cancels the TMDB lookup's questions and wins over its result; after the rip reaches the library it renames the folder instead.
 - **Detector** (`internal/disk/detector.go`) fires once per insertion: it re-arms only on no-disc/tray-open, never on transient not-ready states.

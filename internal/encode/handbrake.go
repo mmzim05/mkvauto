@@ -171,7 +171,7 @@ func (hb *HandBrake) forget(job *runJob, failed bool) error {
 	}
 	var unrecord error
 	if hb.Jobs != nil {
-		unrecord = hb.Jobs.Remove(encodeKind, job.ItemID)
+		unrecord = hb.Jobs.Remove(JobKind, job.ItemID)
 	}
 	return errors.Join(unrecord, removeFiles(append(cleanup, job.TextFiles...)...))
 }

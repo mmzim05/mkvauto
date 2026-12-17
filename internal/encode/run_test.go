@@ -116,7 +116,7 @@ func TestEncodeSurvivesRestart(t *testing.T) {
 			t.Errorf("%s left behind", leftover)
 		}
 	}
-	if _, err := hb.Jobs.Load(encodeKind, "a"); !os.IsNotExist(err) {
+	if _, err := hb.Jobs.Load(JobKind, "a"); !os.IsNotExist(err) {
 		t.Errorf("the finished encode is still in the job registry: %v", err)
 	}
 }
@@ -146,7 +146,7 @@ func TestEncodeLeftByAnOlderVersionIsFound(t *testing.T) {
 	// Rewrite its record the way the older version wrote the run file.
 	old := fmt.Sprintf(`{"item_id":"a","pid":%d,"start":%d,"partial":%q,"log":%q,"exit":%q}`,
 		job.PID, job.Start, job.Partial, job.Log, job.Exit)
-	if err := q.Jobs().Remove(encodeKind, "a"); err != nil {
+	if err := q.Jobs().Remove(JobKind, "a"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "encoding.json"), []byte(old), 0o644); err != nil {

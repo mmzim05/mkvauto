@@ -91,7 +91,9 @@ type App struct {
 	interactionMu sync.Mutex
 	scanMu        sync.Mutex
 	logFile       *os.File
-	emit          func(string, interface{})
+	// journal keeps the warnings and errors on disk for the problem report.
+	journal *logs.Journal
+	emit    func(string, interface{})
 }
 
 // New builds the app from its config; Startup starts its work.
@@ -180,13 +182,13 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	}
 	a.logSystemProblems()
 
-	logFile, err := os.OpenFile(filepath.Join(dir, "mkvauto.log"),
-		os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	logFile, err := openSessionLog(dir)
 	if err != nil {
-		return fmt.Errorf("failed to open log file: %w", err)
+		return err
 	}
 	defer logFile.Close()
 	a.logFile = logFile
+	a.journal = logs.NewJournal(filepath.Join(dir, errorsFile), 512<<10)
 	fmt.Fprintf(logFile, "=== Session started at %s ===\n", time.Now().Format(time.RFC3339))
 
 	if err := a.mountFolders(logFile); err != nil {
@@ -755,6 +757,11 @@ func (a *App) recordLog(entry logs.Entry) {
 	a.emit("log", entry)
 	if a.logFile != nil {
 		fmt.Fprintln(a.logFile, entry.Line())
+	}
+	if a.journal != nil {
+		if err := a.journal.Append(entry); err != nil && a.logFile != nil {
+			fmt.Fprintf(a.logFile, "could not journal an error: %v\n", err)
+		}
 	}
 }
 

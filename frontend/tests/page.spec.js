@@ -98,3 +98,43 @@ test('saving settings sends the automatic recovery switch', async ({
   expect(settings.recoveryAuto).toBe(true);
   expect(settings.encodedDir).toBe('/lib');
 });
+
+test('the report button saves a report and says where it is', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    CreateReport: {
+      path: '/home/u/.mkvauto/reports/mkvauto-report-1.md',
+      latest: '/home/u/.mkvauto/reports/latest.md',
+      size: 1200,
+      text: '# mkvauto problem report'
+    }
+  });
+  await page.getByRole('button', { name: 'Report a problem' }).click();
+  await page.locator('#report-note').fill('the encode is green');
+  await page.getByRole('button', { name: 'Create report' }).click();
+  await expect(page.locator('#report-path')).toHaveText(/mkvauto-report-1\.md/);
+  await expect(page.locator('#report-help')).toContainText('latest.md');
+  expect(await backend.calls('CreateReport')).toEqual([['', 'the encode is green']]);
+});
+
+test('a failed encode card reports about its own queue item', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetQueueItems: [
+      {
+        id: 'job1',
+        title_name: 'Heat',
+        status: 4,
+        error: 'HandBrakeCLI failed',
+        source_path: '/lib/Heat - Raw.mkv',
+        dest_path: '/lib/Heat - Encoded.mkv'
+      }
+    ]
+  });
+  await page.getByTitle('Report this problem').click();
+  await expect(page.locator('#report-about')).toHaveText('About: item job1');
+});

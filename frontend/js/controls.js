@@ -29,6 +29,7 @@ import {
   searchTMDB
 } from './movies.js';
 import { refreshQueue, refreshRips } from './queue.js';
+import { setupReport } from './report.js';
 import {
   openSettingsModal,
   setupSettingsTabs,
@@ -66,6 +67,7 @@ export function setupPageKeys() {
 }
 // The header, the card icons and the log dialog.
 export function setupHeaderControls() {
+  setupReport();
   // Header buttons
   setupPromptHold();
   document

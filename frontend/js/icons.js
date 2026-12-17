@@ -64,6 +64,11 @@ export const ICONS = {
     '<polyline points="1 4 1 10 7 10"/>' +
       '<path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>'
   ),
+  // Report: a flag, to report a problem with this card.
+  report: icon(
+    '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/>' +
+      '<line x1="4" y1="22" x2="4" y2="15"/>'
+  ),
   // Recover: a life buoy, for a disc that is only partly readable.
   recover: icon(
     '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>' +

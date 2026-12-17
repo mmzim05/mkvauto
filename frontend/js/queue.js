@@ -50,6 +50,7 @@ export function renderQueueCard(item) {
   } else if (status === 'completed' || status === 'failed') {
     if (status === 'failed') {
       actions.push({ name: 'retry', title: 'Retry encode' });
+      actions.push({ name: 'report', title: 'Report this problem' });
     }
     actions.push({
       name: 'delete',
@@ -193,6 +194,7 @@ export function renderRipCard(rip) {
   }
   actions.push({ name: 'delete', title: 'Delete from disk' });
   actions.push({ name: 'folder', title: 'File location' });
+  actions.push({ name: 'report', title: 'Report a problem with this movie' });
   actions.push({ name: 'logs', title: 'Logs' });
   const tags = [];
   if (status === 'Encoded') {

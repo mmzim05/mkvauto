@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/mmzim/mkvauto/internal/logs"
@@ -52,6 +54,20 @@ func (s *logStore) lines(source string) []string {
 		lines = append(lines, entry.Line())
 	}
 	return lines
+}
+
+// sourceText is the last n entries of a source as lines of text, each with
+// its time.
+func (s *logStore) sourceText(source string, n int) string {
+	entries := s.entries(source)
+	if len(entries) > n {
+		entries = entries[len(entries)-n:]
+	}
+	var text strings.Builder
+	for _, entry := range entries {
+		fmt.Fprintf(&text, "%s %-5s %s\n", entry.Time.Format("15:04:05"), entry.Level, entry.Line())
+	}
+	return text.String()
 }
 
 // reset forgets a source's entries, e.g. when a drive starts a new disc.

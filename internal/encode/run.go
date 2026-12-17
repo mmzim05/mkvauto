@@ -87,8 +87,8 @@ func (job *runJob) watch() {
 	}()
 }
 
-// encodeKind is the job registry kind of an encode; its ref is the item id.
-const encodeKind = "encode"
+// JobKind is the job registry kind of an encode; its ref is the item id.
+const JobKind = "encode"
 
 // encodeData is what an encode's record holds besides the process.
 type encodeData struct {
@@ -103,7 +103,7 @@ func (job *runJob) record() (*detach.Job, error) {
 		return nil, err
 	}
 	d := job.detached()
-	d.Kind, d.Ref, d.Data = encodeKind, job.ItemID, data
+	d.Kind, d.Ref, d.Data = JobKind, job.ItemID, data
 	return d, nil
 }
 
@@ -127,7 +127,7 @@ func readJob(jobs *detach.Registry, itemID string) (*runJob, bool) {
 	if jobs == nil {
 		return nil, false
 	}
-	record, err := jobs.Load(encodeKind, itemID)
+	record, err := jobs.Load(JobKind, itemID)
 	if err != nil {
 		return nil, false
 	}
@@ -138,7 +138,7 @@ func readJob(jobs *detach.Registry, itemID string) (*runJob, bool) {
 // RunningItem is the item whose encode is recorded, while that encode
 // still runs or has ended unwatched; else "".
 func RunningItem(jobs *detach.Registry) string {
-	records, err := jobs.List(encodeKind)
+	records, err := jobs.List(JobKind)
 	if err != nil {
 		return ""
 	}
