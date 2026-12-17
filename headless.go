@@ -30,10 +30,10 @@ func prepare(configPath string) error {
 }
 
 // run serves the web UI on addr until SIGINT/SIGTERM. Headless has no
-// window, so "off" still serves on :8080.
+// window, so "off" still serves on the default address.
 func run(app *ui.WailsApp, assets fs.FS, addr string) error {
 	if addr == "" {
-		addr = ":8080"
+		addr = defaultWebListen
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

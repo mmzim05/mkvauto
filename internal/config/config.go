@@ -26,7 +26,7 @@ type Config struct {
 	// WorkerListen is where encode workers connect (default ":8081",
 	// "off" to turn the worker API off).
 	WorkerListen string `mapstructure:"worker_listen"`
-	// WebListen is where the web UI is served (default ":8080", "off" in
+	// WebListen is where the web UI is served (default "127.0.0.1:8080", "off" in
 	// the desktop app to serve only the window). The desktop app serves it
 	// too, so the window and every browser show the same app and workers.
 	// MKVAUTO_LISTEN wins over it.

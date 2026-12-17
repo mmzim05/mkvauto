@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 )
 
@@ -38,5 +39,20 @@ func TestEncodeGoesNextToTheSource(t *testing.T) {
 		if got := defaultOutput(source); got != want {
 			t.Errorf("%s: %s; want %s", source, got, want)
 		}
+	}
+}
+
+func TestWebPageStaysOnThisComputerUnlessAsked(t *testing.T) {
+	t.Setenv("MKVAUTO_LISTEN", "")
+	cases := map[string]string{"": "127.0.0.1:8080", ":8080": ":8080", "off": ""}
+	for configured, want := range cases {
+		cfg := &config.Config{WebListen: configured}
+		if got := webListen(cfg); got != want {
+			t.Errorf("web_listen %q: %q; want %q", configured, got, want)
+		}
+	}
+	t.Setenv("MKVAUTO_LISTEN", ":9000")
+	if got := webListen(&config.Config{WebListen: "127.0.0.1:1"}); got != ":9000" {
+		t.Errorf("MKVAUTO_LISTEN did not win: %q", got)
 	}
 }

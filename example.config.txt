@@ -56,8 +56,11 @@ makemkv:
 
 # Address the web UI is served on. The desktop app serves it too, so a
 # browser shows the same app, queue and workers as the window ("off" in the
-# desktop app serves only the window). MKVAUTO_LISTEN wins over it.
-# web_listen: ":8080"
+# desktop app serves only the window). MKVAUTO_LISTEN wins over it. The
+# page has no login, so the default is this computer only; ":8080" opens it
+# to the whole network. To reach it from your other devices, use Tailscale:
+#   tailscale serve --bg 8080
+# web_listen: "127.0.0.1:8080"
 
 handbrake:
   binary_path: "HandBrakeCLI"

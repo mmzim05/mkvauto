@@ -54,7 +54,7 @@ go build -tags desktop,production,webkit2_41 -o mkvauto .
 ./mkvauto
 ```
 
-Headless (web UI on `:8080`) and Docker:
+Headless (web UI on `127.0.0.1:8080`: it has no login, so it stays on this computer; the Docker image opens `:8080`; `tailscale serve --bg 8080` shows it on your tailnet) and Docker:
 
 ```bash
 go build -tags headless -o mkvauto .

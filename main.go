@@ -201,8 +201,13 @@ func frontendAssets() (fs.FS, string, error) {
 	return nil, "", fmt.Errorf("no index.html in %s", strings.Join(dirs, " or "))
 }
 
+// defaultWebListen keeps the page on this computer.
+const defaultWebListen = "127.0.0.1:8080"
+
 // webListen is the address the web UI is served on: MKVAUTO_LISTEN, else
-// web_listen from the config, else ":8080"; "" when set to "off".
+// web_listen from the config, else this computer only; "" when set to
+// "off". The page has no login, so it is not offered to the network unless
+// asked (a Tailscale node reaches it with `tailscale serve`).
 func webListen(cfg *config.Config) string {
 	addr := os.Getenv("MKVAUTO_LISTEN")
 	if addr == "" {
@@ -210,7 +215,7 @@ func webListen(cfg *config.Config) string {
 	}
 	switch addr {
 	case "":
-		return ":8080"
+		return defaultWebListen
 	case "off":
 		return ""
 	}
