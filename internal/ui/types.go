@@ -1,18 +1,5 @@
 package ui
 
-// PresetEntry represents a HandBrake preset available for assignment.
-type PresetEntry struct {
-	Name      string `json:"name"`
-	File      string `json:"file"`
-	IsBuiltin bool   `json:"isBuiltin"`
-}
-
-// PresetData holds available preset lists returned to the frontend.
-type PresetData struct {
-	Custom  []PresetEntry `json:"custom"`
-	Builtin []PresetEntry `json:"builtin"`
-}
-
 // ConfigInfo holds all config fields exposed to the frontend (settings form + preset manager).
 type ConfigInfo struct {
 	// Directories

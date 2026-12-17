@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -177,11 +176,6 @@ func (w *WailsApp) FixSystem(id string) ([]setup.Check, error) {
 	return w.backend.FixSystem(id)
 }
 
-// QueueFile queues a loose video file for encoding into outputDir.
-func (w *WailsApp) QueueFile(path, outputDir string) error {
-	return w.backend.QueueFile(path, outputDir)
-}
-
 // CreateWorkerJoinCode returns a one-time code for adding an encode worker.
 func (w *WailsApp) CreateWorkerJoinCode() string {
 	return w.backend.CreateWorkerJoinCode()
@@ -354,21 +348,6 @@ func (w *WailsApp) ResumeEncode() {
 	w.backend.ResumeEncode()
 }
 
-// StopEncode stops the current encode (marks as failed, keeps in queue).
-func (w *WailsApp) StopEncode() {
-	w.backend.SendWorkerControl(encode.WorkerStop)
-}
-
-// DeleteEncode stops and removes the current encode from the queue.
-func (w *WailsApp) DeleteEncode() {
-	w.backend.SendWorkerControl(encode.WorkerDelete)
-}
-
-// ClearCompleted removes all completed and failed items from the queue.
-func (w *WailsApp) ClearCompleted() error {
-	return w.backend.ClearCompleted()
-}
-
 // GetSystemStats reports this machine's CPU, memory and GPU use.
 func (w *WailsApp) GetSystemStats() sysstats.Stats {
 	return w.backend.GetSystemStats()
@@ -476,49 +455,10 @@ func (w *WailsApp) MoveQueueItem(id, before string) error {
 	return w.backend.MoveQueueItem(id, before)
 }
 
-// RetryFailed resets all failed items to queued status.
-func (w *WailsApp) RetryFailed() error {
-	return w.backend.RetryFailed()
-}
-
 // AssignPreset assigns a HandBrake preset to a disc type.
 // discType: 0=DVD, 1=BluRay, 2=4K UHD
 func (w *WailsApp) AssignPreset(discType int, file, name string) {
 	w.backend.SendPresetAssign(disk.DiscType(discType), file, name)
-}
-
-// GetPresets returns available HandBrake presets (custom installed + built-in).
-func (w *WailsApp) GetPresets() (PresetData, error) {
-	custom, err := setup.ListCustomPresets()
-	if err != nil {
-		return PresetData{}, fmt.Errorf("listing custom presets: %w", err)
-	}
-	builtin, err := setup.ListBuiltinPresets(w.cfg.HandBrake.BinaryPath)
-	if err != nil {
-		return PresetData{}, fmt.Errorf("listing builtin presets: %w", err)
-	}
-
-	data := PresetData{
-		Custom:  make([]PresetEntry, len(custom)),
-		Builtin: make([]PresetEntry, len(builtin)),
-	}
-	for i, p := range custom {
-		data.Custom[i] = PresetEntry{Name: p.Name, File: p.File, IsBuiltin: false}
-	}
-	for i, p := range builtin {
-		data.Builtin[i] = PresetEntry{Name: p.Name, File: p.File, IsBuiltin: true}
-	}
-	return data, nil
-}
-
-// InstallPreset installs a HandBrake preset JSON file from the given path.
-func (w *WailsApp) InstallPreset(srcPath string) (string, error) {
-	return setup.InstallPreset(srcPath)
-}
-
-// DeletePreset deletes an installed preset by filename.
-func (w *WailsApp) DeletePreset(filename string) error {
-	return setup.DeletePreset(filename)
 }
 
 // UpdateAllSettings persists all editable settings to the config file and applies them live.

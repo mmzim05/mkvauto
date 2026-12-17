@@ -19,7 +19,6 @@ type Config struct {
 	MakeMKV        MakeMKVConfig         `mapstructure:"makemkv"`
 	HandBrake      HandBrakeConfig       `mapstructure:"handbrake"`
 	TMDB           TMDBConfig            `mapstructure:"tmdb"`
-	SkipEncoding   SkipEncodingConfig    `mapstructure:"skip_encoding"`
 	Mounts         []network.MountConfig `mapstructure:"mounts"`
 	Subtitles      SubtitlesConfig       `mapstructure:"subtitles"`
 	Archive        ArchiveConfig         `mapstructure:"archive"`
@@ -107,13 +106,6 @@ const (
 	VisionLocal  = "local"
 	VisionServer = "server"
 )
-
-// SkipEncodingConfig controls whether ripped files are added to the encoding queue per disc type.
-type SkipEncodingConfig struct {
-	BluRay bool `mapstructure:"bluray"`
-	DVD    bool `mapstructure:"dvd"`
-	UHD4K  bool `mapstructure:"uhd4k"`
-}
 
 type TMDBConfig struct {
 	APIKey  string `mapstructure:"api_key"`

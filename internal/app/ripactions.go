@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,56 +42,6 @@ func (a *App) queueEncode(movie library.Movie, presetFile string) {
 	}
 	a.queue.Add(item)
 	a.emit("queue:update", map[string]interface{}{})
-}
-
-// QueueFile queues any video file for encoding with profile-selected
-// settings. The encode goes to outputDir as "<name> - Encoded.mkv"; the
-// source is never changed. It is how loose files (clips, home videos) go
-// through the same pipeline as ripped discs.
-func (a *App) QueueFile(path, outputDir string) error {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("cannot read %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a file", path)
-	}
-	if outputDir == "" {
-		outputDir = filepath.Dir(path)
-	}
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return err
-	}
-	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	dest := filepath.Join(outputDir, name+" - Encoded.mkv")
-	if _, err := os.Stat(dest); err == nil {
-		return fmt.Errorf("%s already exists", dest)
-	}
-	if a.queue.HasActiveSource(path) {
-		return fmt.Errorf("%s is already in the encode queue", filepath.Base(path))
-	}
-	item := &encode.QueueItem{
-		ID:          uuid.New().String(),
-		SourcePath:  path,
-		DestPath:    dest,
-		DiscType:    disk.DiscTypeBluRay,
-		DiscName:    "File",
-		TitleName:   name,
-		PresetLabel: "Auto",
-		Status:      encode.StatusQueued,
-		Analyzing:   true,
-		Clip:        true,
-		CreatedAt:   time.Now(),
-	}
-	if err := a.queue.Add(item); err != nil {
-		return err
-	}
-	a.emit("queue:update", map[string]interface{}{})
-	return nil
 }
 
 // useAutoProfile reports whether a movie gets settings from the profile

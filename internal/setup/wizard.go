@@ -95,12 +95,6 @@ handbrake:
     audio_languages: ["eng"]
     subtitle_languages: ["eng"]
 
-# Set to true to skip transcoding and keep the raw MKV for that disc type.
-skip_encoding:
-  bluray: false
-  dvd: false
-  uhd4k: false
-
 tmdb:
   enabled: false
   api_key: ""   # Free key from https://www.themoviedb.org/

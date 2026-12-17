@@ -365,16 +365,6 @@ func (a *App) SendWorkerControl(ctrl encode.WorkerControl) {
 	}
 }
 
-// ClearCompleted removes finished items from the queue.
-func (a *App) ClearCompleted() error {
-	return a.queue.ClearCompleted()
-}
-
-// RetryFailed puts every failed item back in the queue.
-func (a *App) RetryFailed() error {
-	return a.queue.RetryFailed()
-}
-
 // SendPresetAssign sets the HandBrake preset of a disc type and saves it.
 func (a *App) SendPresetAssign(discType disk.DiscType, file, name string) {
 	select {

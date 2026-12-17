@@ -10,3 +10,4 @@ build/bin/
 *.pkg.tar.zst
 .env
 .playwright-mcp/
+frontend/wailsjs/

@@ -104,10 +104,3 @@ subtitles:
   # vision_model: "qwen3-vl:2b"
   # vision_api_key: ""
 
-# Skip encoding (rip-only mode) per disc type.
-# When true, ripped files are saved to raw_dir but NOT added to the
-# transcoding queue. Useful if you want to keep lossless MKV files.
-skip_encoding:
-  bluray: false   # Set to true to skip encoding Blu-ray discs
-  dvd: false      # Set to true to skip encoding DVDs
-  uhd4k: false    # Set to true to skip encoding 4K UHD discs (common for preserving HDR)

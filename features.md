@@ -53,8 +53,9 @@
 - [x] automatic encoder profile per movie (`internal/profile`): inspects the
   rip (ffprobe format, HDR/Dolby Vision, 12 sampled segments for brightness
   and grain, interlacing) plus TMDB genres, and picks SVT-AV1 10-bit
-  settings with a stated reason for each choice. Loose files queued with
-  `QueueFile` get a smaller-file "clip" profile. `mkvauto analyze FILE...`
+  settings with a stated reason for each choice. Loose files queued as clips
+  (`QueueItem.Clip`) get a smaller-file profile; nothing queues them since
+  `QueueFile` was removed (#85). `mkvauto analyze FILE...`
   shows the classification and settings without encoding.
   - [ ] still to tune with measured results on full films: the CRF per
     picture size, grain synthesis levels, and whether Dolby Vision sources
