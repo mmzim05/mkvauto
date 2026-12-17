@@ -1,7 +1,6 @@
 package makemkv
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os/exec"
@@ -18,6 +17,7 @@ type Client struct {
 	ripping map[string]*exec.Cmd
 }
 
+// NewClient runs the makemkvcon at binaryPath.
 func NewClient(binaryPath string) *Client {
 	return &Client{
 		binaryPath: binaryPath,
@@ -64,64 +64,33 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 	// Stop makemkvcon when mkvauto dies, so a crash or kill never leaves
 	// it holding the drive.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-
-	// Get stdout pipe to read status messages
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get stdout pipe: %w", err)
 	}
-
-	var outputLines []string
-	var outputMu sync.Mutex
-
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("failed to start makemkvcon: %w", err)
 	}
 
-	// Read and parse output
-	scanner := bufio.NewScanner(stdout)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Store for parsing
-		outputMu.Lock()
+	var outputLines []string
+	forEachLine(ctx, stdout, func(line string) {
 		outputLines = append(outputLines, line)
-		outputMu.Unlock()
-
-		// Check for status updates
-		if status, ok := ParseStatusMessage(line); ok && statusCh != nil {
-			select {
-			case statusCh <- status:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			default:
-			}
+		if status, ok := ParseStatusMessage(line); ok {
+			offer(statusCh, status)
 		}
-
-		// Check for progress updates
-		if current, total, max, ok := ParseProgress(line); ok && progressCh != nil {
-			pct := CalculatePercentage(current, total, max)
-			select {
-			case progressCh <- pct:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			default:
-			}
+		if current, total, max, ok := ParseProgress(line); ok {
+			offer(progressCh, CalculatePercentage(current, total, max))
 		}
+	})
+	waitErr := cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("makemkvcon info failed: %w", waitErr)
 	}
 
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("makemkvcon info failed: %w", err)
-	}
-
-	outputMu.Lock()
-	fullOutput := strings.Join(outputLines, "\n")
-	outputMu.Unlock()
-
-	result, err := ParseInfo(fullOutput)
+	result, err := ParseInfo(strings.Join(outputLines, "\n"))
 	if err != nil {
 		return nil, err
 	}
@@ -134,126 +103,69 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 // RipTitle rips a single title to the output directory
 // Sends progress updates to the progressCh channel
 func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, outputDir string, progressCh chan<- float64, logCh chan<- string) error {
-	// makemkvcon -r --progress=-stdout mkv disc:0 titleID outputDir
 	cmd := exec.CommandContext(ctx, c.binaryPath, "--noscan", "-r", "--progress=-stdout", "mkv", "dev:"+devicePath, fmt.Sprintf("%d", titleID), outputDir)
 	// Stop makemkvcon when mkvauto dies, so a crash or kill never leaves
 	// it holding the drive.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-
-	// Close stdin to prevent any prompts from blocking
-	cmd.Stdin = nil
-
-	// Get stdout pipe to read progress
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("failed to get stdout pipe: %w", err)
 	}
-
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return fmt.Errorf("failed to get stderr pipe: %w", err)
 	}
-
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start makemkvcon: %w", err)
 	}
-	c.mu.Lock()
-	c.ripping[devicePath] = cmd
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.ripping, devicePath)
-		c.mu.Unlock()
-		// A paused rip that is cancelled must not stay stopped.
-		cmd.Process.Signal(syscall.SIGCONT)
-	}()
+	defer c.track(devicePath, cmd)()
 
-	// Read progress from stdout
 	var outcome ripOutcome
-	outDone := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(2)
 	go func() {
-		defer close(outDone)
-		scanner := bufio.NewScanner(stdout)
-		// Increase buffer size for long lines
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 1024*1024)
-
-		for scanner.Scan() {
-			line := scanner.Text()
+		defer readers.Done()
+		forEachLine(ctx, stdout, func(line string) {
 			outcome.observe(line)
-
-			// Send to log channel
-			if logCh != nil {
-				select {
-				case logCh <- line:
-				case <-ctx.Done():
-					return
-				default:
-				}
+			offer(logCh, line)
+			if status, ok := ParseStatusMessage(line); ok {
+				offer(logCh, "STATUS: "+status)
 			}
-
-			// Check for status updates
-			if status, ok := ParseStatusMessage(line); ok && logCh != nil {
-				select {
-				case logCh <- "STATUS: " + status:
-				case <-ctx.Done():
-					return
-				default:
-				}
-			}
-
-			// Check for progress updates
 			if current, total, max, ok := ParseProgress(line); ok {
-				percentage := CalculatePercentage(current, total, max)
-				select {
-				case progressCh <- percentage:
-				case <-ctx.Done():
-					return
-				default:
-					// Don't block if channel is not being read
-				}
+				offer(progressCh, CalculatePercentage(current, total, max))
 			}
-		}
+		})
 	}()
-
-	// Also read stderr to avoid blocking
+	// stderr is read too, so a full pipe never blocks makemkvcon.
 	go func() {
-		scanner := bufio.NewScanner(stderr)
-		// Increase buffer size for long lines
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 1024*1024)
-
-		for scanner.Scan() {
-			line := scanner.Text()
-			// Send stderr to log channel
-			if logCh != nil {
-				select {
-				case logCh <- line:
-				case <-ctx.Done():
-					return
-				default:
-				}
-			}
-		}
+		defer readers.Done()
+		forEachLine(ctx, stderr, func(line string) { offer(logCh, line) })
 	}()
 
-	// All output must be read before Wait closes the pipe.
-	<-outDone
+	// All output must be read before Wait closes the pipes.
+	readers.Wait()
 	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("makemkvcon mkv failed: %w", err)
 	}
 	if err := outcome.err(); err != nil {
 		return err
 	}
-
-	// Send 100% when complete
-	select {
-	case progressCh <- 100.0:
-	case <-ctx.Done():
-	default:
-	}
-
+	offer(progressCh, 100.0)
 	return nil
+}
+
+// track records cmd as the rip running on device; the function it returns
+// forgets it. A paused rip that is cancelled must not stay stopped.
+func (c *Client) track(device string, cmd *exec.Cmd) (done func()) {
+	c.mu.Lock()
+	c.ripping[device] = cmd
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.ripping, device)
+		c.mu.Unlock()
+		cmd.Process.Signal(syscall.SIGCONT)
+	}
 }
 
 // CheckVersion checks if makemkvcon is available

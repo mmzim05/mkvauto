@@ -12,6 +12,7 @@ type Multi struct {
 	backends []Notifier
 }
 
+// NewMulti sends every notification to all backends.
 func NewMulti(backends ...Notifier) *Multi {
 	return &Multi{backends: backends}
 }

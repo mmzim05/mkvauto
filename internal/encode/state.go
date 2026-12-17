@@ -11,6 +11,7 @@ type StatePersistence struct {
 	filePath string
 }
 
+// NewStatePersistence saves state in the file at filePath.
 func NewStatePersistence(filePath string) *StatePersistence {
 	return &StatePersistence{
 		filePath: filePath,

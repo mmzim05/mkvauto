@@ -118,48 +118,10 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 	if err != nil {
 		return nil, artwork, err
 	}
-
-	var movie tmdb.Movie
-	// The artwork question is only asked when the user is there to pick:
-	// they answered the movie question.
-	askArtwork := false
-	if len(movies) == 1 && tmdb.Resembles(discName, movies[0].Title) {
-		movie = movies[0]
-		logCh <- fmt.Sprintf("[%s] One TMDB match, %q: taking it and its top voted artwork",
-			device, movie.Title)
-	} else {
-		id, answered := ask(ctx, a, device, "tmdb:select",
-			map[string]interface{}{
-				"driveID":    device,
-				"discName":   discName,
-				"query":      tmdb.SearchQuery(discName),
-				"candidates": movieCandidates(client, movies),
-			}, a.movieSelectCh)
-		if err := ctx.Err(); err != nil {
-			return nil, artwork, err
-		}
-		switch {
-		case !answered && len(movies) == 0:
-			return nil, artwork, nil
-		case !answered && !tmdb.Resembles(discName, movies[0].Title):
-			logCh <- fmt.Sprintf("[%s] No TMDB choice made; best match %q does not look like %q, so the disc keeps its label (Edit names it)",
-				device, movies[0].Title, discName)
-			return nil, artwork, nil
-		case !answered:
-			movie = movies[0]
-			logCh <- fmt.Sprintf("[%s] No TMDB choice made; using best match %q",
-				device, movie.Title)
-		case id <= 0:
-			logCh <- fmt.Sprintf("[%s] TMDB match skipped by user", device)
-			return nil, artwork, nil
-		default:
-			// The user may have picked a result of their own search, so
-			// look the ID up rather than only among the first results.
-			if movie, err = client.MovieByID(id); err != nil {
-				return nil, artwork, err
-			}
-			askArtwork = true
-		}
+	movie, askArtwork, err := a.pickMovie(ctx, client, device, discName,
+		movies, logCh)
+	if err != nil || movie == nil {
+		return nil, artwork, err
 	}
 	identified(movieMatch{
 		title:  movieTitle(movie.Title, movie.Year()),
@@ -174,11 +136,10 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 		"title":   movieTitle(movie.Title, movie.Year()),
 	})
 
-	info, err := client.MovieInfoFor(movie)
+	info, err := client.MovieInfoFor(*movie)
 	if err != nil {
 		return nil, artwork, err
 	}
-
 	posters := artworkOptions(client, info.Posters, "w342")
 	backdrops := artworkOptions(client, info.Backdrops, "w300")
 	if len(posters) > 0 {
@@ -187,10 +148,69 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 	if len(backdrops) > 0 {
 		artwork.backdrop.Path = backdrops[0].Path
 	}
-
 	if !askArtwork {
 		return info, artwork, nil
 	}
+	artwork, err = a.pickArtwork(ctx, device, info, posters, backdrops,
+		artwork, logCh)
+	if err != nil {
+		return nil, artwork, err
+	}
+	return info, artwork, nil
+}
+
+// pickMovie chooses the TMDB movie of the disc among the search results:
+// the one match that looks like the label, else the user's answer, else
+// after the timeout the best match when it looks like the label. A nil
+// movie means none. askArtwork is true when the user picked the movie, so
+// they are there to pick its artwork too.
+func (a *App) pickMovie(ctx context.Context, client *tmdb.Client,
+	device, discName string, movies []tmdb.Movie, logCh chan<- string,
+) (movie *tmdb.Movie, askArtwork bool, err error) {
+	if len(movies) == 1 && tmdb.Resembles(discName, movies[0].Title) {
+		logCh <- fmt.Sprintf("[%s] One TMDB match, %q: taking it and its top voted artwork",
+			device, movies[0].Title)
+		return &movies[0], false, nil
+	}
+	id, answered := ask(ctx, a, device, "tmdb:select",
+		map[string]interface{}{
+			"driveID":    device,
+			"discName":   discName,
+			"query":      tmdb.SearchQuery(discName),
+			"candidates": movieCandidates(client, movies),
+		}, a.movieSelectCh)
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	switch {
+	case !answered && len(movies) == 0:
+		return nil, false, nil
+	case !answered && !tmdb.Resembles(discName, movies[0].Title):
+		logCh <- fmt.Sprintf("[%s] No TMDB choice made; best match %q does not look like %q, so the disc keeps its label (Edit names it)",
+			device, movies[0].Title, discName)
+		return nil, false, nil
+	case !answered:
+		logCh <- fmt.Sprintf("[%s] No TMDB choice made; using best match %q",
+			device, movies[0].Title)
+		return &movies[0], false, nil
+	case id <= 0:
+		logCh <- fmt.Sprintf("[%s] TMDB match skipped by user", device)
+		return nil, false, nil
+	}
+	// The user may have picked a result of their own search, so look the ID
+	// up rather than only among the first results.
+	picked, err := client.MovieByID(id)
+	if err != nil {
+		return nil, false, err
+	}
+	return &picked, true, nil
+}
+
+// pickArtwork asks which cover and backdrop to save; without an answer
+// after the timeout the top voted ones in artwork stay.
+func (a *App) pickArtwork(ctx context.Context, device string,
+	info *tmdb.MovieInfo, posters, backdrops []model.ArtworkOption,
+	artwork artworkPick, logCh chan<- string) (artworkPick, error) {
 	choice, answered := ask(ctx, a, device, "artwork:select",
 		map[string]interface{}{
 			"driveID":   device,
@@ -199,14 +219,15 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 			"backdrops": backdrops,
 		}, a.artworkSelectCh)
 	if err := ctx.Err(); err != nil {
-		return nil, artwork, err
+		return artwork, err
 	}
 	if !answered {
 		logCh <- fmt.Sprintf("[%s] No artwork choice made; using top voted",
 			device)
-		return info, artwork, nil
+		return artwork, nil
 	}
 	artwork.chosen = true
+	var err error
 	artwork.cover, err = chosenArtwork(posters, choice.Poster,
 		choice.PosterUpload, artwork.cover)
 	if err != nil {
@@ -217,7 +238,7 @@ func (a *App) lookupMovie(ctx context.Context, client *tmdb.Client,
 	if err != nil {
 		logCh <- fmt.Sprintf("[%s] Uploaded banner rejected: %v", device, err)
 	}
-	return info, artwork, nil
+	return artwork, nil
 }
 
 // chosenArtwork returns the user's upload, or the TMDB image they picked.

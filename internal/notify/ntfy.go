@@ -12,6 +12,7 @@ type Ntfy struct {
 	url string
 }
 
+// NewNtfy posts to the ntfy topic at url.
 func NewNtfy(url string) *Ntfy {
 	return &Ntfy{url: url}
 }

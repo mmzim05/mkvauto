@@ -12,6 +12,7 @@ const (
 	DiscTypeUHD4K
 )
 
+// String is the disc type's name.
 func (dt DiscType) String() string {
 	switch dt {
 	case DiscTypeDVD:

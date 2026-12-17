@@ -17,6 +17,7 @@ type DiscordWebhook struct {
 	webhookURL string
 }
 
+// NewDiscordWebhook posts to the webhook; an empty URL sends nothing.
 func NewDiscordWebhook(webhookURL string) *DiscordWebhook {
 	return &DiscordWebhook{
 		webhookURL: webhookURL,

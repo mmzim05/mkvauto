@@ -25,6 +25,7 @@ type Detector struct {
 	status func() (int, error)
 }
 
+// NewDetector watches the drive at devicePath for inserted discs.
 func NewDetector(devicePath string) *Detector {
 	d := &Detector{
 		devicePath:   devicePath,

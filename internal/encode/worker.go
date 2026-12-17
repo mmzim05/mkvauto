@@ -48,6 +48,7 @@ type Worker struct {
 	Finished func(id string)
 }
 
+// NewWorker is an encoder that takes items from queue and runs them with handbrake.
 func NewWorker(queue *Queue, handbrake *HandBrake, progressCh chan<- ProgressUpdate, controlCh <-chan WorkerControl, logCh chan<- string) *Worker {
 	return &Worker{
 		queue:      queue,

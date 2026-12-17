@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -89,6 +90,7 @@ type App struct {
 	emit          func(string, interface{})
 }
 
+// New builds the app from its config; Startup starts its work.
 func New(cfg *config.Config, configPath string) (*App, error) {
 	stateDir, err := stateDir()
 	if err != nil {
@@ -163,40 +165,19 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
-	lockPath := filepath.Join(dir, "mkvauto.lock")
-
-	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	unlock, err := lockInstance(filepath.Join(dir, "mkvauto.lock"))
 	if err != nil {
-		if os.IsExist(err) {
-			if pid := getRunningPID(lockPath); pid != 0 {
-				if err := killProcess(pid); err != nil {
-					return fmt.Errorf("another instance is running (PID %d)", pid)
-				}
-				time.Sleep(500 * time.Millisecond)
-			}
-			os.Remove(lockPath)
-			lockFile, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err != nil {
-				return fmt.Errorf("failed to create lock file: %w", err)
-			}
-		} else {
-			return fmt.Errorf("failed to create lock file: %w", err)
-		}
+		return err
 	}
-	defer func() {
-		lockFile.Close()
-		os.Remove(lockPath)
-	}()
-
-	fmt.Fprintf(lockFile, "%d\n", os.Getpid())
+	defer unlock()
 
 	if err := a.queue.LoadState(); err != nil {
 		return fmt.Errorf("failed to load queue state: %w", err)
 	}
 	a.logSystemProblems()
 
-	logPath := filepath.Join(dir, "mkvauto.log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	logFile, err := os.OpenFile(filepath.Join(dir, "mkvauto.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return fmt.Errorf("failed to open log file: %w", err)
 	}
@@ -204,31 +185,72 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	a.logFile = logFile
 	fmt.Fprintf(logFile, "=== Session started at %s ===\n", time.Now().Format(time.RFC3339))
 
+	if err := a.mountFolders(logFile); err != nil {
+		return err
+	}
+	a.removeLeftovers()
+	if err := a.makeFolders(); err != nil {
+		return err
+	}
+	a.launchWork(ctx, dir)
+
+	<-ctx.Done()
+	return nil
+}
+
+// lockInstance takes the single-instance lock file at path, ending the
+// instance that holds it (a stale file is replaced). The returned function
+// gives the lock up.
+func lockInstance(path string) (unlock func(), err error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if os.IsExist(err) {
+		if pid := getRunningPID(path); pid != 0 {
+			if err := killProcess(pid); err != nil {
+				return nil, fmt.Errorf("another instance is running (PID %d)", pid)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		os.Remove(path)
+		file, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to create lock file: %w", err)
+	}
+	fmt.Fprintf(file, "%d\n", os.Getpid())
+	return func() {
+		file.Close()
+		os.Remove(path)
+	}, nil
+}
+
+// mountFolders mounts the configured network folders and turns network
+// addresses of raw_dir and encoded_dir into their local paths.
+func (a *App) mountFolders(logFile io.Writer) error {
 	for _, mount := range a.config.Mounts {
 		fmt.Fprintf(logFile, "Mounting %s %s → %s\n", mount.Type, mount.URI, mount.MountPoint)
 		if err := network.EnsureMounted(mount); err != nil {
 			fmt.Fprintf(logFile, "WARNING: mount failed: %v\n", err)
 		}
 	}
-
-	if network.IsRemote(a.config.RawDir) {
-		resolved, err := network.Resolve(a.config.RawDir)
-		if err != nil {
-			return fmt.Errorf("could not mount raw_dir: %w", err)
+	for _, folder := range []struct {
+		name string
+		path *string
+	}{{"raw_dir", &a.config.RawDir}, {"encoded_dir", &a.config.EncodedDir}} {
+		if !network.IsRemote(*folder.path) {
+			continue
 		}
-		fmt.Fprintf(logFile, "raw_dir %s → %s\n", a.config.RawDir, resolved)
-		a.config.RawDir = resolved
-	}
-	if network.IsRemote(a.config.EncodedDir) {
-		resolved, err := network.Resolve(a.config.EncodedDir)
+		resolved, err := network.Resolve(*folder.path)
 		if err != nil {
-			return fmt.Errorf("could not mount encoded_dir: %w", err)
+			return fmt.Errorf("could not mount %s: %w", folder.name, err)
 		}
-		fmt.Fprintf(logFile, "encoded_dir %s → %s\n", a.config.EncodedDir, resolved)
-		a.config.EncodedDir = resolved
+		fmt.Fprintf(logFile, "%s %s → %s\n", folder.name, *folder.path, resolved)
+		*folder.path = resolved
 	}
-	a.removeLeftovers()
+	return nil
+}
 
+// makeFolders creates the rip staging folder and the library.
+func (a *App) makeFolders() error {
 	if a.config.RawDir != "" {
 		if err := os.MkdirAll(a.config.RawDir, 0755); err != nil {
 			return fmt.Errorf("failed to create raw_dir %s: %w", a.config.RawDir, err)
@@ -237,7 +259,12 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	if err := os.MkdirAll(a.config.EncodedDir, 0755); err != nil {
 		return fmt.Errorf("failed to create encoded_dir %s: %w", a.config.EncodedDir, err)
 	}
+	return nil
+}
 
+// launchWork starts every background job of the app; dir is its state
+// folder.
+func (a *App) launchWork(ctx context.Context, dir string) {
 	progressCh := make(chan encode.ProgressUpdate, 10)
 	logCh := make(chan string, 100)
 	go a.startEncodingWorker(ctx, progressCh, logCh)
@@ -262,9 +289,6 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	go a.runMovieTasks(ctx)
 	a.recoveries.path = filepath.Join(dir, "recovery.json")
 	go a.resumeRecoveries(ctx)
-
-	<-ctx.Done()
-	return nil
 }
 
 // --- Exported channel-write methods called by WailsApp ---
@@ -318,6 +342,7 @@ func (a *App) SaveLicense(key string) error {
 	return nil
 }
 
+// SendCancelRip asks the rip on a drive to stop.
 func (a *App) SendCancelRip(driveID string) {
 	select {
 	case a.cancelRipCh <- driveID:
@@ -325,6 +350,7 @@ func (a *App) SendCancelRip(driveID string) {
 	}
 }
 
+// SendScanRequest asks every drive to be scanned again.
 func (a *App) SendScanRequest() {
 	select {
 	case a.scanRequestCh <- struct{}{}:
@@ -332,6 +358,7 @@ func (a *App) SendScanRequest() {
 	}
 }
 
+// SendWorkerControl pauses, resumes or stops this machine's encoder.
 func (a *App) SendWorkerControl(ctrl encode.WorkerControl) {
 	select {
 	case a.workerControl <- ctrl:
@@ -339,14 +366,17 @@ func (a *App) SendWorkerControl(ctrl encode.WorkerControl) {
 	}
 }
 
+// ClearCompleted removes finished items from the queue.
 func (a *App) ClearCompleted() error {
 	return a.queue.ClearCompleted()
 }
 
+// RetryFailed puts every failed item back in the queue.
 func (a *App) RetryFailed() error {
 	return a.queue.RetryFailed()
 }
 
+// SendPresetAssign sets the HandBrake preset of a disc type and saves it.
 func (a *App) SendPresetAssign(discType disk.DiscType, file, name string) {
 	select {
 	case a.presetAssignCh <- model.PresetAssignment{DiscType: discType, File: file, Name: name}:
@@ -436,6 +466,7 @@ func (a *App) GetRippedMovies() ([]library.Movie, error) {
 	return a.lib().Movies()
 }
 
+// GetConfig is the live config.
 func (a *App) GetConfig() *config.Config {
 	return a.config
 }

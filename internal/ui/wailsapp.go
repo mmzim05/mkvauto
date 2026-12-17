@@ -32,6 +32,7 @@ type WailsApp struct {
 	configPath string
 }
 
+// NewWailsApp builds the app behind the window and the web page.
 func NewWailsApp(cfg *config.Config, configPath string) (*WailsApp, error) {
 	backend, err := app.New(cfg, configPath)
 	if err != nil {

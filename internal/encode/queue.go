@@ -21,6 +21,7 @@ const (
 	StatusFailed
 )
 
+// String is the status's name.
 func (s ItemStatus) String() string {
 	switch s {
 	case StatusQueued:
@@ -103,6 +104,7 @@ func (q *Queue) RunFile() string {
 	return q.runFile
 }
 
+// NewQueue is a queue saved in the file at statePath.
 func NewQueue(statePath string) *Queue {
 	return &Queue{
 		items:       make([]*QueueItem, 0),

@@ -36,6 +36,7 @@ type HandBrake struct {
 // encode; the card shows it as a tab of its own.
 const GrainStep = "Adding grain"
 
+// NewHandBrake is a HandBrake wrapper set up from the config.
 func NewHandBrake(cfg *config.Config) *HandBrake {
 	return &HandBrake{
 		config: cfg,
