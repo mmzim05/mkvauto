@@ -13,9 +13,9 @@ import (
 	"github.com/mmzim/mkvauto/internal/hub"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
-	"github.com/mmzim/mkvauto/internal/report"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
+	"github.com/mmzim/mkvauto/internal/report"
 	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 )
