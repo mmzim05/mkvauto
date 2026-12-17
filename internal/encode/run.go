@@ -25,6 +25,8 @@ var (
 	ErrNotRunning = errors.New("no encode left running for this item")
 	// ErrDetached: this session ended and left the encode running.
 	ErrDetached = errors.New("the encode goes on after this session")
+	// ErrKilled: HandBrakeCLI was killed (stopped or deleted by the user).
+	ErrKilled = errors.New("HandBrakeCLI was killed")
 )
 
 const (
@@ -161,7 +163,7 @@ func (job *runJob) signal(sig syscall.Signal) error {
 func (job *runJob) result() error {
 	code, ok := job.detached().ExitCode()
 	if !ok {
-		return errors.New("HandBrakeCLI was killed")
+		return ErrKilled
 	}
 	if code != 0 {
 		return fmt.Errorf("HandBrakeCLI failed: exit status %d", code)

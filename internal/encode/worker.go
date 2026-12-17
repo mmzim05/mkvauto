@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -136,114 +135,108 @@ type encodeFunc func(ctx context.Context, item *QueueItem,
 // encodeItem encodes a single item, already marked encoding.
 func (w *Worker) encodeItem(ctx context.Context, item *QueueItem, run encodeFunc) {
 	// Send initial progress update to set currentEncode in UI
-	w.progressCh <- ProgressUpdate{
-		ItemID:   item.ID,
-		Progress: 0,
-	}
+	w.progressCh <- ProgressUpdate{ItemID: item.ID, Progress: 0}
 
-	// Create progress channel for this item
 	progressCh := make(chan float64, 10)
+	forwardDone := w.forwardProgress(item.ID, progressCh)
+	itemLog, stopLog := w.tagLog(item.ID)
+	defer stopLog()
 
-	// Forward progress updates
-	forwardDone := make(chan struct{})
-	go func() {
-		defer close(forwardDone)
-		for progress := range progressCh {
-			w.queue.UpdateProgress(item.ID, progress)
-			w.progressCh <- ProgressUpdate{
-				ItemID:   item.ID,
-				Progress: progress,
-			}
-		}
-	}()
-
-	// Tag HandBrake's log lines with the item so its card can show them.
-	itemLog := w.logCh
-	if w.logCh != nil {
-		tagged := make(chan string, 100)
-		itemLog = tagged
-		forwarded := make(chan struct{})
-		defer func() {
-			close(tagged)
-			<-forwarded
-		}()
-		go func() {
-			defer close(forwarded)
-			for line := range tagged {
-				w.logCh <- fmt.Sprintf("[encode:%s] %s", item.ID, line)
-			}
-		}()
-	}
-
-	// Monitor control channel during encoding
 	encodeDone := make(chan error, 1)
 	go func() {
 		encodeDone <- run(ctx, item, progressCh, itemLog)
 	}()
-
-	// Wait for encoding to complete or control signal
+	// Control commands are handled while the encode runs.
 	var err error
-	for {
+	for waiting := true; waiting; {
 		select {
 		case err = <-encodeDone:
-			goto handleResult
+			waiting = false
 		case ctrl := <-w.controlCh:
 			w.handleControl(ctrl)
 		}
 	}
-
-handleResult:
 	close(progressCh)
 	// Drain forwarded progress so it cannot arrive after the Done update.
 	<-forwardDone
+	w.finishItem(ctx, item, err)
+}
 
+// forwardProgress passes the encode's progress to the queue and the page
+// until progressCh is closed; the returned channel closes once it has.
+func (w *Worker) forwardProgress(id string, progressCh <-chan float64) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for progress := range progressCh {
+			w.queue.UpdateProgress(id, progress)
+			w.progressCh <- ProgressUpdate{ItemID: id, Progress: progress}
+		}
+	}()
+	return done
+}
+
+// tagLog returns the channel HandBrake's log lines go to, tagged with the
+// item so its card can show them, and the function that ends it.
+func (w *Worker) tagLog(id string) (lines chan<- string, stop func()) {
+	if w.logCh == nil {
+		return w.logCh, func() {}
+	}
+	tagged := make(chan string, 100)
+	forwarded := make(chan struct{})
+	go func() {
+		defer close(forwarded)
+		for line := range tagged {
+			w.logCh <- fmt.Sprintf("[encode:%s] %s", id, line)
+		}
+	}()
+	return tagged, func() {
+		close(tagged)
+		<-forwarded
+	}
+}
+
+// finishItem records how the item's encode ended.
+func (w *Worker) finishItem(ctx context.Context, item *QueueItem, err error) {
 	switch {
 	case errors.Is(err, ErrDetached) || ctx.Err() != nil:
 		// This session ends: the next start follows the encode when it
 		// was left running, else starts it over.
-		return
 	case errors.Is(err, ErrNotRunning):
-		if err := w.queue.Requeue(item.ID); err != nil && w.logCh != nil {
-			w.logCh <- fmt.Sprintf("[encode:%s] Requeue: %v", item.ID, err)
+		if err := w.queue.Requeue(item.ID); err != nil {
+			w.log(item.ID, "Requeue: %v", err)
 		}
-		return
-	}
-	if err != nil {
-		// Check if it was cancelled (process killed)
-		errStr := err.Error()
-		if strings.Contains(errStr, "killed") || strings.Contains(errStr, "signal") {
-			// Check if we should delete or just fail
-			if w.shouldDeleteCurrent {
-				// Delete from queue
-				w.queue.Remove(item.ID)
-				if w.logCh != nil {
-					w.logCh <- fmt.Sprintf("[encode:%s] Encoding cancelled and removed: %s", item.ID, item.TitleName)
-				}
-				w.shouldDeleteCurrent = false
-				return
-			} else {
-				// Back to Queued, on hold until the user releases it.
-				if err := w.queue.Stop(item.ID); err != nil && w.logCh != nil {
-					w.logCh <- fmt.Sprintf("[encode:%s] Requeue stopped encode: %v", item.ID, err)
-				}
-				if w.logCh != nil {
-					w.logCh <- fmt.Sprintf("[encode:%s] Encoding stopped, queued on hold: %s", item.ID, item.TitleName)
-				}
-				return
-			}
-		}
-
-		// Real failure - mark as failed
+	case errors.Is(err, ErrKilled):
+		w.finishKilled(item)
+	case err != nil:
 		w.queue.Fail(item.ID, err)
-		if w.logCh != nil {
-			w.logCh <- fmt.Sprintf("[encode:%s] Encoding failed: %v", item.ID, err)
+		w.log(item.ID, "Encoding failed: %v", err)
+	default:
+		w.queue.Complete(item.ID)
+		if w.Finished != nil {
+			w.Finished(item.ID)
 		}
+	}
+}
+
+// finishKilled handles an encode the user cancelled: Delete removes the
+// item, Stop puts it back in the queue on hold until the user releases it.
+func (w *Worker) finishKilled(item *QueueItem) {
+	if w.shouldDeleteCurrent {
+		w.queue.Remove(item.ID)
+		w.log(item.ID, "Encoding cancelled and removed: %s", item.TitleName)
+		w.shouldDeleteCurrent = false
 		return
 	}
+	if err := w.queue.Stop(item.ID); err != nil {
+		w.log(item.ID, "Requeue stopped encode: %v", err)
+	}
+	w.log(item.ID, "Encoding stopped, queued on hold: %s", item.TitleName)
+}
 
-	// Mark as complete
-	w.queue.Complete(item.ID)
-	if w.Finished != nil {
-		w.Finished(item.ID)
+// log adds a line about an item's encode to the log, if it is kept.
+func (w *Worker) log(id, format string, args ...interface{}) {
+	if w.logCh != nil {
+		w.logCh <- fmt.Sprintf("[encode:%s] ", id) + fmt.Sprintf(format, args...)
 	}
 }
