@@ -132,10 +132,35 @@ func MatchGrain(ctx context.Context, handbrake, path string, analysis *Analysis,
 		base: withoutGrainOptions(settings.Options), progress: progress,
 		path: path, duration: analysis.Duration, tuning: tuning,
 		total: 5 * tuning.Spots}
-	for _, at := range analysis.GrainClips[:min(len(analysis.GrainClips), tuning.Spots)] {
+	if err := trial.cutSpots(ctx, analysis.GrainClips); err != nil {
+		return err
+	}
+	if len(trial.clips) == 0 {
+		return nil
+	}
+	// Per clip: a kept-grain encode, a measure and a check; each denoise
+	// strength tried adds an encode.
+	trial.total = trial.done + 3*len(trial.clips)
+
+	if err := trial.scanScenes(ctx); err != nil {
+		return err
+	}
+	table, err := trial.grainTable(ctx)
+	if err != nil {
+		return err
+	}
+	return trial.chooseBest(ctx, table)
+}
+
+// cutSpots cuts the clips the trial works on: the given places first, then
+// random ones, until there are tuning.Spots of them or the film has no
+// more.
+func (trial *grainTrial) cutSpots(ctx context.Context, places []float64) error {
+	spots := trial.tuning.Spots
+	for _, at := range places[:min(len(places), spots)] {
 		trial.at(fmt.Sprintf("Cutting grain spot %d of %d", len(trial.clips)+1,
-			tuning.Spots), 1)
-		clip, err := trial.cut(ctx, path, at, trial.nextClip())
+			spots), 1)
+		clip, err := trial.cut(ctx, trial.path, at, trial.nextClip())
 		if err != nil {
 			return err
 		}
@@ -143,9 +168,9 @@ func MatchGrain(ctx context.Context, handbrake, path string, analysis *Analysis,
 			trial.clips = append(trial.clips, clip)
 		}
 	}
-	for len(trial.clips) < tuning.Spots {
+	for len(trial.clips) < spots {
 		trial.at(fmt.Sprintf("Cutting grain spot %d of %d", len(trial.clips)+1,
-			tuning.Spots), 1)
+			spots), 1)
 		clip, ok, err := trial.randomClip(ctx)
 		if err != nil {
 			return err
@@ -155,43 +180,51 @@ func MatchGrain(ctx context.Context, handbrake, path string, analysis *Analysis,
 		}
 		trial.clips = append(trial.clips, clip)
 	}
-	if len(trial.clips) == 0 {
-		return nil
-	}
-	// Per clip: a kept-grain encode, a measure and a check; each denoise
-	// strength tried adds an encode.
-	trial.total = trial.done + 3*len(trial.clips)
+	return nil
+}
 
-	// The film's grain scene by scene, so the table's strength can follow
-	// it (scenes.go). Without it the table has one strength.
+// scanScenes measures the film's grain scene by scene, so the table's
+// strength can follow it (scenes.go). Without it the table has one
+// strength. Only a stopped context is an error.
+func (trial *grainTrial) scanScenes(ctx context.Context) error {
 	trial.at("Measuring the film's grain scene by scene", 0)
-	scenes, scanErr := scanSceneGrain(ctx, path)
-	if scanErr != nil {
+	scenes, err := scanSceneGrain(ctx, trial.path)
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		settings.Reasons = append(settings.Reasons,
-			"grain scene scan failed ("+scanErr.Error()+"): one grain strength for the whole film")
+		trial.settings.Reasons = append(trial.settings.Reasons,
+			"grain scene scan failed ("+err.Error()+"): one grain strength for the whole film")
 	}
 	trial.scenes = scenes
+	return nil
+}
 
-	var table *tableChoice
-	grav1synth, findErr := tools.Grav1synth()
-	if findErr == nil {
-		var err error
-		table, err = trial.tryGrainTable(ctx, grav1synth)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			settings.Reasons = append(settings.Reasons,
-				"grain table failed ("+err.Error()+"); using the encoder's grain instead")
-		}
-	} else {
-		settings.Reasons = append(settings.Reasons,
-			"no grav1synth ("+findErr.Error()+"); using the encoder's grain instead of a grain table")
+// grainTable tries a grain table; nil means none (no grav1synth, a failed
+// try, or denoising that blurs), with the reason in the settings. Only a
+// stopped context is an error.
+func (trial *grainTrial) grainTable(ctx context.Context) (*tableChoice, error) {
+	grav1synth, err := tools.Grav1synth()
+	if err != nil {
+		trial.settings.Reasons = append(trial.settings.Reasons,
+			"no grav1synth ("+err.Error()+"); using the encoder's grain instead of a grain table")
+		return nil, nil
 	}
-	// The encoder's grain synthesis is tuned too, and the best fit wins.
+	table, err := trial.tryGrainTable(ctx, grav1synth)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		trial.settings.Reasons = append(trial.settings.Reasons,
+			"grain table failed ("+err.Error()+"); using the encoder's grain instead")
+	}
+	return table, nil
+}
+
+// chooseBest tunes the encoder's own grain too and applies the better fit
+// of it and the grain table; without a table the settings are left alone.
+func (trial *grainTrial) chooseBest(ctx context.Context, table *tableChoice) error {
+	settings := trial.settings
 	synthesis, err := trial.matchSynthesis(ctx)
 	if table == nil || errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) {
@@ -258,100 +291,31 @@ func (trial *grainTrial) tryGrainTable(ctx context.Context,
 	levels := denoiseLevels(estimateGrainLevel(trial.clips[0].grain.Fine))
 	// The clips with the real grain kept: the detail to hold and the size
 	// to compare with.
-	var keptKbps, keptErr float64
-	for index, clip := range trial.clips {
-		trial.at(fmt.Sprintf("Grain table: kept-grain trial encode %d of %d",
-			index+1, len(trial.clips)), 1)
-		kept := filepath.Join(trial.dir, fmt.Sprintf("kept-%d.mkv", index))
-		kbps, err := trial.encode(ctx, clip.path, kept,
-			joinOptions(trial.base, grainOptions(levels[0], false)))
-		if err != nil {
-			return nil, err
-		}
-		keptKbps += kbps
-		loss, err := structureError(ctx, kept, clip.path)
-		if err != nil {
-			return nil, err
-		}
-		keptErr += loss
+	kept, err := trial.encodeClips(ctx, "kept-grain", "kept",
+		joinOptions(trial.base, grainOptions(levels[0], false)), "")
+	if err != nil {
+		return nil, err
 	}
-
-	// The strongest denoising that keeps the detail.
-	denoise := 0
-	options := ""
-	denoised := make([]string, len(trial.clips))
-	var denoisedKbps float64
-	var tried []string
-	for _, level := range levels {
-		trial.total += len(trial.clips)
-		options = joinOptions(trial.base, grainOptions(level, true))
-		denoisedKbps = 0
-		denoisedErr := 0.0
-		for index, clip := range trial.clips {
-			trial.at(fmt.Sprintf("Grain table: denoised trial encode %d of %d (film-grain %d)",
-				index+1, len(trial.clips), level), 1)
-			denoised[index] = filepath.Join(trial.dir, fmt.Sprintf("denoised-%d-%d.mkv", level, index))
-			kbps, err := trial.encode(ctx, clip.path, denoised[index], options)
-			if err != nil {
-				return nil, err
-			}
-			denoisedKbps += kbps
-			loss, err := structureError(ctx, denoised[index], clip.path)
-			if err != nil {
-				return nil, err
-			}
-			denoisedErr += loss
-		}
-		extra := 0.0
-		if keptErr > 0 {
-			extra = denoisedErr/keptErr - 1
-		}
-		tried = append(tried, fmt.Sprintf("film-grain %d loses %.0f%%", level, max(extra, 0)*100))
-		if extra <= grainDetailLoss {
-			denoise = level
-			break
-		}
+	denoise, err := trial.strongestDenoise(ctx, levels, kept.loss)
+	if err != nil {
+		return nil, err
 	}
-	if denoise == 0 {
+	if denoise.level == 0 {
 		trial.settings.Reasons = append(trial.settings.Reasons, fmt.Sprintf(
 			"grain table: denoising blurs the picture (detail against keeping the grain: %s): using the encoder's grain",
-			strings.Join(tried, ", ")))
+			strings.Join(denoise.tried, ", ")))
 		return nil, nil
 	}
-
 	for index := range trial.clips {
-		trial.clips[index].denoised = denoised[index]
+		trial.clips[index].denoised = denoise.encodes[index]
 	}
-	var entries []grainEntry
-	for index, clip := range trial.clips {
-		step := fmt.Sprintf("%d of %d", index+1, len(trial.clips))
-		trial.at("Grain table: measuring the film's grain "+step, 1)
-		clean := filepath.Join(trial.dir, fmt.Sprintf("clean-%d.mkv", index))
-		if _, err := run(ctx, grainMatchTimeout, grav1synth, "remove",
-			clip.denoised, "-o", clean, "-y"); err != nil {
-			return nil, fmt.Errorf("grav1synth remove: %w", err)
-		}
-		table := filepath.Join(trial.dir, fmt.Sprintf("clip-%d.tbl", index))
-		if _, err := run(ctx, grainMatchTimeout, grav1synth, "diff",
-			clip.path, clean, "-o", table, "-y"); err != nil {
-			return nil, fmt.Errorf("grav1synth diff: %w", err)
-		}
-		text, err := os.ReadFile(table)
-		if err != nil {
-			return nil, fmt.Errorf("read grain table: %w", err)
-		}
-		clipEntries, err := parseGrainTable(string(text))
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, clipEntries...)
-	}
-	table, err := filmGrainTable(entries)
+	table, err := trial.measureTable(ctx, grav1synth)
 	if err != nil {
 		return nil, err
 	}
 
-	tuned, best, passes, err := trial.tuneTable(ctx, grav1synth, table, options)
+	tuned, best, passes, err := trial.tuneTable(ctx, grav1synth, table,
+		denoise.options)
 	if err != nil {
 		return nil, err
 	}
@@ -359,14 +323,118 @@ func (trial *grainTrial) tryGrainTable(ctx context.Context,
 	if trial.scenes.typical > 0 {
 		scenes = trial.scenes.scenes()
 	}
-	saving := 100 * (1 - denoisedKbps/keptKbps)
+	saving := 100 * (1 - denoise.kbps/kept.kbps)
 	measured := fmt.Sprintf("strength x%.2f after %s, on %d spots of the film: %s; %s; "+
 		"%.0f%% smaller than keeping the real grain", best.scale,
 		strings.Join(passes, ", "), len(trial.clips), best.describe(),
 		sceneSummary(scenes), saving)
-	return &tableChoice{options: options, table: tuned, scenes: scenes, fit: best, reason: fmt.Sprintf(
+	return &tableChoice{options: denoise.options, table: tuned, scenes: scenes, fit: best, reason: fmt.Sprintf(
 		"grain table: the encoder denoises (film-grain=%d; detail against keeping the grain: %s) and grav1synth writes the film's own grain into the encode (%s)",
-		denoise, strings.Join(tried, ", "), measured)}, nil
+		denoise.level, strings.Join(denoise.tried, ", "), measured)}, nil
+}
+
+// clipEncodes are the trial encodes of every clip with one set of options:
+// the files, their summed bitrate and their summed structure error.
+type clipEncodes struct {
+	files   []string
+	kbps    float64
+	loss    float64
+	options string
+}
+
+// encodeClips trial-encodes every clip with options. what and suffix name
+// the step; prefix names the files.
+func (trial *grainTrial) encodeClips(ctx context.Context, what, prefix,
+	options, suffix string) (clipEncodes, error) {
+	encodes := clipEncodes{options: options}
+	for index, clip := range trial.clips {
+		trial.at(fmt.Sprintf("Grain table: %s trial encode %d of %d%s", what,
+			index+1, len(trial.clips), suffix), 1)
+		out := filepath.Join(trial.dir, fmt.Sprintf("%s-%d.mkv", prefix, index))
+		kbps, err := trial.encode(ctx, clip.path, out, options)
+		if err != nil {
+			return encodes, err
+		}
+		loss, err := structureError(ctx, out, clip.path)
+		if err != nil {
+			return encodes, err
+		}
+		encodes.files = append(encodes.files, out)
+		encodes.kbps += kbps
+		encodes.loss += loss
+	}
+	return encodes, nil
+}
+
+// denoising is the strongest denoise level that keeps the detail, with its
+// encodes; level is 0 when none does. tried says what each level lost.
+type denoising struct {
+	level   int
+	options string
+	encodes []string
+	kbps    float64
+	tried   []string
+}
+
+// strongestDenoise tries the levels in turn and takes the first whose
+// picture loses at most grainDetailLoss more detail than keeping the grain
+// (keptLoss).
+func (trial *grainTrial) strongestDenoise(ctx context.Context, levels []int,
+	keptLoss float64) (denoising, error) {
+	var result denoising
+	for _, level := range levels {
+		trial.total += len(trial.clips)
+		options := joinOptions(trial.base, grainOptions(level, true))
+		encodes, err := trial.encodeClips(ctx, "denoised",
+			fmt.Sprintf("denoised-%d", level), options,
+			fmt.Sprintf(" (film-grain %d)", level))
+		if err != nil {
+			return result, err
+		}
+		extra := 0.0
+		if keptLoss > 0 {
+			extra = encodes.loss/keptLoss - 1
+		}
+		result.tried = append(result.tried,
+			fmt.Sprintf("film-grain %d loses %.0f%%", level, max(extra, 0)*100))
+		if extra <= grainDetailLoss {
+			result.level, result.options = level, options
+			result.encodes, result.kbps = encodes.files, encodes.kbps
+			return result, nil
+		}
+	}
+	return result, nil
+}
+
+// measureTable measures the film's grain on every clip, against its
+// denoised encode, and merges the readings into one grain table.
+func (trial *grainTrial) measureTable(ctx context.Context,
+	grav1synth string) (string, error) {
+	var entries []grainEntry
+	for index, clip := range trial.clips {
+		step := fmt.Sprintf("%d of %d", index+1, len(trial.clips))
+		trial.at("Grain table: measuring the film's grain "+step, 1)
+		clean := filepath.Join(trial.dir, fmt.Sprintf("clean-%d.mkv", index))
+		if _, err := run(ctx, grainMatchTimeout, grav1synth, "remove",
+			clip.denoised, "-o", clean, "-y"); err != nil {
+			return "", fmt.Errorf("grav1synth remove: %w", err)
+		}
+		table := filepath.Join(trial.dir, fmt.Sprintf("clip-%d.tbl", index))
+		if _, err := run(ctx, grainMatchTimeout, grav1synth, "diff",
+			clip.path, clean, "-o", table, "-y"); err != nil {
+			return "", fmt.Errorf("grav1synth diff: %w", err)
+		}
+		text, err := os.ReadFile(table)
+		if err != nil {
+			return "", fmt.Errorf("read grain table: %w", err)
+		}
+		clipEntries, err := parseGrainTable(string(text))
+		if err != nil {
+			return "", err
+		}
+		entries = append(entries, clipEntries...)
+	}
+	return filmGrainTable(entries)
 }
 
 // grainFit is how well a grain table at a strength (or an encoder grain
