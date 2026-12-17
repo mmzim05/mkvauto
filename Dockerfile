@@ -44,6 +44,7 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         handbrake-cli ffmpeg eject ca-certificates libssl3t64 libexpat1 zlib1g libavcodec61 \
         tesseract-ocr tesseract-ocr-eng \
+        gddrescue 7zip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
 COPY --from=app /out/mkvauto /usr/local/bin/mkvauto
