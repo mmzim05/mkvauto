@@ -55,54 +55,22 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 	if err != nil || len(spots) == 0 {
 		return err
 	}
-	var clips []string
-	for index, at := range spots {
-		progress(fmt.Sprintf("Cutting detail spot %d of %d", index+1, len(spots)),
-			0.1*float64(index)/float64(len(spots)))
-		clip := filepath.Join(dir, fmt.Sprintf("detail-%d.mkv", index))
-		if _, err := run(ctx, grainMatchTimeout, "ffmpeg", "-v", "error",
-			"-ss", strconv.FormatFloat(at, 'f', 2, 64), "-i", path,
-			"-t", strconv.Itoa(grainMatchSeconds), "-map", "0:v:0",
-			"-c:v", "ffv1", "-level", "3", "-an", "-sn", "-dn", clip); err != nil {
-			return fmt.Errorf("cut detail spot: %w", err)
-		}
-		clips = append(clips, clip)
-	}
-
-	// loss is the mean detail the encodes at quality lose over the clips.
-	tries := 0
-	maxTries := int(detailMaxDrop/detailStep) + 1
-	loss := func(quality float64) (float64, error) {
-		total := 0.0
-		for index, clip := range clips {
-			progress(fmt.Sprintf("Trying quality %g on detail spot %d of %d",
-				quality, index+1, len(clips)),
-				0.1+0.9*float64(tries*len(clips)+index)/float64(maxTries*len(clips)))
-			out := filepath.Join(dir, fmt.Sprintf("detail-%d-q%g.mkv", index, quality))
-			if err := detailEncode(ctx, handbrake, clip, out, settings, quality); err != nil {
-				return 0, err
-			}
-			value, err := compareDetail(ctx, clip, out, grainMatchSeconds, 4)
-			os.Remove(out)
-			if err != nil {
-				return 0, err
-			}
-			total += value
-		}
-		tries++
-		return total / float64(len(clips)), nil
+	trial := &detailTrial{handbrake: handbrake, dir: dir, settings: settings,
+		progress: progress}
+	if err := trial.cut(ctx, path, spots); err != nil {
+		return err
 	}
 
 	start := settings.Quality
 	quality := start
-	current, err := loss(quality)
+	current, err := trial.loss(ctx, quality)
 	if err != nil {
 		return err
 	}
 	first := current
 	for current > detailTarget && start-quality < detailMaxDrop {
 		next := quality - detailStep
-		value, err := loss(next)
+		value, err := trial.loss(ctx, next)
 		if err != nil {
 			return err
 		}
@@ -112,21 +80,78 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 		quality, current = next, value
 	}
 	settings.Quality = quality
-	switch {
-	case quality == start && first <= detailTarget:
-		settings.Reasons = append(settings.Reasons, fmt.Sprintf(
-			"fine detail: CRF %g loses %.0f%% of the detail on the film's %d busiest places (limit %.0f%%)",
-			start, 100*first, len(clips), 100*detailTarget))
-	case quality == start:
-		settings.Reasons = append(settings.Reasons, fmt.Sprintf(
-			"fine detail: CRF %g loses %.0f%% of the detail on the film's %d busiest places, over the %.0f%% limit, but a lower CRF gains under %.0f%% of that: kept",
-			start, 100*first, len(clips), 100*detailTarget, 100*detailMinGain))
-	default:
-		settings.Reasons = append(settings.Reasons, fmt.Sprintf(
-			"fine detail: CRF %g lost %.0f%% of the detail on the film's %d busiest places; CRF %g loses %.0f%% (limit %.0f%%)",
-			start, 100*first, len(clips), quality, 100*current, 100*detailTarget))
+	settings.Reasons = append(settings.Reasons,
+		detailReason(start, quality, first, current, len(trial.clips)))
+	return nil
+}
+
+// detailTrial is the clips of the busiest places and the trial encodes
+// made of them.
+type detailTrial struct {
+	handbrake string
+	dir       string
+	settings  *Settings
+	progress  Step
+	clips     []string
+	tries     int
+}
+
+// cut cuts a lossless clip at each of the places.
+func (trial *detailTrial) cut(ctx context.Context, path string, spots []float64) error {
+	for index, at := range spots {
+		trial.progress(fmt.Sprintf("Cutting detail spot %d of %d", index+1, len(spots)),
+			0.1*float64(index)/float64(len(spots)))
+		clip := filepath.Join(trial.dir, fmt.Sprintf("detail-%d.mkv", index))
+		if _, err := run(ctx, grainMatchTimeout, "ffmpeg", "-v", "error",
+			"-ss", strconv.FormatFloat(at, 'f', 2, 64), "-i", path,
+			"-t", strconv.Itoa(grainMatchSeconds), "-map", "0:v:0",
+			"-c:v", "ffv1", "-level", "3", "-an", "-sn", "-dn", clip); err != nil {
+			return fmt.Errorf("cut detail spot: %w", err)
+		}
+		trial.clips = append(trial.clips, clip)
 	}
 	return nil
+}
+
+// loss is the mean detail the encodes at quality lose over the clips.
+func (trial *detailTrial) loss(ctx context.Context, quality float64) (float64, error) {
+	maxTries := int(detailMaxDrop/detailStep) + 1
+	total := 0.0
+	for index, clip := range trial.clips {
+		trial.progress(fmt.Sprintf("Trying quality %g on detail spot %d of %d",
+			quality, index+1, len(trial.clips)),
+			0.1+0.9*float64(trial.tries*len(trial.clips)+index)/float64(maxTries*len(trial.clips)))
+		out := filepath.Join(trial.dir, fmt.Sprintf("detail-%d-q%g.mkv", index, quality))
+		if err := detailEncode(ctx, trial.handbrake, clip, out, trial.settings, quality); err != nil {
+			return 0, err
+		}
+		value, err := compareDetail(ctx, clip, out, grainMatchSeconds, 4)
+		os.Remove(out)
+		if err != nil {
+			return 0, err
+		}
+		total += value
+	}
+	trial.tries++
+	return total / float64(len(trial.clips)), nil
+}
+
+// detailReason says what MatchDetail did: start is the quality before,
+// quality the one chosen; first and current are the detail lost at each.
+func detailReason(start, quality, first, current float64, clips int) string {
+	switch {
+	case quality == start && first <= detailTarget:
+		return fmt.Sprintf(
+			"fine detail: CRF %g loses %.0f%% of the detail on the film's %d busiest places (limit %.0f%%)",
+			start, 100*first, clips, 100*detailTarget)
+	case quality == start:
+		return fmt.Sprintf(
+			"fine detail: CRF %g loses %.0f%% of the detail on the film's %d busiest places, over the %.0f%% limit, but a lower CRF gains under %.0f%% of that: kept",
+			start, 100*first, clips, 100*detailTarget, 100*detailMinGain)
+	}
+	return fmt.Sprintf(
+		"fine detail: CRF %g lost %.0f%% of the detail on the film's %d busiest places; CRF %g loses %.0f%% (limit %.0f%%)",
+		start, 100*first, clips, quality, 100*current, 100*detailTarget)
 }
 
 // detailEncode is a trial encode of a clip at quality, without grain
