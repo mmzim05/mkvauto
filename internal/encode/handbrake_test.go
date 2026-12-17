@@ -17,29 +17,34 @@ func TestCommandPinsCores(t *testing.T) {
 	item := &QueueItem{SourcePath: "in.mkv", DestPath: "out.mkv"}
 	cfg := &config.Config{}
 	cfg.HandBrake.BinaryPath = "HandBrakeCLI"
-	hb := NewHandBrake(cfg)
+	store := config.NewStore(cfg)
+	hb := NewLiveHandBrake(store)
+	threads := func(n int, adaptive bool) {
+		store.Update(func(c *config.Config) {
+			c.HandBrake.Threads, c.HandBrake.Adaptive = n, adaptive
+		})
+	}
 
 	if name, _ := hb.command(item, nil); name != "HandBrakeCLI" {
 		t.Errorf("threads=0: ran %q, want HandBrakeCLI", name)
 	}
 
-	cfg.HandBrake.Threads = 1
+	threads(1, false)
 	name, args := hb.command(item, nil)
 	if want := []string{"-c", "0", "HandBrakeCLI"}; name != "taskset" || !reflect.DeepEqual(args[:3], want) {
 		t.Errorf("threads=1: %s %v, want taskset %v...", name, args, want)
 	}
 
 	// A limit of all cores or more pins nothing.
-	cfg.HandBrake.Threads = runtime.NumCPU() + 10
+	threads(runtime.NumCPU()+10, false)
 	if name, _ = hb.command(item, nil); name != "HandBrakeCLI" {
 		t.Errorf("threads>NumCPU: ran %q, want HandBrakeCLI", name)
 	}
 
-	cfg.HandBrake.Threads = 0
-	cfg.HandBrake.Adaptive = true
+	threads(0, true)
 	name, args = hb.command(item, nil)
 	line := append([]string{name}, args...)
-	if !slices.Contains(line, "--idle") || line[len(line)-len(hb.buildArgs(item, nil))-1] != "HandBrakeCLI" {
+	if !slices.Contains(line, "--idle") || line[len(line)-len(hb.buildArgs(store.Get(), item, nil))-1] != "HandBrakeCLI" {
 		t.Errorf("adaptive: %v, want HandBrakeCLI under chrt --idle", line)
 	}
 }

@@ -9,8 +9,8 @@ import (
 // checkOptions are the programs and drives this app is configured to use.
 func (a *App) checkOptions() setup.CheckOptions {
 	return setup.CheckOptions{
-		MakeMKV:   a.config.MakeMKV.BinaryPath,
-		HandBrake: a.config.HandBrake.BinaryPath,
+		MakeMKV:   a.cfg().MakeMKV.BinaryPath,
+		HandBrake: a.cfg().HandBrake.BinaryPath,
 		Drives:    a.Drives(),
 	}
 }

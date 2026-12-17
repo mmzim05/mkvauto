@@ -18,7 +18,7 @@ func TestArtworkFileStaysInEncodedDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(movie, "poster.png"), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	a := &App{config: &config.Config{EncodedDir: encoded}}
+	a := &App{settings: config.NewStore(&config.Config{EncodedDir: encoded})}
 
 	path, err := a.ArtworkFile("Heat_(1995)", "cover")
 	if err != nil || path != filepath.Join(movie, "poster.png") {
@@ -40,7 +40,7 @@ func TestArtworkFileStaysInEncodedDir(t *testing.T) {
 func TestRetryScanChecksDrive(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "sr9")
 	cfg := &config.Config{}
-	a := &App{config: cfg, activeDrives: map[string]bool{},
+	a := &App{settings: config.NewStore(cfg), activeDrives: map[string]bool{},
 		drives:   map[string]bool{missing: true},
 		rescanCh: make(chan disk.DetectedDisc, 1)}
 

@@ -191,7 +191,7 @@ func (a *App) offerRecovery(record *RecoveryRecord) {
 	a.offers[record.Device] = record
 	a.offersMu.Unlock()
 	a.emit("recovery:update", a.recoveryInfo(*record))
-	if a.config.Recovery.Auto {
+	if a.cfg().Recovery.Auto {
 		a.autoRecover(record)
 	}
 }
@@ -221,7 +221,7 @@ func (a *App) StartRecovery(device string) error {
 	if record == nil {
 		return fmt.Errorf("no failed rip to recover in %s", device)
 	}
-	workDir := a.config.Recovery.WorkDir(a.config.EncodedDir)
+	workDir := a.cfg().Recovery.WorkDir(a.cfg().EncodedDir)
 	if err := checkRecoverySpace(workDir, record.TitleSize); err != nil {
 		return err
 	}
@@ -229,8 +229,8 @@ func (a *App) StartRecovery(device string) error {
 	files := recoveryPaths(record.Dir)
 	plan := rescue.Plan{Device: device, Dir: record.Dir, Title: record.Title,
 		Output: files.output, MinSegment: rescue.DefaultMinSegment,
-		RetrySeconds: a.config.Recovery.RetrySeconds(), Progress: files.progress,
-		Adaptive: a.config.HandBrake.Adaptive}
+		RetrySeconds: a.cfg().Recovery.RetrySeconds(), Progress: files.progress,
+		Adaptive: a.cfg().HandBrake.Adaptive}
 	if err := a.launchRecovery(record, plan); err != nil {
 		return err
 	}

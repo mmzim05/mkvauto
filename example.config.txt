@@ -51,6 +51,10 @@ makemkv:
   # No license key here. If MakeMKV is not activated, the TUI will prompt you
   # on startup and write the key directly to ~/.MakeMKV/settings.conf.
 
+# The Settings dialog saves to settings.json next to this file, which wins
+# over what is written here; this file is never rewritten, so its comments
+# stay. Delete a key from settings.json to go back to the value in this file.
+
 # Address encode workers connect to ("off" disables the worker API).
 # worker_listen: ":8081"
 

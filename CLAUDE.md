@@ -46,7 +46,7 @@ internal/web/             HTTP bridge: method calls + SSE events for headless
 frontend/                 Plain HTML/CSS/JS UI, read from disk at runtime
 internal/app/app.go       Main orchestrator: goroutines, drive/encode lifecycle,
                           emits events through the emit func it is started with
-internal/config/          Config load/write (Viper, YAML)
+internal/config/          Config: config.yaml (people) + settings.json (app) merged by Load; Store = live snapshots
 internal/disk/            Drive detection, disc types, eject
 internal/encode/          HandBrake wrapper, queue (JSON), worker, state
 internal/makemkv/         makemkvcon client, license, output parser, title selector
@@ -73,7 +73,8 @@ scripts/release.sh        Builds and publishes a release (gh)
 
 | Path | Purpose |
 |------|---------|
-| `~/.config/mkvauto/config.yaml` | Main config (also `$MKVAUTO_CONFIG`) |
+| `~/.config/mkvauto/config.yaml` | Main config for people (also `$MKVAUTO_CONFIG`); never rewritten by the app |
+| `~/.config/mkvauto/settings.json` | What the Settings dialog and the card switches saved; wins over config.yaml (`config.SettingsPath`) |
 | `~/.mkvauto/queue.json` | Persistent encode queue |
 | `~/.mkvauto/mkvauto.lock` | Single-instance lock (PID inside) |
 | `~/.mkvauto/mkvauto.log` | Session log (truncated on each start) |
@@ -102,6 +103,7 @@ scripts/release.sh        Builds and publishes a release (gh)
 - **Ripping:** MakeMKV writes into a fresh `raw_dir/.mkvauto-rip-<uuid>/` per disc, so it can never overwrite an earlier rip; finished titles are moved into the library (`AddRaw` never replaces an existing raw file unless the user chose Overwrite; otherwise it keeps both as `Raw 2`).
 - **Overwrite guard:** the movie is identified before ripping (`driveRip.awaitIdentity`: the lookup's pick, or the user's drive card edit), then `Library.FindDuplicates` looks for an earlier rip: the same TMDB film when identified, else the same disc label among rips never named after a film (discs of different films share labels like `LOGICAL_VOLUME_ID`). A hit triggers `rip:exists`; no answer keeps the existing rip and skips the disc. A duplicate of a named film keeps that folder's artwork.
 - **Disc type:** MakeMKV calls UHD discs "Blu-ray disc"; `makemkv.ParseInfo` marks a Blu-ray with a 2160-line video stream as `UHD Blu-ray`. `makemkvcon` gets `Pdeathsig: SIGKILL`, so killing mkvauto never leaves it holding a drive; HandBrakeCLI runs detached (see Restart to update).
+- **Live config** (`config.Store`, `App.cfg()`, `App.UpdateConfig`): the config is published as immutable snapshots. A rip takes one when it starts (`discRip.cfg`), HandBrake takes one per encode (`encode.NewLiveHandBrake`), so a changed setting applies to the next job. Never edit a snapshot; change it with `UpdateConfig`, which copies, edits and swaps (replace slices, do not edit them in place). Settings writers (`config.Write*`) save only to `settings.json`; `Load` merges it over `config.yaml`.
 - **`scanMu`** — serializes `makemkvcon info` scans; concurrent scans interfere via MakeMKV's shared settings file.
 - **`activeDrives` map** — prevents the same drive being processed twice if the detector fires duplicate events.
 - Queue items are added by `app.go`; the encode worker (`internal/encode/worker.go`) consumes them independently.

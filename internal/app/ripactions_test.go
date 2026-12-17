@@ -26,7 +26,7 @@ func TestEncodeRip(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ := recordingApp()
-	a.config = &config.Config{EncodedDir: encoded}
+	a.settings = config.NewStore(&config.Config{EncodedDir: encoded})
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
 	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -55,7 +55,7 @@ func TestEncodeRip(t *testing.T) {
 	}
 	a.queue.Remove(auto.ID)
 
-	a.config.HandBrake.BluRay.PresetFile = "bluray.json"
+	a.UpdateConfig(func(c *config.Config) { c.HandBrake.BluRay.PresetFile = "bluray.json" })
 	if err := a.EncodeRip(name); err != nil {
 		t.Fatalf("EncodeRip: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestRemoveLeftoversKeepsMovies(t *testing.T) {
 		}
 	}
 	a, _ := recordingApp()
-	a.config = &config.Config{EncodedDir: dir}
+	a.settings = config.NewStore(&config.Config{EncodedDir: dir})
 	a.removeLeftovers()
 	for _, name := range keep {
 		if _, err := os.Stat(filepath.Join(movie, name)); err != nil {

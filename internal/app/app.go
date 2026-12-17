@@ -27,7 +27,7 @@ import (
 )
 
 type App struct {
-	config        *config.Config
+	settings      *config.Store
 	configPath    string
 	queue         *encode.Queue
 	makemkvClient *makemkv.Client
@@ -100,7 +100,7 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 	network.UseLoginFile(filepath.Join(stateDir, "network-logins.json"))
 
 	return &App{
-		config:        cfg,
+		settings:      config.NewStore(cfg),
 		configPath:    configPath,
 		queue:         encode.NewQueue(statePath),
 		makemkvClient: makemkv.NewClient(cfg.MakeMKV.BinaryPath),
@@ -225,38 +225,48 @@ func lockInstance(path string) (unlock func(), err error) {
 // mountFolders mounts the configured network folders and turns network
 // addresses of raw_dir and encoded_dir into their local paths.
 func (a *App) mountFolders(logFile io.Writer) error {
-	for _, mount := range a.config.Mounts {
+	for _, mount := range a.cfg().Mounts {
 		fmt.Fprintf(logFile, "Mounting %s %s → %s\n", mount.Type, mount.URI, mount.MountPoint)
 		if err := network.EnsureMounted(mount); err != nil {
 			fmt.Fprintf(logFile, "WARNING: mount failed: %v\n", err)
 		}
 	}
-	for _, folder := range []struct {
-		name string
-		path *string
-	}{{"raw_dir", &a.config.RawDir}, {"encoded_dir", &a.config.EncodedDir}} {
-		if !network.IsRemote(*folder.path) {
-			continue
-		}
-		resolved, err := network.Resolve(*folder.path)
-		if err != nil {
-			return fmt.Errorf("could not mount %s: %w", folder.name, err)
-		}
-		fmt.Fprintf(logFile, "%s %s → %s\n", folder.name, *folder.path, resolved)
-		*folder.path = resolved
+	cfg := a.cfg()
+	rawDir, err := resolveFolder("raw_dir", cfg.RawDir, logFile)
+	if err != nil {
+		return err
 	}
+	encodedDir, err := resolveFolder("encoded_dir", cfg.EncodedDir, logFile)
+	if err != nil {
+		return err
+	}
+	a.UpdateConfig(func(c *config.Config) { c.RawDir, c.EncodedDir = rawDir, encodedDir })
 	return nil
+}
+
+// resolveFolder is the local path of a folder that may be a network
+// address; name says which setting it is, for the log.
+func resolveFolder(name, path string, logFile io.Writer) (string, error) {
+	if !network.IsRemote(path) {
+		return path, nil
+	}
+	resolved, err := network.Resolve(path)
+	if err != nil {
+		return "", fmt.Errorf("could not mount %s: %w", name, err)
+	}
+	fmt.Fprintf(logFile, "%s %s → %s\n", name, path, resolved)
+	return resolved, nil
 }
 
 // makeFolders creates the rip staging folder and the library.
 func (a *App) makeFolders() error {
-	if a.config.RawDir != "" {
-		if err := os.MkdirAll(a.config.RawDir, 0755); err != nil {
-			return fmt.Errorf("failed to create raw_dir %s: %w", a.config.RawDir, err)
+	if a.cfg().RawDir != "" {
+		if err := os.MkdirAll(a.cfg().RawDir, 0755); err != nil {
+			return fmt.Errorf("failed to create raw_dir %s: %w", a.cfg().RawDir, err)
 		}
 	}
-	if err := os.MkdirAll(a.config.EncodedDir, 0755); err != nil {
-		return fmt.Errorf("failed to create encoded_dir %s: %w", a.config.EncodedDir, err)
+	if err := os.MkdirAll(a.cfg().EncodedDir, 0755); err != nil {
+		return fmt.Errorf("failed to create encoded_dir %s: %w", a.cfg().EncodedDir, err)
 	}
 	return nil
 }
@@ -401,7 +411,7 @@ func (a *App) GetQueueItems() []*encode.QueueItem {
 
 // lib is the Jellyfin movie library under encoded_dir.
 func (a *App) lib() *library.Library {
-	return library.New(a.config.EncodedDir)
+	return library.New(a.cfg().EncodedDir)
 }
 
 // removeLeftovers deletes what a killed session left in the movie
@@ -455,43 +465,56 @@ func (a *App) GetRippedMovies() ([]library.Movie, error) {
 	return a.lib().Movies()
 }
 
-// GetConfig is the live config.
+// GetConfig is the live config: a snapshot that must not be changed.
 func (a *App) GetConfig() *config.Config {
-	return a.config
+	return a.cfg()
 }
 
-// ApplyAllSettings updates the live config struct so changes take effect without restart.
+// cfg is the config snapshot a job reads when it starts.
+func (a *App) cfg() *config.Config {
+	return a.settings.Get()
+}
+
+// UpdateConfig publishes a changed copy of the live config.
+func (a *App) UpdateConfig(change func(*config.Config)) {
+	a.settings.Update(change)
+}
+
+// ApplyAllSettings publishes the saved settings as the live config; jobs
+// that already started keep the snapshot they took.
 func (a *App) ApplyAllSettings(s config.AllSettings) {
-	a.config.RawDir = s.RawDir
-	a.config.EncodedDir = s.EncodedDir
-	a.config.Recovery = config.RecoveryConfig{Dir: s.RecoveryDir,
-		RetryMinutes: s.RecoveryRetryMinutes, Auto: s.RecoveryAuto}
-	a.config.HandBrake.BinaryPath = s.HBBinary
-	a.config.HandBrake.Threads = s.HBThreads
-	a.config.HandBrake.BluRay.AudioLanguages = s.BlurayAudio
-	a.config.HandBrake.BluRay.SubtitleLanguages = s.BluraySubtitle
-	a.config.HandBrake.DVD.AudioLanguages = s.DVDAudio
-	a.config.HandBrake.DVD.SubtitleLanguages = s.DVDSubtitle
-	a.config.HandBrake.UHD4K.AudioLanguages = s.UHD4KAudio
-	a.config.HandBrake.UHD4K.SubtitleLanguages = s.UHD4KSubtitle
-	a.config.MakeMKV.BinaryPath = s.MKVBinary
-	a.config.Thresholds.MovieMinMinutes = s.MovieMinMins
-	a.config.Thresholds.EpisodeMinMinutes = s.EpisodeMinMins
-	a.config.Thresholds.MainFeatureSizeToleranceGB = s.SizeTolerance
-	a.config.DiscordWebhook = s.DiscordWebhook
-	a.config.NtfyURL = s.NtfyURL
+	a.settings.Update(func(c *config.Config) {
+		c.RawDir = s.RawDir
+		c.EncodedDir = s.EncodedDir
+		c.Recovery = config.RecoveryConfig{Dir: s.RecoveryDir,
+			RetryMinutes: s.RecoveryRetryMinutes, Auto: s.RecoveryAuto}
+		c.HandBrake.BinaryPath = s.HBBinary
+		c.HandBrake.Threads = s.HBThreads
+		c.HandBrake.BluRay.AudioLanguages = s.BlurayAudio
+		c.HandBrake.BluRay.SubtitleLanguages = s.BluraySubtitle
+		c.HandBrake.DVD.AudioLanguages = s.DVDAudio
+		c.HandBrake.DVD.SubtitleLanguages = s.DVDSubtitle
+		c.HandBrake.UHD4K.AudioLanguages = s.UHD4KAudio
+		c.HandBrake.UHD4K.SubtitleLanguages = s.UHD4KSubtitle
+		c.MakeMKV.BinaryPath = s.MKVBinary
+		c.Thresholds.MovieMinMinutes = s.MovieMinMins
+		c.Thresholds.EpisodeMinMinutes = s.EpisodeMinMins
+		c.Thresholds.MainFeatureSizeToleranceGB = s.SizeTolerance
+		c.DiscordWebhook = s.DiscordWebhook
+		c.NtfyURL = s.NtfyURL
+		c.TMDB.Enabled = s.TMDBEnabled
+		c.TMDB.APIKey = s.TMDBAPIKey
+		c.Subtitles = config.SubtitlesConfig{OCR: s.SubtitleOCR,
+			Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
+			VisionAPIKey: s.VisionAPIKey}
+		c.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
+			Passes: s.TuningPasses, Tolerance: s.TuningTolerance}
+	})
 	a.notifier = notify.NewMulti(
 		notify.NewDiscordWebhook(s.DiscordWebhook),
 		notify.NewNtfy(s.NtfyURL),
 	)
-	a.config.TMDB.Enabled = s.TMDBEnabled
-	a.config.TMDB.APIKey = s.TMDBAPIKey
-	a.tmdbClient = newTMDBClient(a.config)
-	a.config.Subtitles = config.SubtitlesConfig{OCR: s.SubtitleOCR,
-		Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
-		VisionAPIKey: s.VisionAPIKey}
-	a.config.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
-		Passes: s.TuningPasses, Tolerance: s.TuningTolerance}
+	a.tmdbClient = newTMDBClient(a.cfg())
 }
 
 // newTMDBClient returns nil when TMDB lookups are off or have no key.
@@ -505,7 +528,7 @@ func newTMDBClient(cfg *config.Config) *tmdb.Client {
 // --- Internal goroutines ---
 
 func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.ProgressUpdate, logCh chan<- string) {
-	if a.config.HandBrake.NoLocalEncode {
+	if a.cfg().HandBrake.NoLocalEncode {
 		a.recordLog("This machine does not encode (handbrake.no_local_encode); encode workers take the jobs")
 		if item := a.queue.GetCurrent(); item != nil {
 			// An encode left running by the previous session is not
@@ -516,7 +539,7 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 		}
 		return
 	}
-	handbrake := encode.NewHandBrake(a.config)
+	handbrake := encode.NewLiveHandBrake(a.settings)
 	handbrake.RunFile = a.queue.RunFile()
 	handbrake.Step = a.encodeStep
 	a.encoder.Store(handbrake)
@@ -767,17 +790,19 @@ func (a *App) handlePresetAssignments(ctx context.Context, logCh chan<- string) 
 			if !ok {
 				return
 			}
-			switch assignment.DiscType {
-			case disk.DiscTypeBluRay:
-				a.config.HandBrake.BluRay.PresetFile = assignment.File
-				a.config.HandBrake.BluRay.PresetName = assignment.Name
-			case disk.DiscTypeDVD:
-				a.config.HandBrake.DVD.PresetFile = assignment.File
-				a.config.HandBrake.DVD.PresetName = assignment.Name
-			case disk.DiscTypeUHD4K:
-				a.config.HandBrake.UHD4K.PresetFile = assignment.File
-				a.config.HandBrake.UHD4K.PresetName = assignment.Name
-			}
+			a.settings.Update(func(c *config.Config) {
+				switch assignment.DiscType {
+				case disk.DiscTypeBluRay:
+					c.HandBrake.BluRay.PresetFile = assignment.File
+					c.HandBrake.BluRay.PresetName = assignment.Name
+				case disk.DiscTypeDVD:
+					c.HandBrake.DVD.PresetFile = assignment.File
+					c.HandBrake.DVD.PresetName = assignment.Name
+				case disk.DiscTypeUHD4K:
+					c.HandBrake.UHD4K.PresetFile = assignment.File
+					c.HandBrake.UHD4K.PresetName = assignment.Name
+				}
+			})
 
 			var discTypeName string
 			switch assignment.DiscType {

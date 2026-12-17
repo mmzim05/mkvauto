@@ -40,7 +40,7 @@ func TestAskIfRippedBefore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		a, _ := recordingApp()
-		a.config = &config.Config{EncodedDir: encoded}
+		a.settings = config.NewStore(&config.Config{EncodedDir: encoded})
 		a.overwriteCh = make(chan bool, 1)
 		if tt.answer != nil {
 			go func(answer bool) {

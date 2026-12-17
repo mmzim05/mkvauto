@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -197,6 +198,14 @@ func Load(configPath string) (*Config, error) {
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("failed to read config: %w", err)
 	}
+	// What the app saved wins over the file people edit.
+	saved, err := readSettings(SettingsPath(v.ConfigFileUsed()))
+	if err != nil {
+		return nil, err
+	}
+	if err := v.MergeConfigMap(saved); err != nil {
+		return nil, fmt.Errorf("merge %s: %w", SettingsFile, err)
+	}
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
@@ -231,14 +240,48 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// configForWrite reads the config file before some keys are changed and
-// written back. A missing file starts empty; a file that cannot be read or
-// parsed is an error, so writing never replaces it with only the new keys.
+// SettingsFile is what the app saves its settings in, next to the config
+// file. config.yaml is for people and is never rewritten; settings.json
+// wins over it.
+const SettingsFile = "settings.json"
+
+// SettingsPath is where the settings of the config file at configPath are
+// saved.
+func SettingsPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), SettingsFile)
+}
+
+// readSettings reads the saved settings; none saved yet is an empty map.
+func readSettings(path string) (map[string]interface{}, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return map[string]interface{}{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	saved := map[string]interface{}{}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return saved, nil
+}
+
+// configForWrite reads the saved settings before some keys are changed and
+// written back to settings.json. A missing file starts empty; a file that
+// cannot be read or parsed is an error, so writing never replaces it with
+// only the new keys.
 func configForWrite(configPath string) (*viper.Viper, error) {
+	path := SettingsPath(configPath)
+	saved, err := readSettings(path)
+	if err != nil {
+		return nil, err
+	}
 	v := viper.New()
-	v.SetConfigFile(configPath)
-	if err := v.ReadInConfig(); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read %s: %w", configPath, err)
+	v.SetConfigFile(path)
+	v.SetConfigType("json")
+	if err := v.MergeConfigMap(saved); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return v, nil
 }
@@ -321,9 +364,8 @@ func WriteDiscTypePreset(configPath, discType, presetFile, presetName string) er
 // WriteLocalLimits saves how many cores this machine's encoder uses
 // (handbrake.threads) and whether at adaptive priority (handbrake.adaptive).
 func WriteLocalLimits(configPath string, threads int, adaptive bool) error {
-	v := viper.New()
-	v.SetConfigFile(configPath)
-	if err := v.ReadInConfig(); err != nil {
+	v, err := configForWrite(configPath)
+	if err != nil {
 		return err
 	}
 	v.Set("handbrake.threads", threads)

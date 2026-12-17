@@ -29,7 +29,7 @@ func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
 	tag := fmt.Sprintf("[encode:%s] ", item.ID)
 	ctx, cancel := context.WithTimeout(parent, profile.DetectTimeout)
 	defer cancel()
-	ctx = proc.WithLimits(ctx, a.config.HandBrake.Limits())
+	ctx = proc.WithLimits(ctx, a.cfg().HandBrake.Limits())
 	ctx = a.visionContext(ctx)
 	step := func(text string, done float64) {
 		if a.queue.SetAnalysisStep(item.ID, text, done*100) {
@@ -37,7 +37,7 @@ func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
 		}
 		a.emit("queue:update", map[string]interface{}{})
 	}
-	settings := profile.Detect(ctx, a.config.HandBrake.BinaryPath, item.SourcePath,
+	settings := profile.Detect(ctx, a.cfg().HandBrake.BinaryPath, item.SourcePath,
 		a.detectHints(item), item.DiscType, step)
 	if parent.Err() != nil {
 		// Shutting down: the movie is detected again on the next start.
@@ -51,7 +51,7 @@ func (a *App) detectLocally(parent context.Context, item encode.QueueItem) {
 // the config's encoder preset override, and logs why each was chosen.
 func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
 	tag := fmt.Sprintf("[encode:%s] ", id)
-	if p := a.config.HandBrake.EncoderPreset; p != "" {
+	if p := a.cfg().HandBrake.EncoderPreset; p != "" {
 		settings.EncoderPreset = p
 		settings.Reasons = append(settings.Reasons,
 			"encoder preset "+p+" set in the config (handbrake.encoder_preset)")
@@ -75,7 +75,7 @@ func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
 func (a *App) detectHints(item encode.QueueItem) profile.Hints {
 	hints := a.profileHints(a.tmdbIDForSource(item.SourcePath))
 	hints.Clip = item.Clip
-	tuning := a.config.HandBrake.Tuning
+	tuning := a.cfg().HandBrake.Tuning
 	hints.Tuning = profile.Tuning{Spots: tuning.Spots, Passes: tuning.Passes,
 		Tolerance: tuning.Tolerance}
 	a.subtitleHints(&hints)

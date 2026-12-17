@@ -18,7 +18,7 @@ func TestUpdateArchiveMakesLocalFolder(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("encoded_dir: "+dir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a := &App{configPath: configPath, config: &config.Config{},
+	a := &App{configPath: configPath, settings: config.NewStore(&config.Config{}),
 		emit: func(string, any) {}}
 	target := filepath.Join(dir, "Movies")
 	if err := a.UpdateArchive(config.ArchiveConfig{Dir: target}); err != nil {

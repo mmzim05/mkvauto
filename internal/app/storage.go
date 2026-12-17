@@ -43,8 +43,8 @@ func (a *App) GetStorage() []StorageInfo {
 	mounts := readMounts()
 	temps := sysstats.ReadTemps()
 	for _, d := range []struct{ label, path string }{
-		{"Library", a.config.EncodedDir},
-		{"Rips", a.config.RawDir},
+		{"Library", a.cfg().EncodedDir},
+		{"Rips", a.cfg().RawDir},
 	} {
 		if d.path == "" {
 			continue

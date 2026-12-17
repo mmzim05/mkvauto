@@ -27,7 +27,7 @@ func recoveredApp(t *testing.T) (*App, *RecoveryRecord, *rescue.Result) {
 		t.Fatal(err)
 	}
 	a, _ := recordingApp()
-	a.config = &config.Config{EncodedDir: filepath.Join(dir, "enc")}
+	a.settings = config.NewStore(&config.Config{EncodedDir: filepath.Join(dir, "enc")})
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
 	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
 	a.recoveries.path = filepath.Join(dir, "recovery.json")
@@ -140,8 +140,8 @@ func TestCleanRawKeepsARecoveredRip(t *testing.T) {
 func offeredFor(t *testing.T, auto bool) (*App, func() []string) {
 	t.Helper()
 	a, events := recordingApp()
-	a.config = &config.Config{EncodedDir: t.TempDir(),
-		Recovery: config.RecoveryConfig{Auto: auto}}
+	a.settings = config.NewStore(&config.Config{EncodedDir: t.TempDir(),
+		Recovery: config.RecoveryConfig{Auto: auto}})
 	a.activeDrives = map[string]bool{}
 	a.offerRecovery(&RecoveryRecord{Device: "/dev/sr0", TitleSize: 1 << 60})
 	return a, events

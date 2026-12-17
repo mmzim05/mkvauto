@@ -19,7 +19,9 @@ import (
 )
 
 type HandBrake struct {
-	config *config.Config
+	// settings is read once per encode, so a setting changed meanwhile
+	// applies to the next one.
+	settings *config.Store
 	// RunFile records the running encode (runJob), so that a later
 	// session can follow it.
 	RunFile string
@@ -38,9 +40,13 @@ const GrainStep = "Adding grain"
 
 // NewHandBrake is a HandBrake wrapper set up from the config.
 func NewHandBrake(cfg *config.Config) *HandBrake {
-	return &HandBrake{
-		config: cfg,
-	}
+	return NewLiveHandBrake(config.NewStore(cfg))
+}
+
+// NewLiveHandBrake is a HandBrake wrapper that follows the settings in
+// store: each encode uses the snapshot current when it starts.
+func NewLiveHandBrake(store *config.Store) *HandBrake {
+	return &HandBrake{settings: store}
 }
 
 // Encode encodes item. HandBrake writes a hidden partial file that becomes
@@ -279,37 +285,38 @@ func removeIfExists(path string) error {
 // this worker's core limit (handbrake.threads) and adaptive priority
 // (handbrake.adaptive); see proc.Wrap.
 func (hb *HandBrake) command(item *QueueItem, textFiles []string) (string, []string) {
-	return proc.Wrap(hb.config.HandBrake.Limits(), hb.config.HandBrake.BinaryPath,
-		hb.buildArgs(item, textFiles))
+	cfg := hb.settings.Get()
+	return proc.Wrap(cfg.HandBrake.Limits(), cfg.HandBrake.BinaryPath,
+		hb.buildArgs(cfg, item, textFiles))
 }
 
 // buildArgs constructs HandBrake command-line arguments.
 // If item.PresetFile is set (user picked a preset at rip time), it is used directly.
 // Otherwise the disc-type profile from config is used as before.
 // textFiles hold the settings' text subtitles (writeTextSubtitles).
-func (hb *HandBrake) buildArgs(item *QueueItem, textFiles []string) []string {
+func (hb *HandBrake) buildArgs(cfg *config.Config, item *QueueItem, textFiles []string) []string {
 	args := []string{
 		"-i", item.SourcePath,
 		"-o", item.DestPath,
 	}
 
 	if item.Settings != nil {
-		profile := hb.profileFor(item.DiscType)
+		profile := profileFor(cfg, item.DiscType)
 		args = append(args, item.Settings.Args(profile.AudioLanguages,
 			profile.SubtitleLanguages, textFiles)...)
 	} else if item.PresetFile != "" {
 		presetPath := item.PresetFile
-		if hb.config.HandBrake.PresetsDir != "" {
-			presetPath = hb.config.HandBrake.PresetsDir + "/" + item.PresetFile
+		if cfg.HandBrake.PresetsDir != "" {
+			presetPath = cfg.HandBrake.PresetsDir + "/" + item.PresetFile
 		}
 		args = append(args, "--preset-import-file", presetPath)
 	} else {
-		profile := hb.profileFor(item.DiscType)
+		profile := profileFor(cfg, item.DiscType)
 
 		if profile.PresetFile != "" {
 			presetPath := profile.PresetFile
-			if hb.config.HandBrake.PresetsDir != "" {
-				presetPath = hb.config.HandBrake.PresetsDir + "/" + profile.PresetFile
+			if cfg.HandBrake.PresetsDir != "" {
+				presetPath = cfg.HandBrake.PresetsDir + "/" + profile.PresetFile
 			}
 			args = append(args, "--preset-import-file", presetPath)
 			if profile.PresetName != "" {
@@ -335,14 +342,14 @@ func (hb *HandBrake) buildArgs(item *QueueItem, textFiles []string) []string {
 }
 
 // profileFor returns the configured profile for a disc type.
-func (hb *HandBrake) profileFor(discType disk.DiscType) config.HandBrakeProfile {
+func profileFor(cfg *config.Config, discType disk.DiscType) config.HandBrakeProfile {
 	switch discType {
 	case disk.DiscTypeBluRay:
-		return hb.config.HandBrake.BluRay
+		return cfg.HandBrake.BluRay
 	case disk.DiscTypeUHD4K:
-		return hb.config.HandBrake.UHD4K
+		return cfg.HandBrake.UHD4K
 	default:
-		return hb.config.HandBrake.DVD
+		return cfg.HandBrake.DVD
 	}
 }
 

@@ -27,7 +27,6 @@ type WailsApp struct {
 	ctx        context.Context
 	emit       EmitFunc
 	backend    *app.App
-	cfg        *config.Config
 	configPath string
 }
 
@@ -39,7 +38,6 @@ func NewWailsApp(cfg *config.Config, configPath string) (*WailsApp, error) {
 	}
 	return &WailsApp{
 		backend:    backend,
-		cfg:        cfg,
 		configPath: configPath,
 	}, nil
 }
@@ -92,7 +90,7 @@ func (w *WailsApp) Start(ctx context.Context, emit EmitFunc) {
 
 // GetPresetFiles returns the filenames of all .json presets in the configured presets dir.
 func (w *WailsApp) GetPresetFiles() []string {
-	dir := w.cfg.HandBrake.PresetsDir
+	dir := w.backend.GetConfig().HandBrake.PresetsDir
 	if dir == "" {
 		var err error
 		if dir, err = setup.DefaultPresetsDir(); err != nil {
@@ -467,8 +465,6 @@ func (w *WailsApp) UpdateAllSettings(s config.AllSettings) error {
 		return err
 	}
 	w.backend.ApplyAllSettings(s)
-	w.cfg.RawDir = s.RawDir
-	w.cfg.EncodedDir = s.EncodedDir
 	return nil
 }
 
@@ -505,9 +501,7 @@ func (w *WailsApp) SetAutoEncodeAll(on bool) error {
 
 // UpdatePresetsDir persists the HandBrake presets directory and applies it live.
 func (w *WailsApp) UpdatePresetsDir(dir string) error {
-	w.cfg.HandBrake.PresetsDir = dir
-	live := w.backend.GetConfig()
-	live.HandBrake.PresetsDir = dir
+	w.backend.UpdateConfig(func(c *config.Config) { c.HandBrake.PresetsDir = dir })
 	return config.WritePresetsDir(w.configPath, dir)
 }
 

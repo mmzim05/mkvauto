@@ -55,9 +55,9 @@ func clusterApp(t *testing.T) (*App, *httptest.Server, *encode.QueueItem) {
 	t.Helper()
 	a, _ := recordingApp()
 	dir := t.TempDir()
-	a.config = &config.Config{}
-	a.config.HandBrake.PresetsDir = filepath.Join(dir, "presets")
-	os.MkdirAll(a.config.HandBrake.PresetsDir, 0755)
+	a.settings = config.NewStore(&config.Config{})
+	a.UpdateConfig(func(c *config.Config) { c.HandBrake.PresetsDir = filepath.Join(dir, "presets") })
+	os.MkdirAll(a.cfg().HandBrake.PresetsDir, 0755)
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
 	a.cluster = newCluster(filepath.Join(dir, "workers.json"))
 	a.notifier = notify.NewMulti()
@@ -282,7 +282,7 @@ func TestMissingPresetFailsJobOnce(t *testing.T) {
 	a.queue.Add(&encode.QueueItem{ID: "job2", SourcePath: item.SourcePath, DiscType: disk.DiscTypeBluRay,
 		DestPath: item.DestPath + "2", Status: encode.StatusQueued})
 	a.queue.Remove(item.ID)
-	a.config.HandBrake.BluRay.PresetFile = "gone.json"
+	a.UpdateConfig(func(c *config.Config) { c.HandBrake.BluRay.PresetFile = "gone.json" })
 	_, token := joinRaw(t, a, srv)
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("claim: %s, want 204", resp.Status)
@@ -409,9 +409,9 @@ func TestLocalEncoderIsListedAsWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.config.HandBrake.Threads != 8 || a.config.HandBrake.Adaptive {
+	if a.cfg().HandBrake.Threads != 8 || a.cfg().HandBrake.Adaptive {
 		t.Errorf("config limits = %+v, want 8 cores, not adaptive",
-			a.config.HandBrake.Limits())
+			a.cfg().HandBrake.Limits())
 	}
 	got := a.GetWorkers()[0]
 	if got.Name != "gandalf" || got.Color != "#81c784" || got.Enabled {
@@ -428,7 +428,7 @@ func TestLocalEncoderIsListedAsWorker(t *testing.T) {
 		t.Error("a token signed in as the local encoder")
 	}
 
-	a.config.HandBrake.NoLocalEncode = true
+	a.UpdateConfig(func(c *config.Config) { c.HandBrake.NoLocalEncode = true })
 	if workers := a.GetWorkers(); len(workers) != 0 {
 		t.Errorf("no_local_encode still lists %+v", workers)
 	}

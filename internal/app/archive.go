@@ -83,7 +83,7 @@ type ArchiveStatus struct {
 // archiveRoot is the local path of the target drive folder; a network
 // address is mounted first (GVFS, network.Resolve).
 func (a *App) archiveRoot() (string, error) {
-	dir := a.config.Archive.Dir
+	dir := a.cfg().Archive.Dir
 	if dir == "" {
 		return "", errors.New("no target drive is set")
 	}
@@ -99,7 +99,7 @@ func (a *App) archive() (*library.Archive, error) {
 		return nil, err
 	}
 	var times library.ModTimes
-	if dir := a.config.Archive.Dir; network.IsRemote(dir) {
+	if dir := a.cfg().Archive.Dir; network.IsRemote(dir) {
 		times = func() (map[string]time.Time, error) { return network.ModTimes(dir) }
 	}
 	return library.NewArchive(root, a.archiveIndex, times), nil
@@ -108,7 +108,7 @@ func (a *App) archive() (*library.Archive, error) {
 // GetArchiveStatus reports the network storage settings, its space and the
 // movie tasks.
 func (a *App) GetArchiveStatus() ArchiveStatus {
-	status := ArchiveStatus{ArchiveConfig: a.config.Archive, Tasks: a.movieTasks()}
+	status := ArchiveStatus{ArchiveConfig: a.cfg().Archive, Tasks: a.movieTasks()}
 	if status.Dir == "" {
 		return status
 	}
@@ -158,7 +158,7 @@ func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
 	if err := config.WriteArchive(a.configPath, settings); err != nil {
 		return err
 	}
-	a.config.Archive = settings
+	a.UpdateConfig(func(c *config.Config) { c.Archive = settings })
 	a.emitArchive()
 	return nil
 }
@@ -166,7 +166,7 @@ func (a *App) UpdateArchive(settings config.ArchiveConfig) error {
 // SetTargetFolder sets the target drive folder, keeping the other
 // settings.
 func (a *App) SetTargetFolder(dir string) error {
-	settings := a.config.Archive
+	settings := a.cfg().Archive
 	settings.Dir = dir
 	return a.UpdateArchive(settings)
 }
@@ -174,7 +174,7 @@ func (a *App) SetTargetFolder(dir string) error {
 // SetAutoSend turns sending each movie to the target drive once it is
 // encoded on or off.
 func (a *App) SetAutoSend(on bool) error {
-	settings := a.config.Archive
+	settings := a.cfg().Archive
 	settings.AutoSend = on
 	return a.UpdateArchive(settings)
 }
@@ -182,7 +182,7 @@ func (a *App) SetAutoSend(on bool) error {
 // SetOverwriteTarget turns sending over the same film already on the
 // target drive without asking on or off.
 func (a *App) SetOverwriteTarget(on bool) error {
-	settings := a.config.Archive
+	settings := a.cfg().Archive
 	settings.Overwrite = on
 	return a.UpdateArchive(settings)
 }
@@ -190,7 +190,7 @@ func (a *App) SetOverwriteTarget(on bool) error {
 // SetDeleteRaw turns deleting each raw rip once its encode checks out on
 // or off. It works with or without a target drive.
 func (a *App) SetDeleteRaw(on bool) error {
-	settings := a.config.Archive
+	settings := a.cfg().Archive
 	settings.DeleteRaw = on
 	return a.UpdateArchive(settings)
 }
@@ -343,7 +343,7 @@ func (a *App) SetArchiveMovie(id string, movieID int,
 
 // SendMovie queues a Done movie to be moved to the network storage.
 func (a *App) SendMovie(id string) error {
-	if a.config.Archive.Dir == "" {
+	if a.cfg().Archive.Dir == "" {
 		return errors.New("set the target drive first")
 	}
 	movie, err := a.lib().Get(id)
@@ -411,8 +411,8 @@ func (a *App) CleanRaw(id string) error {
 // worker: it queues the after-encode job when one is set.
 func (a *App) encodeFinished(itemID string) {
 	a.emit("rips:update", map[string]interface{}{})
-	finish := a.config.Archive.DeleteRaw ||
-		a.config.Archive.AutoSend && a.config.Archive.Dir != ""
+	finish := a.cfg().Archive.DeleteRaw ||
+		a.cfg().Archive.AutoSend && a.cfg().Archive.Dir != ""
 	for _, item := range a.queue.GetAll() {
 		if item.ID != itemID {
 			continue
@@ -570,12 +570,12 @@ func (a *App) runMovieTask(ctx context.Context, task *MovieTask) error {
 	case taskReport:
 		return a.writeReport(ctx, task)
 	case taskFinish:
-		if a.config.Archive.DeleteRaw {
+		if a.cfg().Archive.DeleteRaw {
 			if err := a.cleanRaw(ctx, task); err != nil {
 				return fmt.Errorf("raw rip kept, movie not sent: %w", err)
 			}
 		}
-		if a.config.Archive.AutoSend && a.config.Archive.Dir != "" {
+		if a.cfg().Archive.AutoSend && a.cfg().Archive.Dir != "" {
 			return a.send(ctx, task)
 		}
 		return nil
@@ -664,7 +664,7 @@ func (a *App) sendDestination(ctx context.Context, id string) (string, error) {
 	if existing == "" {
 		return id, nil
 	}
-	if a.config.Archive.Overwrite {
+	if a.cfg().Archive.Overwrite {
 		return existing, nil
 	}
 	overwrite, answered := askUser(ctx, a, "target", "send:exists",
@@ -730,11 +730,11 @@ func (a *App) send(ctx context.Context, task *MovieTask) error {
 	}
 	stat := statDisk(root, networkStatTimeout)
 	if !stat.ok {
-		return fmt.Errorf("cannot reach %s", a.config.Archive.Dir)
+		return fmt.Errorf("cannot reach %s", a.cfg().Archive.Dir)
 	}
 	if need := uint64(size) + sendSpareSpace; stat.free < need {
 		return fmt.Errorf("not enough space on %s: %s needs %.1f GB, %.1f GB free",
-			a.config.Archive.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
+			a.cfg().Archive.Dir, movie.ID, float64(need)/1e9, float64(stat.free)/1e9)
 	}
 	plan, err := a.lib().SendPlan(movie.ID, archive, dest)
 	if err != nil {
@@ -752,7 +752,7 @@ func (a *App) sent(movie library.Movie, removed bool, dest string) error {
 	if removed {
 		a.queue.RemoveFinished(movie.Path)
 	}
-	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.config.Archive.Dir,
+	a.recordLog(fmt.Sprintf("Sent %s to %s as %s", movie.ID, a.cfg().Archive.Dir,
 		filepath.Base(dest)))
 	a.emit("archive:changed", map[string]interface{}{})
 	return nil
@@ -775,7 +775,7 @@ func (a *App) writeReport(ctx context.Context, task *MovieTask) error {
 			settings = item.Settings
 		}
 	}
-	report, err := profile.Report(proc.WithLimits(ctx, a.config.HandBrake.Limits()),
+	report, err := profile.Report(proc.WithLimits(ctx, a.cfg().HandBrake.Limits()),
 		movie.Path, movie.EncodedPath, settings, func(done float64) {
 			a.setTaskStep(task, "Comparing the encode with the raw", done*100)
 		})

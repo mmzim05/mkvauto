@@ -7,28 +7,70 @@ import (
 	"testing"
 )
 
-func TestWriteKeepsAConfigItCannotRead(t *testing.T) {
+func TestWriteKeepsSavedSettingsItCannotRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	broken := "encoded_dir: /media\nhandbrake: [unclosed\n"
-	if err := os.WriteFile(path, []byte(broken), 0o644); err != nil {
+	broken := "{\"handbrake\": [unclosed"
+	if err := os.WriteFile(SettingsPath(path), []byte(broken), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := WritePresetsDir(path, "/presets"); err == nil {
-		t.Fatal("wrote over a config that could not be parsed")
+		t.Fatal("wrote over settings that could not be parsed")
 	}
-	if got, _ := os.ReadFile(path); string(got) != broken {
-		t.Fatalf("config changed to %q", got)
+	if got, _ := os.ReadFile(SettingsPath(path)); string(got) != broken {
+		t.Fatalf("settings changed to %q", got)
 	}
 }
 
-func TestWriteCreatesAMissingConfig(t *testing.T) {
+func TestWriteCreatesTheSettingsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := WritePresetsDir(path, "/presets"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(path)
+	got, err := os.ReadFile(SettingsPath(path))
 	if err != nil || !strings.Contains(string(got), "/presets") {
-		t.Fatalf("config = %q, %v", got, err)
+		t.Fatalf("settings = %q, %v", got, err)
+	}
+}
+
+func TestSavedSettingsWinAndTheConfigFileIsNeverRewritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	original := "# my notes\nencoded_dir: /lib\nhandbrake:\n  threads: 4 # cores\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteLocalLimits(path, 8, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != original {
+		t.Fatalf("config.yaml changed to %q", got)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.HandBrake.Threads != 8 || loaded.HandBrake.Adaptive || loaded.EncodedDir != "/lib" {
+		t.Fatalf("loaded %+v; want threads 8 from the saved settings, encoded_dir from the file", loaded.HandBrake)
+	}
+}
+
+func TestAutomaticRecoveryIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	saved := RecoveryConfig{Dir: "/mnt/build", RetryMinutes: 30, Auto: true}
+	if err := os.WriteFile(path, []byte("encoded_dir: /lib\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteAllSettings(path, AllSettings{EncodedDir: "/lib",
+		RecoveryDir: saved.Dir, RecoveryRetryMinutes: saved.RetryMinutes,
+		RecoveryAuto: saved.Auto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Recovery != saved {
+		t.Fatalf("recovery %+v; want %+v", loaded.Recovery, saved)
 	}
 }
 
@@ -48,24 +90,6 @@ func TestRecoveryWorkFolderDefaultsToAHiddenFolderInTheLibrary(t *testing.T) {
 	}
 	if got := (RecoveryConfig{Dir: "/mnt/build"}).WorkDir("/lib"); got != "/mnt/build" {
 		t.Errorf("set %q", got)
-	}
-}
-
-func TestAutomaticRecoveryIsSavedAndLoaded(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	saved := RecoveryConfig{Dir: "/mnt/build", RetryMinutes: 30, Auto: true}
-	err := WriteAllSettings(path, AllSettings{EncodedDir: "/lib",
-		RecoveryDir: saved.Dir, RecoveryRetryMinutes: saved.RetryMinutes,
-		RecoveryAuto: saved.Auto})
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Recovery != saved {
-		t.Fatalf("recovery %+v; want %+v", loaded.Recovery, saved)
 	}
 }
 

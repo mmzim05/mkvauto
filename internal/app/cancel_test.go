@@ -6,7 +6,7 @@ import (
 )
 
 func TestCancelMovieTask(t *testing.T) {
-	a := &App{config: &config.Config{}, emit: func(string, interface{}) {}}
+	a := &App{settings: config.NewStore(&config.Config{}), emit: func(string, interface{}) {}}
 	canceled := false
 	running := &MovieTask{ID: "a", Kind: taskSend, Running: true,
 		cancel: func() { canceled = true }}

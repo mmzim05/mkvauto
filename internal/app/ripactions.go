@@ -48,7 +48,7 @@ func (a *App) queueEncode(movie library.Movie, presetFile string) {
 // selector: when auto_profile is on, or when no preset is set for its disc
 // type.
 func (a *App) useAutoProfile(discType disk.DiscType, presetFile string) bool {
-	if a.config.HandBrake.AutoProfile {
+	if a.cfg().HandBrake.AutoProfile {
 		return true
 	}
 	return presetFile == "" && a.profileFor(discType).PresetName == ""
@@ -58,11 +58,11 @@ func (a *App) useAutoProfile(discType disk.DiscType, presetFile string) bool {
 func (a *App) profileFor(discType disk.DiscType) config.HandBrakeProfile {
 	switch discType {
 	case disk.DiscTypeDVD:
-		return a.config.HandBrake.DVD
+		return a.cfg().HandBrake.DVD
 	case disk.DiscTypeUHD4K:
-		return a.config.HandBrake.UHD4K
+		return a.cfg().HandBrake.UHD4K
 	default:
-		return a.config.HandBrake.BluRay
+		return a.cfg().HandBrake.BluRay
 	}
 }
 

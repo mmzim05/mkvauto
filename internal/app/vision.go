@@ -198,7 +198,7 @@ func (a *App) TestVision(mode, url, model, key string) (VisionTest, error) {
 // when the config has it on, with the vision server every worker can
 // reach. The local model only lends itself to this machine (visionContext).
 func (a *App) subtitleHints(hints *profile.Hints) {
-	settings := a.config.Subtitles
+	settings := a.cfg().Subtitles
 	hints.ReadSubtitles = settings.OCR
 	if settings.OCR && settings.Vision == config.VisionServer &&
 		settings.VisionURL != "" {
@@ -210,7 +210,7 @@ func (a *App) subtitleHints(hints *profile.Hints) {
 // visionContext lends this machine's detections the local vision model,
 // when the config chooses it and it is downloaded.
 func (a *App) visionContext(ctx context.Context) context.Context {
-	settings := a.config.Subtitles
+	settings := a.cfg().Subtitles
 	if !settings.OCR || settings.Vision != config.VisionLocal {
 		return ctx
 	}

@@ -396,7 +396,7 @@ func (a *App) CreateWorkerJoinCode() string {
 
 // WorkerListen is the address workers connect to ("" when off).
 func (a *App) WorkerListen() string {
-	addr := a.config.WorkerListen
+	addr := a.cfg().WorkerListen
 	if addr == "" {
 		addr = defaultWorkerListen
 	}
@@ -414,7 +414,7 @@ func (a *App) GetWorkers() []WorkerInfo {
 		switch {
 		case w.ID != localWorkerID:
 			infos = append(infos, a.remoteInfo(w, jobs[w.ID]))
-		case !a.config.HandBrake.NoLocalEncode:
+		case !a.cfg().HandBrake.NoLocalEncode:
 			infos = append(infos, a.localInfo(w, jobs[""]))
 		}
 	}
@@ -454,10 +454,10 @@ func (a *App) localInfo(w workerRecord, job string) WorkerInfo {
 	return WorkerInfo{
 		ID: w.ID, Name: w.Name, LastSeen: time.Now(), Online: true,
 		Job:   job,
-		Color: w.Color, Threads: a.config.HandBrake.Threads,
+		Color: w.Color, Threads: a.cfg().HandBrake.Threads,
 		Enabled: !encodePaused.Load(), AutoEncode: !w.Manual,
 		EncodeFirst: w.EncodeFirst,
-		Adaptive:    a.config.HandBrake.Adaptive,
+		Adaptive:    a.cfg().HandBrake.Adaptive,
 		Cores:       runtime.NumCPU(), Local: true,
 	}
 }
@@ -566,8 +566,9 @@ func (a *App) updateLocalWorker(name string, s WorkerSettings) error {
 	if err != nil {
 		return err
 	}
-	a.config.HandBrake.Threads = s.Threads
-	a.config.HandBrake.Adaptive = s.Adaptive
+	a.UpdateConfig(func(c *config.Config) {
+		c.HandBrake.Threads, c.HandBrake.Adaptive = s.Threads, s.Adaptive
+	})
 	if a.configPath != "" {
 		if err := config.WriteLocalLimits(a.configPath, s.Threads, s.Adaptive); err != nil {
 			return fmt.Errorf("cores and priority apply now but were not saved: %w", err)
@@ -879,12 +880,12 @@ func (a *App) jobFor(item encode.QueueItem) (wire.Job, error) {
 			SourceName: filepath.Base(item.SourcePath), SourceSize: info.Size(),
 			DiscType: item.DiscType, Hints: &hints}, nil
 	}
-	prof := a.config.HandBrake.BluRay
+	prof := a.cfg().HandBrake.BluRay
 	switch item.DiscType {
 	case disk.DiscTypeDVD:
-		prof = a.config.HandBrake.DVD
+		prof = a.cfg().HandBrake.DVD
 	case disk.DiscTypeUHD4K:
-		prof = a.config.HandBrake.UHD4K
+		prof = a.cfg().HandBrake.UHD4K
 	}
 	job := wire.Job{
 		ID:         item.ID,
@@ -922,10 +923,10 @@ func (a *App) jobFor(item encode.QueueItem) (wire.Job, error) {
 
 // presetPath resolves a preset file the way the local encoder does.
 func (a *App) presetPath(file string) string {
-	if a.config.HandBrake.PresetsDir == "" {
+	if a.cfg().HandBrake.PresetsDir == "" {
 		return file
 	}
-	return filepath.Join(a.config.HandBrake.PresetsDir, file)
+	return filepath.Join(a.cfg().HandBrake.PresetsDir, file)
 }
 
 func (a *App) handleSource(w http.ResponseWriter, r *http.Request, worker *workerRecord) {

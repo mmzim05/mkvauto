@@ -32,7 +32,9 @@ const (
 // identify the movie, rip each title and file it in the library. Each step
 // is a method; the fields are what the steps share.
 type discRip struct {
-	app    *App
+	app *App
+	// cfg is the config snapshot this disc is processed with.
+	cfg    *config.Config
 	disc   disk.DetectedDisc
 	logCh  chan<- string
 	parent context.Context
@@ -58,7 +60,7 @@ type discRip struct {
 // processDisc runs one disc from detection to the end of its rips.
 func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh chan<- string) {
 	a.logs.reset(disc.Device) // a drive's log covers its current disc
-	rip := &discRip{app: a, disc: disc, logCh: logCh, parent: ctx}
+	rip := &discRip{app: a, cfg: a.cfg(), disc: disc, logCh: logCh, parent: ctx}
 	rip.ctx, rip.cancelRip = context.WithCancel(ctx)
 	defer rip.stop()
 	go rip.watchCancel()
@@ -125,11 +127,11 @@ func (r *discRip) run() {
 	if !r.chooseTitles() {
 		return
 	}
-	r.rawFolder = r.app.config.RawDir
+	r.rawFolder = r.cfg.RawDir
 	if r.rawFolder == "" {
 		// The rip stages in a hidden folder inside the library, so
 		// finished titles move into their movie folder with a rename.
-		r.rawFolder = r.app.config.EncodedDir
+		r.rawFolder = r.cfg.EncodedDir
 	}
 	endLookup := r.startLookup()
 	defer endLookup()
@@ -224,11 +226,11 @@ func (r *discRip) choosePreset() {
 	var profile *config.HandBrakeProfile
 	switch r.disc.DiscType {
 	case disk.DiscTypeDVD:
-		profile = &r.app.config.HandBrake.DVD
+		profile = &r.cfg.HandBrake.DVD
 	case disk.DiscTypeUHD4K:
-		profile = &r.app.config.HandBrake.UHD4K
+		profile = &r.cfg.HandBrake.UHD4K
 	default:
-		profile = &r.app.config.HandBrake.BluRay
+		profile = &r.cfg.HandBrake.BluRay
 	}
 	r.presetFile = profile.PresetFile
 	if r.presetFile != "" {
@@ -242,7 +244,7 @@ func (r *discRip) choosePreset() {
 // chooseTitles picks the titles to rip by the size and length thresholds,
 // and asks the user when none fits.
 func (r *discRip) chooseTitles() bool {
-	thresholds := r.app.config.Thresholds
+	thresholds := r.cfg.Thresholds
 	r.titles = makemkv.SelectTitles(r.scan.Titles,
 		time.Duration(thresholds.MovieMinMinutes)*time.Minute,
 		time.Duration(thresholds.EpisodeMinMinutes)*time.Minute,
