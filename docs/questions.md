@@ -152,3 +152,23 @@ Log lines are strings with a prefix (`[encode:<id>]`, `[/dev/sr0]`) that
 (`source`, `level`, `message`) would remove the parsing and let the page
 filter by level, at the cost of touching every `recordLog` call (68) and the log channels.
 Worth it?
+
+
+# Answers (questioning session, 2026-12-17)
+
+| # | Decision |
+|---|---|
+| 1 | ES modules, no build step; Playwright tests against the headless instance first. |
+| 2 | Yes, now: encode hub to `internal/hub`, movie tasks to `internal/tasks`, behind small interfaces. |
+| 3 | Remove `skip_encoding` (wizard, example config, CLAUDE.md). |
+| 4 | Remove the 8 unused methods and take `frontend/wailsjs` out of git. Web login: bind to localhost by default and reach it over Tailscale (`tailscale serve`, an existing tool, instead of our own password code). |
+| 5 | Settings swap an immutable snapshot; each job reads one when it starts. |
+| 6 | All three, in this order: interfaces for makemkv/tmdb/encode, worker end-to-end test, browser tests. |
+| 7 | One registry of detached jobs (`~/.mkvauto/jobs/`), old files migrated at start. |
+| 8 | Docker image gets `ddrescue` and `7z`; DVD recovery; several damaged streams per title. |
+| 9 | `config.yaml` for people (never rewritten), `settings.json` for the app (wins). |
+| 10 | Keep JSON state files. |
+| 11 | Keep the profile package in the binary. |
+| 12 | Rename `WailsApp` to `ui.API` and `archive` to `target`. |
+| 13 | Finish the agreed work, then release 0.3.0 (check emails before pushing); move the design sections of CLAUDE.md into `docs/`. |
+| 14 | Structured log entries (source, level, message). |
