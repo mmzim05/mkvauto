@@ -174,7 +174,7 @@ func (r *discRip) scanDisc() bool {
 		r.status("Waiting for other drive to finish scanning...")
 		r.app.scanMu.Lock()
 	}
-	scan, err := r.app.makemkvClient.ScanDisc(r.ctx, r.disc.Device,
+	scan, err := r.app.ripper.ScanDisc(r.ctx, r.disc.Device,
 		statusCh, progressCh)
 	r.app.scanMu.Unlock()
 	close(statusCh)
@@ -393,7 +393,7 @@ func (r *discRip) ripTitle(index int, title makemkv.Title) (string, time.Time, r
 	keepCtx, stopKeep := context.WithCancel(r.parent)
 	partial := keepPartial(keepCtx, r.staging, filepath.Join(r.rawFolder,
 		".partial-"+filepath.Base(r.staging)+".mkv"))
-	err := r.app.makemkvClient.RipTitle(r.ctx, r.disc.Device, title.ID,
+	err := r.app.ripper.RipTitle(r.ctx, r.disc.Device, title.ID,
 		r.staging, progressCh, ripLogCh)
 	close(progressCh)
 	close(ripLogCh)

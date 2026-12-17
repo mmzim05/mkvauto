@@ -18,7 +18,7 @@ var encodePaused atomic.Bool
 
 // PauseRip suspends the rip on device.
 func (a *App) PauseRip(device string) error {
-	if err := a.makemkvClient.PauseRip(device); err != nil {
+	if err := a.ripper.PauseRip(device); err != nil {
 		return err
 	}
 	a.emit("drive:paused", map[string]interface{}{"driveID": device, "paused": true})
@@ -27,7 +27,7 @@ func (a *App) PauseRip(device string) error {
 
 // ResumeRip continues a paused rip on device.
 func (a *App) ResumeRip(device string) error {
-	if err := a.makemkvClient.ResumeRip(device); err != nil {
+	if err := a.ripper.ResumeRip(device); err != nil {
 		return err
 	}
 	a.emit("drive:paused", map[string]interface{}{"driveID": device, "paused": false})
@@ -51,7 +51,7 @@ func (a *App) ResumeEncode() {
 // PauseAll pauses encoding and every running rip.
 func (a *App) PauseAll() {
 	a.PauseEncode()
-	for _, device := range a.makemkvClient.RippingDevices() {
+	for _, device := range a.ripper.RippingDevices() {
 		if err := a.PauseRip(device); err != nil {
 			a.recordLog(logs.Errorf(device, "Could not pause: %v", err))
 		}
@@ -62,7 +62,7 @@ func (a *App) PauseAll() {
 // ResumeAll resumes encoding and every paused rip.
 func (a *App) ResumeAll() {
 	a.ResumeEncode()
-	for _, device := range a.makemkvClient.RippingDevices() {
+	for _, device := range a.ripper.RippingDevices() {
 		if err := a.ResumeRip(device); err != nil {
 			a.recordLog(logs.Errorf(device, "Could not resume: %v", err))
 		}

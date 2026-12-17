@@ -29,10 +29,11 @@ import (
 )
 
 type App struct {
-	settings      *config.Store
-	configPath    string
-	queue         *encode.Queue
-	makemkvClient *makemkv.Client
+	settings   *config.Store
+	configPath string
+	queue      *encode.Queue
+	// ripper reads discs; tests stand in for MakeMKV with a fake.
+	ripper        ripper
 	notifier      notify.Notifier
 	tmdbClient    *tmdb.Client
 	workerControl chan encode.WorkerControl
@@ -102,10 +103,10 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 	network.UseLoginFile(filepath.Join(stateDir, "network-logins.json"))
 
 	return &App{
-		settings:      config.NewStore(cfg),
-		configPath:    configPath,
-		queue:         encode.NewQueue(statePath),
-		makemkvClient: makemkv.NewClient(cfg.MakeMKV.BinaryPath),
+		settings:   config.NewStore(cfg),
+		configPath: configPath,
+		queue:      encode.NewQueue(statePath),
+		ripper:     makemkv.NewClient(cfg.MakeMKV.BinaryPath),
 		notifier: notify.NewMulti(
 			notify.NewDiscordWebhook(cfg.DiscordWebhook),
 			notify.NewNtfy(cfg.NtfyURL),
