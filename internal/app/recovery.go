@@ -191,6 +191,26 @@ func (a *App) offerRecovery(record *RecoveryRecord) {
 	a.offers[record.Device] = record
 	a.offersMu.Unlock()
 	a.emit("recovery:update", a.recoveryInfo(*record))
+	if a.config.Recovery.Auto {
+		a.autoRecover(record)
+	}
+}
+
+// autoRecover starts the recovery an offer stands for. When it cannot
+// start (no room, no tools) the offer stays, with the reason on its card.
+func (a *App) autoRecover(record *RecoveryRecord) {
+	a.recordLog(fmt.Sprintf("[%s] Recovering the damaged disc automatically",
+		record.Device))
+	err := a.StartRecovery(record.Device)
+	if err == nil {
+		return
+	}
+	a.recordLog(fmt.Sprintf("[%s] Automatic recovery did not start: %v",
+		record.Device, err))
+	a.offersMu.Lock()
+	record.Error = err.Error()
+	a.offersMu.Unlock()
+	a.emit("recovery:update", a.recoveryInfo(*record))
 }
 
 // StartRecovery recovers the disc in the drive whose rip failed.

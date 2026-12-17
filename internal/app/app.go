@@ -455,7 +455,7 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 	a.config.RawDir = s.RawDir
 	a.config.EncodedDir = s.EncodedDir
 	a.config.Recovery = config.RecoveryConfig{Dir: s.RecoveryDir,
-		RetryMinutes: s.RecoveryRetryMinutes}
+		RetryMinutes: s.RecoveryRetryMinutes, Auto: s.RecoveryAuto}
 	a.config.HandBrake.BinaryPath = s.HBBinary
 	a.config.HandBrake.Threads = s.HBThreads
 	a.config.HandBrake.BluRay.AudioLanguages = s.BlurayAudio

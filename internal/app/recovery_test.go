@@ -134,3 +134,34 @@ func TestCleanRawKeepsARecoveredRip(t *testing.T) {
 		t.Fatalf("the recovered raw rip was deleted: %v", err)
 	}
 }
+
+// offeredFor offers a recovery of a film too big for any disk, so starting
+// it fails on the free space check without launching a process.
+func offeredFor(t *testing.T, auto bool) (*App, func() []string) {
+	t.Helper()
+	a, events := recordingApp()
+	a.config = &config.Config{EncodedDir: t.TempDir(),
+		Recovery: config.RecoveryConfig{Auto: auto}}
+	a.activeDrives = map[string]bool{}
+	a.offerRecovery(&RecoveryRecord{Device: "/dev/sr0", TitleSize: 1 << 60})
+	return a, events
+}
+
+func TestAutomaticRecoveryTriesToStartAtOnce(t *testing.T) {
+	a, _ := offeredFor(t, true)
+	record := a.offers["/dev/sr0"]
+	if record == nil || !strings.Contains(record.Error, "free") {
+		t.Fatalf("offer %+v; want it kept, with the free space problem", record)
+	}
+	if lines := strings.Join(a.logs.lines("/dev/sr0"), "\n"); !strings.Contains(
+		lines, "Automatic recovery did not start") {
+		t.Errorf("log %q; want why it did not start", lines)
+	}
+}
+
+func TestWithoutAutomaticRecoveryTheDiscWaitsForTheButton(t *testing.T) {
+	a, _ := offeredFor(t, false)
+	if record := a.offers["/dev/sr0"]; record == nil || record.Error != "" {
+		t.Fatalf("offer %+v; want it waiting with no error", record)
+	}
+}

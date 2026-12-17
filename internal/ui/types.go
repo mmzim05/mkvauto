@@ -22,6 +22,7 @@ type ConfigInfo struct {
 	// are retried (0 = the default).
 	RecoveryDir          string `json:"recoveryDir"`
 	RecoveryRetryMinutes int    `json:"recoveryRetryMinutes"`
+	RecoveryAuto         bool   `json:"recoveryAuto"`
 
 	// HandBrake
 	HBBinary     string `json:"hbBinary"`

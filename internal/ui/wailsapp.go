@@ -593,6 +593,7 @@ func (w *WailsApp) GetConfig() ConfigInfo {
 		EncodedDir:           cfg.EncodedDir,
 		RecoveryDir:          cfg.Recovery.Dir,
 		RecoveryRetryMinutes: cfg.Recovery.RetryMinutes,
+		RecoveryAuto:         cfg.Recovery.Auto,
 		HBBinary:             cfg.HandBrake.BinaryPath,
 		HBPresetsDir:         cfg.HandBrake.PresetsDir,
 		HBThreads:            cfg.HandBrake.Threads,

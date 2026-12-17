@@ -45,6 +45,8 @@ type RecoveryConfig struct {
 	// RetryMinutes is how long the bad areas are retried after the first
 	// pass; 0 uses DefaultRetryMinutes, a negative value turns it off.
 	RetryMinutes int `mapstructure:"retry_minutes" json:"retry_minutes"`
+	// Auto starts the recovery by itself when a rip fails with read errors.
+	Auto bool `mapstructure:"auto" json:"auto"`
 }
 
 // DefaultRetryMinutes is how long a recovery retries the bad areas.
@@ -341,6 +343,7 @@ type AllSettings struct {
 	// Recovery of damaged discs (recovery.*)
 	RecoveryDir          string   `json:"recoveryDir"`
 	RecoveryRetryMinutes int      `json:"recoveryRetryMinutes"`
+	RecoveryAuto         bool     `json:"recoveryAuto"`
 	HBBinary             string   `json:"hbBinary"`
 	HBThreads            int      `json:"hbThreads"`
 	BlurayAudio          []string `json:"blurayAudio"`
@@ -390,6 +393,7 @@ func WriteRecovery(configPath string, recovery RecoveryConfig) error {
 	}
 	v.Set("recovery.dir", recovery.Dir)
 	v.Set("recovery.retry_minutes", recovery.RetryMinutes)
+	v.Set("recovery.auto", recovery.Auto)
 	return v.WriteConfig()
 }
 
@@ -418,6 +422,7 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("encoded_dir", s.EncodedDir)
 	v.Set("recovery.dir", s.RecoveryDir)
 	v.Set("recovery.retry_minutes", s.RecoveryRetryMinutes)
+	v.Set("recovery.auto", s.RecoveryAuto)
 	v.Set("handbrake.binary_path", s.HBBinary)
 	v.Set("handbrake.threads", s.HBThreads)
 	v.Set("handbrake.bluray.audio_languages", s.BlurayAudio)

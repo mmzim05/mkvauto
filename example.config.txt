@@ -35,6 +35,7 @@ raw_dir: ""
 # recovery:
 #   dir: "/mnt/build"
 #   retry_minutes: 120
+#   auto: true   # recover by itself when a rip fails with read errors
 
 discord_webhook: "https://discord.com/api/webhooks/YOUR_WEBHOOK_URL"
 

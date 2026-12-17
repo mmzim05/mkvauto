@@ -472,6 +472,17 @@ function recoveryOf(device) {
   );
 }
 
+// offeredText is what a damaged disc's card says, with why the automatic
+// recovery did not start when it did not.
+function offeredText(recovery) {
+  const text =
+    `The disc could not be read (${recovery.read_errors} read errors). ` +
+    'Recover what can be read?';
+  return recovery.error
+    ? `${text} Automatic recovery did not start: ${recovery.error}`
+    : text;
+}
+
 // recoveryDriveCard is a drive card whose disc is being recovered, or can
 // be: it offers the recovery, shows its progress, or says why it failed.
 function recoveryDriveCard(d, recovery) {
@@ -520,10 +531,7 @@ function recoveryDriveCard(d, recovery) {
           : 'Failed',
     badgeClass: running ? 'badge-ripping' : 'badge-error',
     title: recovery.movie_title || recovery.disc_name,
-    error: offered
-      ? `The disc could not be read (${recovery.read_errors} read errors). ` +
-        'Recover what can be read?'
-      : recovery.error,
+    error: offered ? offeredText(recovery) : recovery.error,
     progress: running ? recovery.fraction * 100 : null,
     progressText: `${RECOVERY_PHASES[recovery.phase] || 'Starting'} ${pct}%` + read,
     artwork: d.artwork,
@@ -3925,6 +3933,7 @@ function setupControls() {
         recoveryRetryMinutes:
           parseInt(document.getElementById('setting-recovery-retry').value) ||
           0,
+        recoveryAuto: document.getElementById('setting-recovery-auto').checked,
         hbBinary: document.getElementById('setting-hb-binary').value.trim(),
         hbThreads:
           parseInt(document.getElementById('setting-hb-threads').value) || 0,
@@ -4059,6 +4068,7 @@ function openSettingsModal() {
   document.getElementById('setting-recovery-dir').value = c.recoveryDir || '';
   document.getElementById('setting-recovery-retry').value =
     c.recoveryRetryMinutes ?? 0;
+  document.getElementById('setting-recovery-auto').checked = !!c.recoveryAuto;
   document.getElementById('setting-delete-raw').checked =
     !!state.archiveStatus.delete_raw;
   document.getElementById('setting-hb-binary').value = c.hbBinary || '';
