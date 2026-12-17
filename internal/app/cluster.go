@@ -408,8 +408,22 @@ func (a *App) WorkerListen() string {
 
 // GetWorkers lists the joined workers and what they are encoding.
 func (a *App) GetWorkers() []WorkerInfo {
-	// What each worker is doing; this machine encodes as "" and detects
-	// as localWorkerID, and may do both at once.
+	jobs := a.workerJobs()
+	infos := []WorkerInfo{}
+	for _, w := range a.cluster.list() {
+		switch {
+		case w.ID != localWorkerID:
+			infos = append(infos, a.remoteInfo(w, jobs[w.ID]))
+		case !a.config.HandBrake.NoLocalEncode:
+			infos = append(infos, a.localInfo(w, jobs[""]))
+		}
+	}
+	return infos
+}
+
+// workerJobs says what each worker is doing, by worker id. This machine
+// encodes as "" and detects as localWorkerID, and may do both at once.
+func (a *App) workerJobs() map[string]string {
 	work := map[string][]string{}
 	for _, item := range a.queue.GetAll() {
 		title := item.MovieTitle
@@ -430,42 +444,41 @@ func (a *App) GetWorkers() []WorkerInfo {
 	if local := work[localWorkerID]; len(local) > 0 {
 		jobs[""] = strings.Join(append(work[""], local...), " · ")
 	}
-	infos := []WorkerInfo{}
-	for _, w := range a.cluster.list() {
-		if w.ID == localWorkerID {
-			if a.config.HandBrake.NoLocalEncode {
-				continue
-			}
-			// Its core limit is handbrake.threads in the config and its
-			// pause is the encode pause, so they never disagree.
-			infos = append(infos, WorkerInfo{
-				ID: w.ID, Name: w.Name, LastSeen: time.Now(), Online: true,
-				Job:   jobs[""],
-				Color: w.Color, Threads: a.config.HandBrake.Threads,
-				Enabled: !encodePaused.Load(), AutoEncode: !w.Manual,
-				EncodeFirst: w.EncodeFirst,
-				Adaptive:    a.config.HandBrake.Adaptive,
-				Cores:       runtime.NumCPU(), Local: true,
-			})
-			continue
-		}
-		online := time.Since(w.LastSeen) < workerLease
-		var stats *sysstats.Stats
-		if online {
-			stats = a.cluster.statsOf(w.ID)
-		}
-		infos = append(infos, WorkerInfo{
-			ID: w.ID, Name: w.Name, LastSeen: w.LastSeen,
-			Online: online, Stats: stats,
-			Job:   jobs[w.ID],
-			Color: w.Color, Threads: w.Threads,
-			Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
-			EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
-			Version: w.Version, Outdated: w.Version != update.Version,
-			Updating: w.UpdateTo != "", UpdateError: w.UpdateError,
-		})
+	return jobs
+}
+
+// localInfo is this machine's own encoder. Its core limit is
+// handbrake.threads in the config and its pause is the encode pause, so
+// they never disagree.
+func (a *App) localInfo(w workerRecord, job string) WorkerInfo {
+	return WorkerInfo{
+		ID: w.ID, Name: w.Name, LastSeen: time.Now(), Online: true,
+		Job:   job,
+		Color: w.Color, Threads: a.config.HandBrake.Threads,
+		Enabled: !encodePaused.Load(), AutoEncode: !w.Manual,
+		EncodeFirst: w.EncodeFirst,
+		Adaptive:    a.config.HandBrake.Adaptive,
+		Cores:       runtime.NumCPU(), Local: true,
 	}
-	return infos
+}
+
+// remoteInfo is a joined worker, with its machine's stats while online.
+func (a *App) remoteInfo(w workerRecord, job string) WorkerInfo {
+	online := time.Since(w.LastSeen) < workerLease
+	var stats *sysstats.Stats
+	if online {
+		stats = a.cluster.statsOf(w.ID)
+	}
+	return WorkerInfo{
+		ID: w.ID, Name: w.Name, LastSeen: w.LastSeen,
+		Online: online, Stats: stats,
+		Job:   job,
+		Color: w.Color, Threads: w.Threads,
+		Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
+		EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
+		Version: w.Version, Outdated: w.Version != update.Version,
+		Updating: w.UpdateTo != "", UpdateError: w.UpdateError,
+	}
 }
 
 // UpdateWorkerVersion asks a worker to update to this app's version: its next
