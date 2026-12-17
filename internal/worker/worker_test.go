@@ -138,3 +138,41 @@ func TestAJobTheServerTookBackIsNotReleased(t *testing.T) {
 		}
 	}
 }
+
+func TestADownloadResumesWhereItStopped(t *testing.T) {
+	var ranges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		if r.Header.Get("Range") == "bytes=4-" {
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write([]byte("5678"))
+			return
+		}
+		w.Write([]byte("12345678"))
+	}))
+	defer srv.Close()
+	w := jobWorker(t, srv.URL)
+	dest := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(dest, []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.download(context.Background(), "/file", dest, 8, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(dest)
+	if string(got) != "12345678" || len(ranges) != 1 || ranges[0] != "bytes=4-" {
+		t.Fatalf("file %q after requests with ranges %q; want it finished from byte 4", got, ranges)
+	}
+}
+
+func TestADownloadTheServerRefusesIsNotRetried(t *testing.T) {
+	srv, calls := jobServer(t, http.StatusNotFound)
+	w := jobWorker(t, srv.URL)
+	dest := filepath.Join(t.TempDir(), "source")
+	if err := w.download(context.Background(), "/worker/jobs/x/source", dest, 8, nil); err == nil {
+		t.Fatal("a refused download succeeded")
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("%d requests; want one, not retries", len(*calls))
+	}
+}

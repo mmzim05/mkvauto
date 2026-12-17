@@ -658,39 +658,13 @@ func (w *Worker) download(ctx context.Context, path, dest string, size int64,
 			os.Remove(dest)
 			have = 0
 		}
-		header := http.Header{}
-		if have > 0 {
-			header.Set("Range", fmt.Sprintf("bytes=%d-", have))
-		}
-		resp, err := w.do(ctx, http.MethodGet, path, nil, header)
-		if err != nil {
-			return err
-		}
-		if err := expect(resp, http.StatusOK, http.StatusPartialContent); err != nil {
-			resp.Body.Close()
-			return err
-		}
-		flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND
-		if resp.StatusCode == http.StatusOK {
-			flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-			have = 0
-		}
-		f, err := os.OpenFile(dest, flags, 0644)
-		if err != nil {
-			resp.Body.Close()
-			return err
-		}
-		var src io.Reader = resp.Body
-		if status != nil && size > 0 {
-			src = &countingReader{r: resp.Body, n: have, total: size, status: status}
-		}
-		_, err = io.Copy(f, src)
-		resp.Body.Close()
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
+		err := w.fetch(ctx, path, dest, have, size, status)
 		if err == nil && size < 0 {
 			return nil
+		}
+		var refused *refusedError
+		if errors.As(err, &refused) {
+			return refused.err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -704,6 +678,48 @@ func (w *Worker) download(ctx context.Context, path, dest string, size int64,
 		}
 		// Loop to check the size and resume if the copy stopped short.
 	}
+}
+
+// refusedError wraps a reply that retrying cannot change: the server
+// answered, but not with the file.
+type refusedError struct{ err error }
+
+func (e *refusedError) Error() string { return e.err.Error() }
+
+// fetch makes one request for path from byte have on and copies the answer
+// into dest. A server that ignores the range sends the whole file again.
+func (w *Worker) fetch(ctx context.Context, path, dest string, have, size int64,
+	status *progress) error {
+	header := http.Header{}
+	if have > 0 {
+		header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+	}
+	resp, err := w.do(ctx, http.MethodGet, path, nil, header)
+	if err != nil {
+		return &refusedError{err}
+	}
+	defer resp.Body.Close()
+	if err := expect(resp, http.StatusOK, http.StatusPartialContent); err != nil {
+		return &refusedError{err}
+	}
+	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	if resp.StatusCode == http.StatusOK {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		have = 0
+	}
+	file, err := os.OpenFile(dest, flags, 0644)
+	if err != nil {
+		return &refusedError{err}
+	}
+	var src io.Reader = resp.Body
+	if status != nil && size > 0 {
+		src = &countingReader{r: resp.Body, n: have, total: size, status: status}
+	}
+	_, err = io.Copy(file, src)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 type countingReader struct {
