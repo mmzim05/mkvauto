@@ -26,6 +26,14 @@ const (
 	compareMinBlocks = 8 // plain blocks a band of a frame needs to count
 )
 
+// bandWeights count each compareBands band in a fit's loss. The dark band
+// counts double: grain shows in dark, plain areas first (it is what the
+// encode report measures and what is judged by eye), and the encoder's
+// grain, which cannot follow brightness, otherwise fits the bright bands
+// at the dark band's cost (Robin Hood: a 95% fit left the dark plain
+// areas 14-37% short).
+var bandWeights = []float64{2, 1, 1}
+
 // compareBands split the compared blocks by brightness, so bright areas,
 // which hold fewer plain blocks, are not outvoted by dark ones.
 var compareBands = [][2]float64{{grainDarkMin, grainDarkMax},
@@ -43,6 +51,17 @@ type grainDiff struct {
 // loss is the grain added (counted excessWeight times) and lost, as a
 // share of the source's grain: 0 is a perfect match.
 func (d grainDiff) loss() float64 {
+	if len(d.bands) == len(bandWeights) {
+		num, den := 0.0, 0.0
+		for index, band := range d.bands {
+			num += bandWeights[index] * (excessWeight*band.excess + band.deficit)
+			den += bandWeights[index] * band.source
+		}
+		if den == 0 {
+			return 0
+		}
+		return num / den
+	}
 	if d.source == 0 {
 		return 0
 	}

@@ -227,9 +227,10 @@ func (a *App) reportSubject(r *report.Report, subject, dir string) {
 		}
 		r.Add("Log of encode:"+id, a.logs.sourceText("encode:"+id, cardLogLines))
 		r.Add("Encoder output", encoderOutput(item.DestPath))
-		a.reportFiles(r, item.SourcePath, item.DestPath)
 		if movie, ok := a.movieOfSource(item.SourcePath); ok {
 			a.reportMovie(r, movie.ID)
+		} else {
+			a.reportFiles(r, item.SourcePath, item.DestPath)
 		}
 	case "movie":
 		a.reportMovie(r, id)
