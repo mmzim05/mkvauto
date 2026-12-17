@@ -11,6 +11,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/rescue"
+	"github.com/mmzim/mkvauto/internal/tasks"
 )
 
 // recoveredApp is an app with a library and a queue, and a finished
@@ -127,7 +128,7 @@ func TestCleanRawKeepsARecoveredRip(t *testing.T) {
 	if err := os.WriteFile(a.lib().EncodedPath(movie.ID), []byte("encode"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.cleanRaw(context.Background(), &MovieTask{ID: movie.ID, Kind: taskClean}); err != nil {
+	if err := a.cleanRaw(context.Background(), &tasks.Task{ID: movie.ID, Kind: taskClean}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(movie.Path); err != nil {

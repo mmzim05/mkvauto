@@ -21,6 +21,7 @@ func recordingApp() (*App, func() []string) {
 			defer mu.Unlock()
 			events = append(events, name)
 		}}
+	a.tasks = a.newTasks("")
 	return a, func() []string {
 		mu.Lock()
 		defer mu.Unlock()

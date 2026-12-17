@@ -3,15 +3,16 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/detach"
+	"github.com/mmzim/mkvauto/internal/fsutil"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
+	"github.com/mmzim/mkvauto/internal/tasks"
 )
 
 // Uploads to the target drive run in a process of their own (mkvauto
@@ -30,9 +31,6 @@ const (
 const (
 	// uploadPoll is how often a running upload's progress is read.
 	uploadPoll = time.Second
-	// taskIdlePoll is how often an idle task runner looks again (a restart
-	// that was given up lets tasks start again).
-	taskIdlePoll = 5 * time.Second
 )
 
 // uploadFiles are where the upload process's plan, record, log, exit code
@@ -69,7 +67,7 @@ func (a *App) savedUpload(id string) (library.UploadPlan, bool) {
 // upload copies the plan in the upload process, then finishes the send
 // here (library.FinishSend). A running upload process of the same plan is
 // followed instead of started. When ctx ends first, the process goes on.
-func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPlan) (bool, error) {
+func (a *App) upload(ctx context.Context, task *tasks.Task, plan library.UploadPlan) (bool, error) {
 	files, err := uploadPaths()
 	if err != nil {
 		return false, err
@@ -90,24 +88,15 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 	} else {
 		a.recordLog(logs.Infof("", "Following the upload of %s", plan.Name))
 	}
-	a.targetTasks.mu.Lock()
-	task.detached = true
-	a.targetTasks.mu.Unlock()
-	defer func() {
-		a.targetTasks.mu.Lock()
-		task.detached = false
-		a.targetTasks.mu.Unlock()
-	}()
+	task.SetDetached(true)
+	defer task.SetDetached(false)
 	for job.Alive() {
 		a.showUpload(task, files.progress)
 		select {
 		case <-ctx.Done():
 			// A canceled task ends its copy; a session that ends leaves it
 			// running for the next one to follow.
-			a.targetTasks.mu.Lock()
-			canceled := task.canceled
-			a.targetTasks.mu.Unlock()
-			if canceled {
+			if task.Canceled() {
 				job.Kill()
 				a.removeUploadFiles(files)
 			}
@@ -122,7 +111,7 @@ func (a *App) upload(ctx context.Context, task *MovieTask, plan library.UploadPl
 	if result != nil {
 		return false, fmt.Errorf("upload: %w", result)
 	}
-	a.setTaskStep(task, "Finishing", 100)
+	task.SetStep("Finishing", 100)
 	return a.lib().FinishSend(plan)
 }
 
@@ -138,7 +127,7 @@ func (a *App) startUpload(files uploadFiles, plan library.UploadPlan) (*detach.J
 	if err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(files.plan, data); err != nil {
+	if err := fsutil.WriteFileAtomic(files.plan, data, 0o644); err != nil {
 		return nil, fmt.Errorf("save the upload plan: %w", err)
 	}
 	os.Remove(files.progress)
@@ -159,70 +148,18 @@ func (a *App) startUpload(files uploadFiles, plan library.UploadPlan) (*detach.J
 }
 
 // showUpload puts the upload process's progress on the task.
-func (a *App) showUpload(task *MovieTask, path string) {
+func (a *App) showUpload(task *tasks.Task, path string) {
 	progress, err := library.ReadUploadProgress(path)
 	if err != nil || progress.Total == 0 {
-		a.setTaskStep(task, "Sending", 0)
+		task.SetStep("Sending", 0)
 		return
 	}
-	a.setTaskStep(task, progress.Step, 100*float64(progress.Done)/float64(progress.Total))
+	task.SetStep(progress.Step, 100*float64(progress.Done)/float64(progress.Total))
 }
 
 func (a *App) removeUploadFiles(files uploadFiles) {
 	a.jobs().Remove(uploadKind, uploadRef)
 	for _, path := range []string{files.plan, files.job, files.exit, files.progress} {
 		os.Remove(path)
-	}
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-// savedTask is a movie task as saved.
-type savedTask struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-}
-
-// save writes the tasks to r.path; the caller holds r.mu.
-func (r *targetRunner) save() {
-	if r.path == "" {
-		return
-	}
-	saved := make([]savedTask, len(r.tasks))
-	for i, task := range r.tasks {
-		saved[i] = savedTask{ID: task.ID, Kind: task.Kind}
-	}
-	data, err := json.MarshalIndent(saved, "", "  ")
-	if err == nil {
-		err = writeFileAtomic(r.path, data)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "save movie tasks: %v\n", err)
-	}
-}
-
-// load reads the tasks an earlier session saved.
-func (r *targetRunner) load() {
-	data, err := os.ReadFile(r.path)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "read movie tasks: %v\n", err)
-		}
-		return
-	}
-	var saved []savedTask
-	if json.Unmarshal(data, &saved) != nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, task := range saved {
-		r.tasks = append(r.tasks, &MovieTask{ID: task.ID, Kind: task.Kind, Step: "Waiting"})
 	}
 }

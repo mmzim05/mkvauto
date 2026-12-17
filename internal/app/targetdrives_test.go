@@ -20,6 +20,7 @@ func TestUpdateTargetMakesLocalFolder(t *testing.T) {
 	}
 	a := &App{configPath: configPath, settings: config.NewStore(&config.Config{}),
 		emit: func(string, any) {}}
+	a.tasks = a.newTasks("")
 	target := filepath.Join(dir, "Movies")
 	if err := a.UpdateTarget(config.TargetConfig{Dir: target}); err != nil {
 		t.Fatal(err)

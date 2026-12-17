@@ -26,6 +26,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/notify"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/tasks"
 	"github.com/mmzim/mkvauto/internal/tmdb"
 )
 
@@ -66,7 +67,7 @@ type App struct {
 	power          powerPlan
 	update         updater
 	vision         visionModel
-	targetTasks    targetRunner
+	tasks          *tasks.Runner
 	// recoveries are the damaged discs being or already recovered;
 	// offers are failed rips whose disc is still in the drive, by device.
 	recoveries recoveryStore
@@ -131,10 +132,9 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		driveRips:       map[string]*driveRip{},
 		rescanCh:        make(chan disk.DetectedDisc, 1),
 		emit:            func(string, interface{}) {},
-		targetTasks: targetRunner{wake: make(chan struct{}, 1),
-			path: filepath.Join(stateDir, "movie-tasks.json")},
 	}
 	a.hub = a.newHub(filepath.Join(stateDir, "workers.json"))
+	a.tasks = a.newTasks(filepath.Join(stateDir, "movie-tasks.json"))
 	return a, nil
 }
 
@@ -299,8 +299,8 @@ func (a *App) launchWork(ctx context.Context, dir string) {
 	go a.handleScanRequests(ctx, logCh)
 	go a.handlePresetAssignments(ctx, logCh)
 	go a.watchPower(ctx)
-	a.targetTasks.load()
-	go a.runMovieTasks(ctx)
+	a.tasks.Load()
+	go a.tasks.Run(ctx)
 	a.recoveries.path = filepath.Join(dir, "recovery.json")
 	go a.resumeRecoveries(ctx)
 }

@@ -44,6 +44,7 @@ gui.go                    Wails desktop window (default build)
 headless.go               Web server mode (`-tags headless`)
 internal/web/             HTTP bridge: method calls + SSE events for headless
 frontend/                 Plain HTML/CSS and ES modules (`js/`, one per part of the page; `app.js` loads them), read from disk at runtime; `tests/` has the browser tests (see its README)
+internal/tasks/           Movie tasks after an encode (report, clean raw, send): runner, saved, one at a time
 internal/hub/             The encode workers: registry, HTTP API, job claims (Deps: what it needs from the app)
 internal/app/app.go       Main orchestrator: goroutines, drive/encode lifecycle,
                           emits events through the emit func it is started with
@@ -55,6 +56,7 @@ internal/network/         SMB/NFS mount helpers (GVFS + mount.cifs)
 internal/notify/          Discord webhook + ntfy notifications
 internal/setup/           First-run wizard, dependency checker, preset updater
 internal/tmdb/            TMDB metadata + asset download
+internal/fsutil/          Small file helpers (atomic write)
 internal/library/         Jellyfin movie library on disk (layout, listing, renames)
 internal/worker/          `mkvauto worker`: takes encode jobs from a main server
 workercmd.go              Flags/env (`MKVAUTO_WORKER_*`) for worker mode

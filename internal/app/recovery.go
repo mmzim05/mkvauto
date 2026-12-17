@@ -14,6 +14,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
+	"github.com/mmzim/mkvauto/internal/fsutil"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/rescue"
@@ -110,7 +111,7 @@ func (s *recoveryStore) save() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, data)
+	return fsutil.WriteFileAtomic(s.path, data, 0o644)
 }
 
 // put adds a record, or replaces the one with its ID.
