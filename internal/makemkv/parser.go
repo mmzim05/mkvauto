@@ -3,6 +3,7 @@ package makemkv
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -86,48 +87,29 @@ type streamInfo struct {
 
 // ParseInfo parses the output of 'makemkvcon info disc:0'
 func ParseInfo(output string) (*ScanResult, error) {
-	result := &ScanResult{
-		Titles: []Title{},
-	}
-
-	lines := strings.Split(output, "\n")
+	result := &ScanResult{Titles: []Title{}}
 	titleMap := make(map[int]*Title)
 	// streamMap[titleID][streamID]
 	streamMap := make(map[int]map[int]*streamInfo)
 
-	for _, line := range lines {
+	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-
 		if msg, ok := ParseMessage(line); ok {
 			result.Messages = append(result.Messages, msg)
 			continue
 		}
-
-		// Parse disc info
 		// CINFO:2,0,"Disc Name"
 		if strings.HasPrefix(line, "CINFO:2,0,\"") {
 			result.DiscName = extractQuotedValue(line)
 		}
-
-		// Detect disc type
-		if strings.Contains(strings.ToLower(line), "blu-ray") || strings.Contains(strings.ToLower(line), "bd-rom") {
-			result.DiscType = "Blu-ray"
-		} else if strings.Contains(strings.ToLower(line), "dvd") {
-			if result.DiscType == "" {
-				result.DiscType = "DVD"
-			}
-		}
-
-		// Parse title info
+		result.DiscType = discTypeOf(line, result.DiscType)
 		// TINFO:titleID,attributeID,source,"value"
 		if strings.HasPrefix(line, "TINFO:") {
 			parseTitleInfo(line, titleMap)
 		}
-
-		// Parse stream info
 		// SINFO:titleID,streamID,attributeID,source,"value"
 		if strings.HasPrefix(line, "SINFO:") {
 			parseStreamInfo(line, streamMap)
@@ -139,43 +121,55 @@ func ParseInfo(output string) (*ScanResult, error) {
 	if result.DiscType == "Blu-ray" && hasUHDVideo(streamMap) {
 		result.DiscType = "UHD Blu-ray"
 	}
-
-	// Attach audio languages to each title in stream-ID order.
-	for titleID, streams := range streamMap {
-		t := titleMap[titleID]
-		if t == nil {
-			continue
-		}
-		maxID := 0
-		for id := range streams {
-			if id > maxID {
-				maxID = id
-			}
-		}
-		for id := 0; id <= maxID; id++ {
-			s, ok := streams[id]
-			if !ok {
-				continue
-			}
-			if strings.EqualFold(s.stype, "audio") && s.lang != "" {
-				t.AudioLangs = append(t.AudioLangs, s.lang)
-			}
-		}
-	}
-
 	// If disc type still not determined, default to DVD
 	if result.DiscType == "" {
 		result.DiscType = "DVD"
 	}
-
-	// Convert map to slice
+	for titleID, streams := range streamMap {
+		if title := titleMap[titleID]; title != nil {
+			title.AudioLangs = audioLanguages(streams)
+		}
+	}
 	for _, title := range titleMap {
 		if title.Duration > 0 { // Only include titles with valid duration
 			result.Titles = append(result.Titles, *title)
 		}
 	}
-
+	sort.Slice(result.Titles, func(a, b int) bool {
+		return result.Titles[a].ID < result.Titles[b].ID
+	})
 	return result, nil
+}
+
+// discTypeOf is the disc type after reading line: any mention of a
+// Blu-ray makes it one, a mention of DVD only when nothing was seen yet.
+func discTypeOf(line, current string) string {
+	lower := strings.ToLower(line)
+	switch {
+	case strings.Contains(lower, "blu-ray") || strings.Contains(lower, "bd-rom"):
+		return "Blu-ray"
+	case strings.Contains(lower, "dvd") && current == "":
+		return "DVD"
+	}
+	return current
+}
+
+// audioLanguages lists the languages of a title's audio streams in
+// stream-ID order.
+func audioLanguages(streams map[int]*streamInfo) []string {
+	ids := make([]int, 0, len(streams))
+	for id := range streams {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	var languages []string
+	for _, id := range ids {
+		if stream := streams[id]; strings.EqualFold(stream.stype, "audio") &&
+			stream.lang != "" {
+			languages = append(languages, stream.lang)
+		}
+	}
+	return languages
 }
 
 // parseTitleInfo parses TINFO lines

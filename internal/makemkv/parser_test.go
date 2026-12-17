@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -174,5 +175,29 @@ func TestRipOutcomeReportsUnreadableDisc(t *testing.T) {
 	ok.observe(`MSG:5004,128,2,"1 titles saved, 0 failed","%1 titles saved, %2 failed","1","0"`)
 	if ok.err() != nil {
 		t.Fatalf("a rip with no failed titles gave %v", ok.err())
+	}
+}
+
+func TestScannedTitlesComeInTitleOrderWithTheirAudioLanguages(t *testing.T) {
+	var lines []string
+	for _, id := range []string{"7", "2", "5", "0", "9", "1"} {
+		lines = append(lines,
+			`TINFO:`+id+`,9,0,"1:30:00"`,
+			`SINFO:`+id+`,2,1,6201,"Audio"`, `SINFO:`+id+`,2,3,0,"fra"`,
+			`SINFO:`+id+`,1,1,6201,"Audio"`, `SINFO:`+id+`,1,3,0,"eng"`)
+	}
+	result, err := ParseInfo(strings.Join(lines, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int
+	for _, title := range result.Titles {
+		ids = append(ids, title.ID)
+		if strings.Join(title.AudioLangs, ",") != "eng,fra" {
+			t.Errorf("title %d audio %v; want eng,fra in stream order", title.ID, title.AudioLangs)
+		}
+	}
+	if fmt.Sprint(ids) != "[0 1 2 5 7 9]" {
+		t.Fatalf("title order %v; want by ID", ids)
 	}
 }
