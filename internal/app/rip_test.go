@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,5 +192,24 @@ func TestAReadErrorLeavesTheDiscForRecovery(t *testing.T) {
 	offer := a.offers["/dev/none-sr9"]
 	if offer == nil || offer.ReadErrors != 12 || offer.DiscName != "GRINCH" {
 		t.Fatalf("offer %+v; want a recovery offered for the damaged disc", offer)
+	}
+}
+
+func TestAReadErrorOnADVDOffersNoRecovery(t *testing.T) {
+	fake := &fakeRipper{ripErr: &makemkv.ReadError{Count: 12, File: "VTS_01_1.VOB"},
+		scan: &makemkv.ScanResult{DiscName: "SHREK", DiscType: "DVD",
+			Titles: []makemkv.Title{{ID: 0, Name: "Shrek", Duration: 90 * time.Minute,
+				Size: 6 << 30, OutputFileName: "title_t00.mkv"}}}}
+	a, _ := ripApp(t, fake)
+	entries := rip(t, a)
+	if offer := a.offers["/dev/none-sr9"]; offer != nil {
+		t.Fatalf("offer %+v; want none: recovery handles Blu-ray only", offer)
+	}
+	var said bool
+	for _, entry := range entries {
+		said = said || strings.Contains(entry.Message, "damaged DVDs")
+	}
+	if !said {
+		t.Error("the drive's log does not say why no recovery is offered")
 	}
 }

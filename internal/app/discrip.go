@@ -460,6 +460,12 @@ func (r *discRip) offerRecovery(title makemkv.Title, unreadable *makemkv.ReadErr
 	if r.keepDisc {
 		return
 	}
+	if r.disc.DiscType == disk.DiscTypeDVD {
+		// The recovery needs a Blu-ray's key file and folders (#93); on a
+		// DVD it would only read the failing disc once more for nothing.
+		r.log("Recovery of damaged DVDs is not built yet; the disc stays as MakeMKV read it")
+		return
+	}
 	match := r.movie.await(r.ctx)
 	r.app.offerRecovery(&RecoveryRecord{
 		Device:     r.disc.Device,
