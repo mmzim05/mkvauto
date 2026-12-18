@@ -11,8 +11,12 @@ import (
 type ripper interface {
 	ScanDisc(ctx context.Context, device string, statusCh chan<- string,
 		progressCh chan<- float64) (*makemkv.ScanResult, error)
-	RipTitle(ctx context.Context, device string, titleID int, outputDir string,
+	RipTitle(ctx context.Context, req makemkv.RipRequest,
 		progressCh chan<- float64, logCh chan<- string) error
+	// Detach leaves the running rips going when the session ends; Shutdown
+	// kills them unless it did.
+	Detach()
+	Shutdown()
 	PauseRip(device string) error
 	ResumeRip(device string) error
 	RippingDevices() []string

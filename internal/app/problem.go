@@ -186,7 +186,7 @@ func (a *App) queueText() string {
 
 func (a *App) jobsText() string {
 	var text strings.Builder
-	for _, kind := range []string{encode.JobKind, uploadKind, recoveryKind} {
+	for _, kind := range []string{encode.JobKind, uploadKind, recoveryKind, ripKind} {
 		records, err := a.jobs().List(kind)
 		if err != nil {
 			fmt.Fprintf(&text, "%s: %v\n", kind, err)

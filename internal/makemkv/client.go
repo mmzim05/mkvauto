@@ -2,11 +2,17 @@ package makemkv
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
+
+	"github.com/mmzim/mkvauto/internal/detach"
 )
 
 type Client struct {
@@ -14,14 +20,16 @@ type Client struct {
 
 	// ripping holds the running rip per device, for pausing it.
 	mu      sync.Mutex
-	ripping map[string]*exec.Cmd
+	ripping map[string]*detach.Job
+	// detached is set to leave the rips running past this session.
+	detached atomic.Bool
 }
 
 // NewClient runs the makemkvcon at binaryPath.
 func NewClient(binaryPath string) *Client {
 	return &Client{
 		binaryPath: binaryPath,
-		ripping:    map[string]*exec.Cmd{},
+		ripping:    map[string]*detach.Job{},
 	}
 }
 
@@ -37,12 +45,12 @@ func (c *Client) ResumeRip(device string) error {
 
 func (c *Client) signalRip(device string, sig syscall.Signal) error {
 	c.mu.Lock()
-	cmd := c.ripping[device]
+	job := c.ripping[device]
 	c.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
+	if job == nil {
 		return fmt.Errorf("nothing is ripping on %s", device)
 	}
-	return cmd.Process.Signal(sig)
+	return job.Signal(sig)
 }
 
 // RippingDevices lists the devices with a rip running.
@@ -100,52 +108,95 @@ func (c *Client) ScanDisc(ctx context.Context, devicePath string, statusCh chan<
 	return result, nil
 }
 
-// RipTitle rips a single title to the output directory
-// Sends progress updates to the progressCh channel
-func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, outputDir string, progressCh chan<- float64, logCh chan<- string) error {
-	cmd := exec.CommandContext(ctx, c.binaryPath, "--noscan", "-r", "--progress=-stdout", "mkv", "dev:"+devicePath, fmt.Sprintf("%d", titleID), outputDir)
-	// Stop makemkvcon when mkvauto dies, so a crash or kill never leaves
-	// it holding the drive.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("failed to get stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return fmt.Errorf("failed to get stderr pipe: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start makemkvcon: %w", err)
-	}
-	defer c.track(devicePath, cmd)()
+// ErrDetached says this session left the rip running (Detach): the next
+// session follows it.
+var ErrDetached = errors.New("the rip goes on after this session")
 
+// ripPoll is how often a followed rip is checked for its end.
+const ripPoll = 250 * time.Millisecond
+
+// RipRequest names the title to rip and the files its run keeps. makemkvcon
+// runs in a session of its own (internal/detach), so an update restart
+// leaves it ripping: the request of the next session carries the job the
+// first one recorded.
+type RipRequest struct {
+	Device    string
+	Title     int
+	OutputDir string
+	// Log and Exit are where makemkvcon's output and exit code are kept.
+	Log, Exit string
+	// Job is a rip an earlier session left running; it is followed, not
+	// started again.
+	Job *detach.Job
+	// Started is told of the job once makemkvcon runs, to record it.
+	Started func(*detach.Job) error
+}
+
+// RipTitle rips one title into req.OutputDir and returns when makemkvcon
+// ends, with its progress on progressCh and its output on logCh (both may
+// be nil). When ctx ends first the rip is killed, unless the session
+// detached to restart for an update: then it keeps ripping and ErrDetached
+// says so.
+func (c *Client) RipTitle(ctx context.Context, req RipRequest,
+	progressCh chan<- float64, logCh chan<- string) error {
+	job := req.Job
+	if job == nil {
+		var err error
+		if job, err = c.startRip(req); err != nil {
+			return err
+		}
+	}
+	defer c.track(req.Device, job)()
+	return c.follow(ctx, job, progressCh, logCh)
+}
+
+// startRip starts makemkvcon on the title and reports the job.
+func (c *Client) startRip(req RipRequest) (*detach.Job, error) {
+	job, err := detach.Start(req.Log, req.Exit, c.binaryPath, "--noscan", "-r",
+		"--progress=-stdout", "mkv", "dev:"+req.Device,
+		fmt.Sprintf("%d", req.Title), req.OutputDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to start makemkvcon: %w", err)
+	}
+	if req.Started != nil {
+		if err := req.Started(job); err != nil {
+			job.Kill()
+			return nil, fmt.Errorf("record the rip: %w", err)
+		}
+	}
+	return job, nil
+}
+
+// follow shows the job's output until it ends, then reports how it went.
+func (c *Client) follow(ctx context.Context, job *detach.Job,
+	progressCh chan<- float64, logCh chan<- string) error {
 	var outcome ripOutcome
-	var readers sync.WaitGroup
-	readers.Add(2)
+	stopReading := readRipLog(job.Log, &outcome, progressCh, logCh)
+	exited := make(chan struct{})
 	go func() {
-		defer readers.Done()
-		forEachLine(ctx, stdout, func(line string) {
-			outcome.observe(line)
-			offer(logCh, line)
-			if status, ok := ParseStatusMessage(line); ok {
-				offer(logCh, "STATUS: "+status)
-			}
-			if current, total, max, ok := ParseProgress(line); ok {
-				offer(progressCh, CalculatePercentage(current, total, max))
-			}
-		})
+		for job.Alive() {
+			time.Sleep(ripPoll)
+		}
+		close(exited)
 	}()
-	// stderr is read too, so a full pipe never blocks makemkvcon.
-	go func() {
-		defer readers.Done()
-		forEachLine(ctx, stderr, func(line string) { offer(logCh, line) })
-	}()
-
-	// All output must be read before Wait closes the pipes.
-	readers.Wait()
-	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("makemkvcon mkv failed: %w", err)
+	select {
+	case <-exited:
+	case <-ctx.Done():
+		if c.detached.Load() {
+			stopReading()
+			return ErrDetached
+		}
+		job.Kill()
+		<-exited
+	}
+	stopReading()
+	result := job.Result()
+	removeRunFiles(job)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if result != nil {
+		return fmt.Errorf("makemkvcon mkv failed: %w", result)
 	}
 	if err := outcome.err(); err != nil {
 		return err
@@ -154,17 +205,77 @@ func (c *Client) RipTitle(ctx context.Context, devicePath string, titleID int, o
 	return nil
 }
 
-// track records cmd as the rip running on device; the function it returns
+// removeRunFiles deletes the output and exit code of an ended rip.
+func removeRunFiles(job *detach.Job) {
+	for _, path := range []string{job.Log, job.Exit} {
+		os.Remove(path)
+	}
+}
+
+// readRipLog reads makemkvcon's log from its start: every line goes to the
+// outcome, the log channel and the progress channel. The function it
+// returns stops it once the lines written so far are read.
+func readRipLog(path string, outcome *ripOutcome, progressCh chan<- float64,
+	logCh chan<- string) (stop func()) {
+	lines := make(chan string, 64)
+	stopTail := make(chan struct{})
+	tailDone := make(chan struct{})
+	go func() {
+		defer close(tailDone)
+		detach.Tail(path, 0, lines, stopTail)
+	}()
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for line := range lines {
+			outcome.observe(line)
+			offer(logCh, line)
+			if status, ok := ParseStatusMessage(line); ok {
+				offer(logCh, "STATUS: "+status)
+			}
+			if current, total, max, ok := ParseProgress(line); ok {
+				offer(progressCh, CalculatePercentage(current, total, max))
+			}
+		}
+	}()
+	return func() {
+		close(stopTail)
+		<-tailDone
+		close(lines)
+		<-readDone
+	}
+}
+
+// track records job as the rip running on device; the function it returns
 // forgets it. A paused rip that is cancelled must not stay stopped.
-func (c *Client) track(device string, cmd *exec.Cmd) (done func()) {
+func (c *Client) track(device string, job *detach.Job) (done func()) {
 	c.mu.Lock()
-	c.ripping[device] = cmd
+	c.ripping[device] = job
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
 		delete(c.ripping, device)
 		c.mu.Unlock()
-		cmd.Process.Signal(syscall.SIGCONT)
+		job.Signal(syscall.SIGCONT)
+	}
+}
+
+// Detach leaves the running rips going when this session ends (an update
+// restart): RipTitle returns ErrDetached instead of killing them.
+func (c *Client) Detach() {
+	c.detached.Store(true)
+}
+
+// Shutdown kills the rips still running, as quitting the app must, unless
+// the session detached.
+func (c *Client) Shutdown() {
+	if c.detached.Load() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, job := range c.ripping {
+		job.Kill()
 	}
 }
 

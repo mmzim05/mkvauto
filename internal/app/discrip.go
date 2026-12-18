@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
@@ -27,6 +28,8 @@ const (
 	ripDone ripOutcome = iota
 	ripFailed
 	ripCancelled
+	// ripDetached: this session ends and leaves makemkvcon ripping.
+	ripDetached
 )
 
 // discRip is one disc's trip through a drive: scan, choose the titles,
@@ -56,6 +59,15 @@ type discRip struct {
 	// keepDisc leaves the disc in the drive after a rip that failed with
 	// read errors, so it can be recovered.
 	keepDisc bool
+	// following is set while makemkvcon rips a title and this session only
+	// watches it: an update restart may then take it over (busyNow).
+	following atomic.Bool
+	// detached is set once this session leaves makemkvcon ripping: the
+	// staging folder is the next session's.
+	detached bool
+	// current is the title being ripped and the job ripping it, recorded
+	// for the next session (ripstate.go).
+	current runningTitle
 }
 
 // processDisc runs one disc from detection to the end of its rips.
@@ -64,6 +76,7 @@ func (a *App) processDisc(ctx context.Context, disc disk.DetectedDisc, logCh cha
 	rip := &discRip{app: a, cfg: a.cfg(), disc: disc, logCh: logCh, parent: ctx}
 	rip.ctx, rip.cancelRip = context.WithCancel(ctx)
 	defer rip.stop()
+	defer a.trackRip(rip)()
 	go rip.watchCancel()
 	rip.run()
 }
@@ -141,8 +154,18 @@ func (r *discRip) run() {
 	if !r.makeStaging() {
 		return
 	}
-	defer os.Remove(r.staging) // only removes it once it is empty
-	if !r.ripTitles() {
+	r.ripAndFinish(0, nil)
+}
+
+// ripAndFinish rips the titles from index from on (the first one may be
+// a rip an earlier session left running: adopt) and says it is done.
+func (r *discRip) ripAndFinish(from int, adopt *detach.Job) {
+	defer func() {
+		if !r.detached {
+			os.Remove(r.staging) // only removes it once it is empty
+		}
+	}()
+	if !r.ripTitles(from, adopt) {
 		return
 	}
 	if !r.cancelled.Load() && r.ctx.Err() == nil && r.ripped > 0 {
@@ -314,11 +337,16 @@ func (r *discRip) startLookup() func() {
 		r.movie.lookupDone(movieMatch{})
 	}
 	return func() {
-		// Keep this disc's log in its movie folder for the Ripped card.
-		r.app.writeRipLog(r.disc.Device, r.movie.placedFolder())
-		r.app.endDriveRip(r.disc.Device, r.movie)
+		r.endMovie()
 		cancelLookup()
 	}
+}
+
+// endMovie keeps this disc's log in its movie folder for the Ripped card
+// and forgets the drive's movie.
+func (r *discRip) endMovie() {
+	r.app.writeRipLog(r.disc.Device, r.movie.placedFolder())
+	r.app.endDriveRip(r.disc.Device, r.movie)
 }
 
 // identify waits for the movie and asks about an earlier rip of it.
@@ -354,13 +382,16 @@ func (r *discRip) makeStaging() bool {
 	return true
 }
 
-// ripTitles rips each chosen title and files it; false means the disc was
-// cancelled and nothing more is to be done for it.
-func (r *discRip) ripTitles() bool {
-	for i, title := range r.titles {
-		file, started, outcome := r.ripTitle(i, title)
+// ripTitles rips each chosen title from index from on and files it; false
+// means the disc was cancelled, or this session detached from its rip, and
+// nothing more is to be done for it now.
+func (r *discRip) ripTitles(from int, adopt *detach.Job) bool {
+	for i := from; i < len(r.titles); i++ {
+		title := r.titles[i]
+		file, started, outcome := r.ripTitle(i, title, adopt)
+		adopt = nil
 		switch outcome {
-		case ripCancelled:
+		case ripCancelled, ripDetached:
 			return false
 		case ripFailed:
 			continue
@@ -375,9 +406,10 @@ func (r *discRip) ripTitles() bool {
 	return true
 }
 
-// ripTitle rips one title into the staging folder. What the disc read of a
+// ripTitle rips one title into the staging folder, or follows adopt, the
+// rip of it an earlier session left running. What the disc read of a
 // failed rip is kept beside the library.
-func (r *discRip) ripTitle(index int, title makemkv.Title) (string, time.Time, ripOutcome) {
+func (r *discRip) ripTitle(index int, title makemkv.Title, adopt *detach.Job) (string, time.Time, ripOutcome) {
 	r.status(fmt.Sprintf("Preparing to rip title %d of %d...",
 		index+1, len(r.titles)))
 	r.emit("rip:progress", map[string]interface{}{
@@ -393,10 +425,14 @@ func (r *discRip) ripTitle(index int, title makemkv.Title) (string, time.Time, r
 	keepCtx, stopKeep := context.WithCancel(r.parent)
 	partial := keepPartial(keepCtx, r.staging, filepath.Join(r.rawFolder,
 		".partial-"+filepath.Base(r.staging)+".mkv"))
-	err := r.app.ripper.RipTitle(r.ctx, r.disc.Device, title.ID,
-		r.staging, progressCh, ripLogCh)
+	err := r.rip(index, title, adopt, progressCh, ripLogCh)
 	close(progressCh)
 	close(ripLogCh)
+	if errors.Is(err, makemkv.ErrDetached) {
+		partial.leave(stopKeep) // its link goes on growing for the next session
+		r.detached = true
+		return "", started, ripDetached
+	}
 	kept, size := partial.finish(stopKeep, err != nil && !r.cancelled.Load(),
 		filepath.Join(r.rawFolder, partialName(r.scan.DiscName)))
 	if kept != "" {

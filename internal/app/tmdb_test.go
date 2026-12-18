@@ -22,6 +22,7 @@ func recordingApp() (*App, func() []string) {
 			events = append(events, name)
 		}}
 	a.tasks = a.newTasks("")
+	a.ripper = &fakeRipper{}
 	return a, func() []string {
 		mu.Lock()
 		defer mu.Unlock()

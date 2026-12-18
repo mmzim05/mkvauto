@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/detach"
 )
 
 // slowEncoder writes a HandBrakeCLI stand-in that prints progress until
@@ -212,11 +213,11 @@ func TestPauseStopsTheEncoder(t *testing.T) {
 	if err := hb.Pause(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * tailPoll)
+	time.Sleep(3 * detach.TailPoll)
 	for len(progress) > 0 {
 		<-progress
 	}
-	time.Sleep(3 * tailPoll)
+	time.Sleep(3 * detach.TailPoll)
 	if len(progress) > 0 {
 		t.Fatal("progress while paused")
 	}

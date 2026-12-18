@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/config"
+	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/logs"
@@ -23,38 +24,87 @@ type fakeRipper struct {
 	scan   *makemkv.ScanResult
 	ripErr error
 	ripped []int
+	// leave ends a rip with ErrDetached after it recorded its job, as a
+	// restart does; exitDir is where the left job's exit file goes.
+	leave   bool
+	exitDir string
+	// hold blocks a rip until it is closed; started is closed once the rip
+	// runs.
+	hold    chan struct{}
+	started chan struct{}
+	// adopted is the job a rip was asked to follow.
+	adopted *detach.Job
+	// scanHold blocks a scan until it is closed.
+	scanHold chan struct{}
 }
 
 func (f *fakeRipper) ScanDisc(ctx context.Context, device string,
 	status chan<- string, progress chan<- float64) (*makemkv.ScanResult, error) {
+	if f.scanHold != nil {
+		<-f.scanHold
+	}
 	return f.scan, nil
 }
 
-func (f *fakeRipper) RipTitle(ctx context.Context, device string, titleID int,
-	outputDir string, progress chan<- float64, logCh chan<- string) error {
+func (f *fakeRipper) RipTitle(ctx context.Context, req makemkv.RipRequest,
+	progress chan<- float64, logCh chan<- string) error {
+	if req.Job != nil {
+		f.adopted = req.Job
+	} else if err := f.startJob(req); err != nil {
+		return err
+	}
+	if f.started != nil {
+		close(f.started)
+	}
+	if f.hold != nil {
+		<-f.hold
+	}
+	if f.leave {
+		return makemkv.ErrDetached
+	}
 	if f.ripErr != nil {
 		return f.ripErr
 	}
-	f.ripped = append(f.ripped, titleID)
+	f.ripped = append(f.ripped, req.Title)
 	for _, title := range f.scan.Titles {
-		if title.ID == titleID {
-			return os.WriteFile(filepath.Join(outputDir, title.OutputFileName),
+		if title.ID == req.Title {
+			return os.WriteFile(filepath.Join(req.OutputDir, title.OutputFileName),
 				[]byte("film"), 0o644)
 		}
 	}
 	return errors.New("no such title")
 }
 
+// startJob tells the app of a makemkvcon job; one that is left running
+// has ended, with its exit code, so the next session can follow it.
+func (f *fakeRipper) startJob(req makemkv.RipRequest) error {
+	job := &detach.Job{PID: 999999, Log: req.Log, Exit: filepath.Join(f.exitDir, "rip.exit")}
+	if f.leave {
+		if err := os.WriteFile(job.Exit, []byte("0\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	return req.Started(job)
+}
+
 func (f *fakeRipper) PauseRip(string) error    { return nil }
 func (f *fakeRipper) ResumeRip(string) error   { return nil }
 func (f *fakeRipper) RippingDevices() []string { return nil }
+func (f *fakeRipper) Detach()                  {}
+func (f *fakeRipper) Shutdown()                {}
 
 // ripApp is an app that rips with the fake, into a temp library, with no
 // TMDB lookup. The drive is a path that does not exist, so ejecting it
 // touches nothing.
 func ripApp(t *testing.T, ripper ripper) (*App, func() []string) {
 	t.Helper()
-	dir := t.TempDir()
+	return ripAppIn(t, t.TempDir(), ripper)
+}
+
+// ripAppIn is ripApp with its files in dir: a second app in the same
+// folder is the next session.
+func ripAppIn(t *testing.T, dir string, ripper ripper) (*App, func() []string) {
+	t.Helper()
 	a, events := recordingApp()
 	a.settings = config.NewStore(&config.Config{
 		EncodedDir: filepath.Join(dir, "lib"),
@@ -68,6 +118,7 @@ func ripApp(t *testing.T, ripper ripper) (*App, func() []string) {
 	a.hub = a.newHub(filepath.Join(dir, "workers.json"))
 	a.notifier = notify.NewMulti()
 	a.ripper = ripper
+	a.activeDrives = map[string]bool{}
 	return a, events
 }
 

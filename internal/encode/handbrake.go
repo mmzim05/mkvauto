@@ -141,7 +141,7 @@ func readLog(ctx context.Context, source, path string, from int64,
 	stopTail := make(chan struct{})
 	go func() {
 		defer close(tailDone)
-		tailLog(path, from, lines, stopTail)
+		detach.Tail(path, from, lines, stopTail)
 	}()
 	readDone := make(chan struct{})
 	go func() {

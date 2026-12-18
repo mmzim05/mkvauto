@@ -56,6 +56,9 @@ type App struct {
 	logs            *logStore
 	hub             *hub.Hub
 	driveRipsMu     sync.Mutex
+	// rips are the discs being ripped, by device (ripstate.go).
+	ripsMu sync.Mutex
+	rips   map[string]*discRip
 	// renameMu serializes movie renames: two edits of one movie at once
 	// would race on its folder.
 	renameMu  sync.Mutex
@@ -201,6 +204,8 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	a.launchWork(ctx, dir)
 
 	<-ctx.Done()
+	// Quitting ends the rips (an update restart detached them first).
+	a.ripper.Shutdown()
 	return nil
 }
 
@@ -285,6 +290,7 @@ func (a *App) launchWork(ctx context.Context, dir string) {
 	logCh := make(chan logs.Entry, 100)
 	go a.startEncodingWorker(ctx, progressCh, logCh)
 
+	a.adoptRips(ctx, logCh)
 	diskCh := a.watchDrives(ctx)
 
 	go a.checkAndPromptLicense(ctx, logCh)

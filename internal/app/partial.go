@@ -43,6 +43,13 @@ func keepPartial(ctx context.Context, staging, link string) *partialRip {
 	return p
 }
 
+// leave ends the watch and keeps the link as it is: the rip goes on in a
+// process of its own and the next session links it again.
+func (p *partialRip) leave(cancel context.CancelFunc) {
+	cancel()
+	<-p.done
+}
+
 // finish ends the watch. A rip that worked needs no partial copy; a failed
 // one keeps it, renamed to keep (a visible name beside the library), and
 // finish returns its path and size, or "" when nothing was linked.

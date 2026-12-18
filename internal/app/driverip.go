@@ -91,6 +91,27 @@ func (d *driveRip) currentFolder() string {
 	return d.knownMatch.folder
 }
 
+// current is the movie as far as it is known: the settled one, else the
+// one identified before its artwork was saved.
+func (d *driveRip) current() movieMatch {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.match.folder != "" || d.match.title != "" {
+		return d.match
+	}
+	return d.knownMatch
+}
+
+// isSettled reports that the movie is final: no lookup or question is left.
+func (d *driveRip) isSettled() bool {
+	select {
+	case <-d.settled:
+		return true
+	default:
+		return false
+	}
+}
+
 // setByUser replaces the movie with the user's choice and ends the lookup.
 func (d *driveRip) setByUser(match movieMatch) {
 	d.cancelLookup()
