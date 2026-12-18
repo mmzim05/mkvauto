@@ -1,0 +1,17 @@
+{
+  "robin-hood": {
+    "path": "/home/mmzim/Videos/mkvauto/Movies/Robin Hood - Prince of Thieves (1991) [tmdbid-8367]/Robin Hood - Prince of Thieves (1991) [tmdbid-8367] - Raw.mkv",
+    "category": "grainy live action (35 mm, VC-1 remux)",
+    "scene_seconds": 20
+  },
+  "grinch": {
+    "path": "/home/mmzim/Videos/mkvauto/Movies/The Grinch (2018) [tmdbid-360920]/The Grinch (2018) [tmdbid-360920] - Raw.mkv",
+    "category": "clean animation",
+    "scene_seconds": 20
+  },
+  "taken": {
+    "path": "/home/mmzim/.local/share/mkvauto/clips/Taken (2008) [tmdbid-8681].mkv",
+    "category": "dark live action thriller (10 clips of 15 s kept from the raw)",
+    "scene_seconds": 15
+  }
+}
