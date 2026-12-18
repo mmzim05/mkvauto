@@ -148,11 +148,18 @@ func Server(address string) (string, error) {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
 }
 
-// Resolve mounts a network address (GVFS) when it is not mounted yet, with
-// the server's saved login, and returns its local path.
+// Resolve mounts a network address (GVFS) when it is not mounted yet or its
+// mount went stale (stale.go), with the server's saved login, and returns
+// its local path.
 func Resolve(address string) (string, error) {
 	if local, err := localPath(address); err == nil {
-		return local, nil
+		if !Stale(probe(local)) {
+			return local, nil
+		}
+		// Mounted but dead: mount it afresh, like an address not mounted.
+		if err := unmount(address); err != nil {
+			return "", err
+		}
 	}
 	server, err := Server(address)
 	if err != nil {
@@ -163,11 +170,14 @@ func Resolve(address string) (string, error) {
 	if ok {
 		with = &login
 	}
-	if err := mount(address, server, with); err != nil {
+	if err := mountAddress(address, server, with); err != nil {
 		return "", err
 	}
 	return localPath(address)
 }
+
+// mountAddress is mount; tests replace it.
+var mountAddress = mount
 
 // LogIn mounts address with login and, once the server takes it, saves it
 // for the server. It returns the local path.
@@ -190,7 +200,7 @@ func LogIn(address string, login Login) (string, error) {
 func localPath(address string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gio", "info", "-a", "standard::type", address).Output()
+	out, err := gio(ctx, "info", "-a", "standard::type", address)
 	if err != nil {
 		return "", fmt.Errorf("%s is not mounted", address)
 	}

@@ -246,7 +246,7 @@ func (a *App) send(ctx context.Context, task *tasks.Task) error {
 	// An upload an earlier session started is followed, not asked again.
 	if plan, ok := a.savedUpload(movie.ID); ok {
 		task.SetUploading()
-		removed, err := a.upload(ctx, task, plan)
+		removed, err := a.uploadRemounting(ctx, task, plan)
 		if err != nil {
 			return fmt.Errorf("send to the target drive: %w", err)
 		}
@@ -278,7 +278,7 @@ func (a *App) send(ctx context.Context, task *tasks.Task) error {
 	if err != nil {
 		return err
 	}
-	removed, err := a.upload(ctx, task, plan)
+	removed, err := a.uploadRemounting(ctx, task, plan)
 	if err != nil {
 		return fmt.Errorf("send to the target drive: %w", err)
 	}

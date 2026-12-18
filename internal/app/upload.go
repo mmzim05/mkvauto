@@ -12,6 +12,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/fsutil"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
+	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/tasks"
 )
 
@@ -31,6 +32,10 @@ const (
 const (
 	// uploadPoll is how often a running upload's progress is read.
 	uploadPoll = time.Second
+	// remountTries is how often a send mounts a lost target drive again
+	// before it fails, remountWait the pause before each try.
+	remountTries = 3
+	remountWait  = 5 * time.Second
 )
 
 // uploadFiles are where the upload process's plan, record, log, exit code
@@ -113,6 +118,25 @@ func (a *App) upload(ctx context.Context, task *tasks.Task, plan library.UploadP
 	}
 	task.SetStep("Finishing", 100)
 	return a.lib().FinishSend(plan)
+}
+
+// uploadRemounting is upload for a send: when the target drive's mount goes
+// away or stale in the middle (an I/O error, "not mounted"), it mounts it
+// again and continues from the .part files, so one dropped connection does
+// not fail the movies waiting behind it.
+func (a *App) uploadRemounting(ctx context.Context, task *tasks.Task, plan library.UploadPlan) (bool, error) {
+	var removed bool
+	again := func(try int, cause error) {
+		a.recordLog(logs.Warnf("", "The target drive was lost (%v); mounting it again, try %d of %d",
+			cause, try, remountTries))
+		task.SetStep("Mounting the target drive again", 0)
+	}
+	err := network.Remounting(ctx, a.cfg().Target.Dir, remountTries, remountWait, again,
+		func() (err error) {
+			removed, err = a.upload(ctx, task, plan)
+			return err
+		})
+	return removed, err
 }
 
 // sameUpload: the saved plan is this one.
