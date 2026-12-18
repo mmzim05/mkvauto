@@ -468,6 +468,7 @@ func (r *discRip) offerRecovery(title makemkv.Title, unreadable *makemkv.ReadErr
 		TitleName:  title.Name,
 		Title:      title.ID,
 		TitleSize:  title.Size,
+		Playlist:   playlistOf(title),
 		Folder:     match.folder,
 		MovieTitle: match.title,
 		TMDBID:     match.tmdbID,
@@ -549,4 +550,13 @@ func (r *discRip) file(title makemkv.Title, ripped string) {
 	r.log("Saved %s", movie.Path)
 	r.app.emit("rips:update", map[string]interface{}{})
 	r.app.queueEncode(movie, r.presetFile)
+}
+
+// playlistOf is the Blu-ray playlist file of a title (00800.mpls); a DVD
+// title, whose source is a VTS file, has none.
+func playlistOf(title makemkv.Title) string {
+	if strings.HasSuffix(strings.ToLower(title.SourceFileName), ".mpls") {
+		return title.SourceFileName
+	}
+	return ""
 }

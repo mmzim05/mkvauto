@@ -38,21 +38,19 @@ type clip struct {
 // join remuxes the ripped segments to one track layout, each cut at its
 // first keyframe, joins them and measures the gaps between them.
 func (j *job) join(ctx context.Context) error {
-	points, err := j.entryPoints()
-	if err != nil {
+	if err := j.entryPoints(); err != nil {
 		return err
 	}
 	clips := make([]clip, len(j.ripped))
 	layouts := make([][]stream, len(j.ripped))
 	for i, rip := range j.ripped {
-		c, err := j.probe(ctx, rip, points)
+		c, err := j.probe(ctx, rip)
 		if err != nil {
 			return err
 		}
 		clips[i], layouts[i] = c, c.streams
 	}
 	keep := commonLayout(layouts)
-	j.points = points
 	j.result.Dropped = droppedTracks(layouts)
 	dir := filepath.Join(j.plan.Dir, "join")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -68,7 +66,8 @@ func (j *job) join(ctx context.Context) error {
 		// The duration keeps a caption that outlasts the picture from
 		// opening a hole at the join.
 		fmt.Fprintf(&list, "file '%s'\nduration %.6f\n", part, c.length-c.keyframe)
-		spans[i] = Span{Start: c.start, End: c.start + c.length - c.keyframe}
+		spans[i] = Span{Start: c.start, End: c.start + c.length - c.keyframe,
+			Item: j.stream(c.ripped.Segment.Clip).Item}
 	}
 	listPath := filepath.Join(dir, "list.txt")
 	if err := os.WriteFile(listPath, []byte(list.String()), 0o644); err != nil {
@@ -83,25 +82,28 @@ func (j *job) join(ctx context.Context) error {
 	return nil
 }
 
-// entryPoints reads the film's entry point map from the clip info file
+// entryPoints reads each clip's entry point map from the clip info file
 // beside its stream file; the stream itself is encrypted.
-func (j *job) entryPoints() (EntryPoints, error) {
-	name := strings.TrimSuffix(filepath.Base(j.result.Film), filepath.Ext(j.result.Film))
-	path := filepath.Join(j.backup(), "BDMV", "CLIPINF", name+".clpi")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("join: %w", err)
+func (j *job) entryPoints() error {
+	j.points = map[string]EntryPoints{}
+	for _, stream := range j.result.Streams {
+		path := filepath.Join(j.backup(), "BDMV", "CLIPINF", stream.Clip+".clpi")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("join: %w", err)
+		}
+		points, err := ParseEntryPoints(data)
+		if err != nil {
+			return fmt.Errorf("join: %s: %w", path, err)
+		}
+		j.points[stream.Clip] = points
 	}
-	points, err := ParseEntryPoints(data)
-	if err != nil {
-		return nil, fmt.Errorf("join: %s: %w", path, err)
-	}
-	return points, nil
+	return nil
 }
 
 // probe reads a ripped segment's tracks, length and first keyframe, and
 // dates its first keyframe on the disc's timeline.
-func (j *job) probe(ctx context.Context, rip ripped, points EntryPoints) (clip, error) {
+func (j *job) probe(ctx context.Context, rip ripped) (clip, error) {
 	c := clip{ripped: rip}
 	out, err := j.runner.Run(ctx, "ffprobe", "-v", "error", "-show_entries",
 		"format=duration:stream=index,codec_name,codec_type:stream_tags=language",
@@ -124,12 +126,15 @@ func (j *job) probe(ctx context.Context, rip ripped, points EntryPoints) (clip, 
 	if err := j.readPictureEnd(ctx, &c); err != nil {
 		return c, fmt.Errorf("probe %s: %w", rip.MKV, err)
 	}
-	start, found := points.TimeAt(rip.Segment.Range.Start)
+	stream := j.stream(rip.Segment.Clip)
+	start, found := j.points[stream.Clip].TimeAt(rip.Segment.Range.Start)
 	if !found {
 		return c, fmt.Errorf("probe %s: no entry point after byte %d",
 			rip.MKV, rip.Segment.Range.Start)
 	}
-	c.start = start
+	// The film starts at the play item's in time, which may be later than
+	// the clip's first entry point.
+	c.start = max(start, stream.In) + stream.Shift
 	return c, nil
 }
 

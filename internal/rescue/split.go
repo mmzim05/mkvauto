@@ -11,6 +11,8 @@ import (
 type Segment struct {
 	Path  string `json:"path"`
 	Range Range  `json:"range"`
+	// Clip is the clip it is cut from (its stream file's name).
+	Clip string `json:"clip,omitempty"`
 }
 
 // Parts is what Split made of a stream.

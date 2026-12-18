@@ -50,21 +50,24 @@ const recoveryKind = "recovery"
 
 // RecoveryRecord is one recovery of a damaged disc.
 type RecoveryRecord struct {
-	ID         string        `json:"id"`
-	Device     string        `json:"device"`
-	DiscName   string        `json:"disc_name"`
-	DiscType   disk.DiscType `json:"disc_type"`
-	TitleName  string        `json:"title_name"`
-	Title      int           `json:"title"`
-	TitleSize  int64         `json:"title_size"`
-	Folder     string        `json:"folder"`
-	MovieTitle string        `json:"movie_title"`
-	TMDBID     int           `json:"tmdb_id"`
-	Preset     string        `json:"preset"`
-	Dir        string        `json:"dir"`
-	Status     string        `json:"status"`
-	Error      string        `json:"error,omitempty"`
-	Started    time.Time     `json:"started"`
+	ID        string        `json:"id"`
+	Device    string        `json:"device"`
+	DiscName  string        `json:"disc_name"`
+	DiscType  disk.DiscType `json:"disc_type"`
+	TitleName string        `json:"title_name"`
+	Title     int           `json:"title"`
+	TitleSize int64         `json:"title_size"`
+	// Playlist is the title's playlist file (00800.mpls); a film of several
+	// clips is recovered clip by clip.
+	Playlist   string    `json:"playlist,omitempty"`
+	Folder     string    `json:"folder"`
+	MovieTitle string    `json:"movie_title"`
+	TMDBID     int       `json:"tmdb_id"`
+	Preset     string    `json:"preset"`
+	Dir        string    `json:"dir"`
+	Status     string    `json:"status"`
+	Error      string    `json:"error,omitempty"`
+	Started    time.Time `json:"started"`
 	// ReadErrors is what the failed rip reported; Movie is the library
 	// folder once the film is filed.
 	ReadErrors int    `json:"read_errors,omitempty"`
@@ -233,7 +236,7 @@ func (a *App) StartRecovery(device string) error {
 	record.Dir = filepath.Join(workDir, record.ID)
 	files := recoveryPaths(record.Dir)
 	plan := rescue.Plan{Device: device, Dir: record.Dir, Title: record.Title,
-		Output: files.output, MinSegment: rescue.DefaultMinSegment,
+		Playlist: record.Playlist, Output: files.output, MinSegment: rescue.DefaultMinSegment,
 		RetrySeconds: a.cfg().Recovery.RetrySeconds(), Progress: files.progress,
 		Adaptive: a.cfg().HandBrake.Adaptive}
 	if err := a.launchRecovery(record, plan); err != nil {

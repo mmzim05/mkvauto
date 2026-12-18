@@ -38,6 +38,12 @@ type discRunner struct {
 	// slowKey makes the backup write discatt.dat and then run on, as
 	// MakeMKV does until it is stopped.
 	slowKey bool
+	// units2 makes the film play a second clip, 00801, of that many units
+	// with the zero units zero2; its clock starts at 1000 s.
+	units2 int
+	zero2  []int
+	// titles are the MakeMKV titles the rips were asked for.
+	titles []string
 }
 
 func (d *discRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -107,6 +113,12 @@ func (d *discRunner) sevenZip(args []string) error {
 	if err := os.WriteFile(filepath.Join(stream, "00001.m2ts"), []byte("menu"), 0o644); err != nil {
 		return err
 	}
+	if d.units2 > 0 {
+		second := numberedStream(d.t, d.units2, d.zero2...)
+		if err := os.Rename(second, filepath.Join(stream, "00801.m2ts")); err != nil {
+			return err
+		}
+	}
 	return d.writeClipInfo(filepath.Join(root, "BDMV", "CLIPINF"))
 }
 
@@ -126,10 +138,40 @@ func (d *discRunner) writeClipInfo(dir string) error {
 	}
 	marks := []mark{{kind: 1, time: 5}, {kind: 1, time: 30}, {kind: 1, time: 90}}
 	playlist := buildPlaylist([]string{"00800"}, marks)
-	if err := os.MkdirAll(filepath.Join(dir, "..", "PLAYLIST"), 0o755); err != nil {
+	if d.units2 > 0 {
+		playlist, err := d.writeSecondClip(dir)
+		if err != nil {
+			return err
+		}
+		return d.writePlaylist(dir, playlist)
+	}
+	return d.writePlaylist(dir, playlist)
+}
+
+func (d *discRunner) writePlaylist(clipInfo string, playlist []byte) error {
+	if err := os.MkdirAll(filepath.Join(clipInfo, "..", "PLAYLIST"), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "..", "PLAYLIST", "00800.mpls"), playlist, 0o644)
+	return os.WriteFile(filepath.Join(clipInfo, "..", "PLAYLIST", "00800.mpls"), playlist, 0o644)
+}
+
+// writeSecondClip writes the entry points of clip 00801, whose clock starts
+// at 1000 s, and returns a playlist of both clips: 00800 plays from 5 s for
+// its whole length, 00801 from 1000 s. Chapters are at the first clip's 5 s
+// and 60 s and the second's 1030 s.
+func (d *discRunner) writeSecondClip(dir string) ([]byte, error) {
+	var points []EntryPoint
+	for unit := 0; unit < d.units2; unit++ {
+		points = append(points, EntryPoint{Time: float64(1000 + unit*10), SPN: uint32(unit * 32)})
+	}
+	if err := os.WriteFile(filepath.Join(dir, "00801.clpi"), buildClip(points), 0o644); err != nil {
+		return nil, err
+	}
+	items := []PlayItem{{Clip: "00800", In: 5, Out: float64(d.units*10 + 5)},
+		{Clip: "00801", In: 1000, Out: float64(1000 + d.units2*10)}}
+	marks := []mark{{kind: 1, item: 0, time: 5}, {kind: 1, item: 0, time: 60},
+		{kind: 1, item: 1, time: 1030}}
+	return buildTimedPlaylist(items, marks), nil
 }
 
 // makemkv writes discatt.dat for a backup, and for a rip an mkv as long as
@@ -139,11 +181,16 @@ func (d *discRunner) makemkv(args []string) error {
 		return os.WriteFile(filepath.Join(args[len(args)-1], "discatt.dat"), []byte("key"), 0o644)
 	}
 	d.ripped++
+	d.titles = append(d.titles, args[len(args)-2])
 	if d.badRips[d.ripped] {
 		return fmt.Errorf("fake MakeMKV: 0 titles saved")
 	}
 	folder := strings.TrimPrefix(args[len(args)-3], "file:")
-	info, err := os.Stat(filepath.Join(folder, "BDMV", "STREAM", "00800.m2ts"))
+	clip, err := d.ripClip(folder, args[len(args)-2])
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(filepath.Join(folder, "BDMV", "STREAM", clip+".m2ts"))
 	if err != nil {
 		return err
 	}
@@ -166,6 +213,24 @@ func (d *discRunner) makemkv(args []string) error {
 	cmd = append(cmd, "-metadata:s:a:0", "language=eng", "-c:v", "mpeg4", "-g", "2",
 		"-c:a", "ac3", filepath.Join(args[len(args)-1], "title_t00.mkv"))
 	return exec.Command("ffmpeg", cmd...).Run()
+}
+
+// ripClip is the clip MakeMKV rips from a folder as title: the one clip a
+// cut-down playlist plays (it is then the folder's only title, 0), else the
+// film's first clip.
+func (d *discRunner) ripClip(folder, title string) (string, error) {
+	if d.units2 == 0 {
+		return "00800", nil
+	}
+	data, err := os.ReadFile(filepath.Join(folder, "BDMV", "PLAYLIST", "00800.mpls"))
+	if err != nil {
+		return "", err
+	}
+	items, err := ParsePlayItems(data)
+	if err != nil || len(items) != 1 || title != "0" {
+		return "", fmt.Errorf("fake MakeMKV: title %s of %d play items (%v)", title, len(items), err)
+	}
+	return items[0].Clip, nil
 }
 
 // slowBackup writes discatt.dat and then runs until it is stopped.
@@ -208,8 +273,8 @@ func TestRunJoinsTheCleanStretchesAndReportsTheGaps(t *testing.T) {
 	if result.Disc.Rescued() != 50 {
 		t.Fatalf("disc rescued %v%%; want 50%%", result.Disc.Rescued())
 	}
-	if len(result.Parts.Segments) != 3 {
-		t.Fatalf("segments %v; want 3", result.Parts.Segments)
+	if len(result.Streams[0].Parts.Segments) != 3 {
+		t.Fatalf("segments %v; want 3", result.Streams[0].Parts.Segments)
 	}
 	want := []Gap{{DiscAt: 35, JoinedAt: 30, Lost: 20}, {DiscAt: 95, JoinedAt: 70, Lost: 10}}
 	if len(result.Gaps.Gaps) != 2 {
@@ -435,5 +500,142 @@ func TestRunTimesEachPassAndSamplesTheMap(t *testing.T) {
 		if result.Samples[i].Seconds <= result.Samples[i-1].Seconds {
 			t.Fatalf("samples %+v; want them in time order", result.Samples)
 		}
+	}
+}
+
+// twoClipPlan is newPlan for a film that plays clips 00800 and 00801.
+func twoClipPlan(t *testing.T) Plan {
+	plan := newPlan(t)
+	plan.Playlist = "00800.mpls"
+	return plan
+}
+
+func TestRunRecoversEveryDamagedClipOfAFilmThatPlaysSeveral(t *testing.T) {
+	requireFFmpeg(t)
+	// Clip 00800 is 12 units (120 s) with unit 4 lost, 00801 is 6 units
+	// (60 s) with unit 2 lost. On the playlist's timeline the second clip
+	// starts at 120 s.
+	runner := &discRunner{t: t, units: 12, zero: []int{4}, units2: 6, zero2: []int{2}}
+	result, err := Run(context.Background(), twoClipPlan(t), runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Streams) != 2 || result.Streams[0].Clip != "00800" ||
+		result.Streams[1].Clip != "00801" {
+		t.Fatalf("streams %+v; want both clips of the playlist", result.Streams)
+	}
+	if runner.ripped != 4 {
+		t.Fatalf("%d rips; want 2 clean stretches of each clip", runner.ripped)
+	}
+	want := []struct {
+		discAt, lost float64
+		chapter      int
+	}{{40, 10, 1}, {140, 10, 2}}
+	gaps := result.Gaps.Gaps
+	if len(gaps) != 2 {
+		t.Fatalf("gaps %+v; want one inside each clip, none at their join", gaps)
+	}
+	for i, gap := range gaps {
+		if !near(gap.DiscAt, want[i].discAt) || !near(gap.Lost, want[i].lost) ||
+			gap.Chapter != want[i].chapter || gap.Bytes != UnitSize {
+			t.Fatalf("gap %d is %+v; want at %v s, %v s lost, chapter %d, %d bytes",
+				i, gap, want[i].discAt, want[i].lost, want[i].chapter, UnitSize)
+		}
+	}
+	if !near(result.Gaps.Lost, 20) || !near(result.Gaps.Length, 180) ||
+		!near(result.Gaps.JoinedLength, 160) {
+		t.Fatalf("lost %v of %v s, joined %v; want 20 of 180, 160 left",
+			result.Gaps.Lost, result.Gaps.Length, result.Gaps.JoinedLength)
+	}
+	// The last caption of the fake files outlasts the picture by 4 s.
+	if got := probeDuration(t, result.Joined); got < 160 || got > 165 {
+		t.Fatalf("joined film is %v s; want the 160 s of picture", got)
+	}
+}
+
+func TestRunRipsAClipWithNoDamageAsOneStretch(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{4}, units2: 6}
+	result, err := Run(context.Background(), twoClipPlan(t), runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.ripped != 3 {
+		t.Fatalf("%d rips; want 2 for the damaged clip and 1 for the clean one", runner.ripped)
+	}
+	second := result.Streams[1]
+	if len(second.Damage) != 0 || len(second.Parts.Segments) != 1 ||
+		second.Parts.Segments[0].Path != second.File {
+		t.Fatalf("clean clip %+v; want its own stream file as the one stretch", second)
+	}
+	if len(result.Gaps.Gaps) != 1 || !near(result.Gaps.Lost, 10) {
+		t.Fatalf("gaps %+v; want the one inside the first clip", result.Gaps.Gaps)
+	}
+}
+
+func TestRunNoticesDamageInTheSecondClipOnly(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, units2: 6, zero2: []int{3}}
+	result, err := Run(context.Background(), twoClipPlan(t), runner, nil)
+	if err != nil {
+		t.Fatalf("a film whose first clip is clean was refused: %v", err)
+	}
+	if len(result.Gaps.Gaps) != 1 || !near(result.Gaps.Gaps[0].DiscAt, 150) {
+		t.Fatalf("gaps %+v; want one at 150 s, 30 s into the second clip", result.Gaps.Gaps)
+	}
+}
+
+func TestRunOfSeveralCleanClipsStops(t *testing.T) {
+	runner := &discRunner{t: t, units: 12, units2: 6}
+	if _, err := Run(context.Background(), twoClipPlan(t), runner, nil); !errors.Is(err, ErrNoDamage) {
+		t.Fatalf("err %v; want no damage", err)
+	}
+}
+
+func TestRunFallsBackToTheBiggestStreamWhenThePlaylistCannotBeUsed(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}}
+	plan := newPlan(t)
+	plan.Playlist = "00999.mpls" // not on the disc
+	result, err := Run(context.Background(), plan, runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Streams) != 1 || len(result.Warnings) == 0 {
+		t.Fatalf("streams %d, warnings %v; want the biggest stream and a warning",
+			len(result.Streams), result.Warnings)
+	}
+}
+
+// probeDuration is a media file's length in seconds.
+func probeDuration(t *testing.T, path string) float64 {
+	t.Helper()
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration",
+		"-of", "csv=p=0", path).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seconds
+}
+
+func TestRunOfAPlaylistOfOneClipRipsTheDiscsTitleAsBefore(t *testing.T) {
+	requireFFmpeg(t)
+	runner := &discRunner{t: t, units: 12, zero: []int{3, 4, 9}}
+	plan := newPlan(t)
+	plan.Playlist = "00800.mpls"
+	result, err := Run(context.Background(), plan, runner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Streams) != 1 || len(result.Warnings) != 0 {
+		t.Fatalf("streams %d, warnings %v; want the one clip, no warning",
+			len(result.Streams), result.Warnings)
+	}
+	if !slices.Equal(runner.titles, []string{"4", "4", "4"}) {
+		t.Fatalf("titles %v; want the disc's title 4 for each rip", runner.titles)
 	}
 }

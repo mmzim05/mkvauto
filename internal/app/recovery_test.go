@@ -10,6 +10,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/rescue"
 	"github.com/mmzim/mkvauto/internal/tasks"
 )
@@ -164,5 +165,15 @@ func TestWithoutAutomaticRecoveryTheDiscWaitsForTheButton(t *testing.T) {
 	a, _ := offeredFor(t, false)
 	if record := a.offers["/dev/sr0"]; record == nil || record.Error != "" {
 		t.Fatalf("offer %+v; want it waiting with no error", record)
+	}
+}
+
+func TestOnlyABluRayPlaylistIsHandedToTheRecovery(t *testing.T) {
+	for source, want := range map[string]string{
+		"00800.mpls": "00800.mpls", "00800.MPLS": "00800.MPLS", "VTS_01_1.VOB": "", "": "",
+	} {
+		if got := playlistOf(makemkv.Title{SourceFileName: source}); got != want {
+			t.Errorf("playlistOf(%q) = %q, want %q", source, got, want)
+		}
 	}
 }

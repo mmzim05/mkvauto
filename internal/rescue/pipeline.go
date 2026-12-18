@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -42,6 +43,10 @@ type Plan struct {
 	Dir string `json:"dir"`
 	// Title is the MakeMKV title of the film.
 	Title int `json:"title"`
+	// Playlist is the title's playlist file, such as 00800.mpls. A film
+	// that plays several clips is recovered clip by clip; without it the
+	// biggest stream file is taken to be the film.
+	Playlist string `json:"playlist,omitempty"`
 	// Output is the joined film's file.
 	Output string `json:"output"`
 	// MinSegment is the smallest clean stretch worth ripping, in bytes
@@ -69,12 +74,11 @@ type Progress struct {
 type Result struct {
 	// Disc is what the image holds.
 	Disc MapStats `json:"disc"`
-	// Film is the stream file the film is in, Damage its bad stretches.
-	Film   string  `json:"film"`
-	Damage []Range `json:"damage"`
-	// Parts are the clean stretches; Failed those MakeMKV could not rip.
-	Parts  Parts     `json:"parts"`
-	Failed []Segment `json:"failed"`
+	// Streams are the stream files the film is in (one, or one per clip
+	// of its playlist), each with its bad stretches and the clean
+	// stretches cut from it; Failed lists those MakeMKV could not rip.
+	Streams []Stream  `json:"streams"`
+	Failed  []Segment `json:"failed"`
 	// Gaps is the film lost, on the disc's timeline.
 	Gaps GapReport `json:"gaps"`
 	// Passes and Samples tell how reading the disc went: how long each
@@ -97,9 +101,12 @@ type job struct {
 	report func(Progress)
 	result Result
 	ripped []ripped
-	// started is when Run began; points are the film's entry points.
-	started time.Time
-	points  EntryPoints
+	// started is when Run began; points are each clip's entry points, by
+	// clip name, and playlist the title's playlist when the film plays
+	// several clips (nil otherwise).
+	started  time.Time
+	points   map[string]EntryPoints
+	playlist []byte
 }
 
 func (j *job) image() string   { return filepath.Join(j.plan.Dir, "disc.iso") }
@@ -143,30 +150,147 @@ func Run(ctx context.Context, plan Plan, runner Runner, report func(Progress)) (
 	return &j.result, nil
 }
 
-// locate finds the film stream, the biggest one on the disc, and cuts it
-// at its damaged stretches.
+// Stream is one stream file of the film and what was found in it.
+type Stream struct {
+	// Clip is the stream's clip name, such as 00800, File its path.
+	Clip string `json:"clip"`
+	File string `json:"file"`
+	// Damage is the stream's bad stretches, Parts the clean stretches
+	// cut from it.
+	Damage []Range `json:"damage"`
+	Parts  Parts   `json:"parts"`
+	// Shift is added to a time on the clip's clock to place it on the
+	// disc's timeline (0 for a film of one clip; see Offsets), In is where
+	// the film starts in the clip (0: at its start) and Item the clip's
+	// play item number in the film's playlist.
+	Shift float64 `json:"shift"`
+	In    float64 `json:"in"`
+	Item  int     `json:"item"`
+}
+
+// locate finds the film's streams (the biggest stream file, or each clip of
+// the title's playlist) and cuts them at their damaged stretches. A clip
+// with no damage is one clean stretch, the file itself.
 func (j *job) locate(context.Context) error {
-	film, err := biggestStream(filepath.Join(j.backup(), "BDMV", "STREAM"))
+	streams, err := j.filmStreams()
 	if err != nil {
 		return err
 	}
-	damage, err := FindDamage(film)
-	if err != nil {
-		return err
+	damaged := false
+	for i := range streams {
+		stream := &streams[i]
+		if stream.Damage, err = FindDamage(stream.File); err != nil {
+			return err
+		}
+		damaged = damaged || len(stream.Damage) > 0
 	}
-	if len(damage) == 0 {
-		return fmt.Errorf("recover %s: %w", film, ErrNoDamage)
+	if !damaged {
+		return fmt.Errorf("recover %s: %w", streams[0].File, ErrNoDamage)
 	}
-	segments := filepath.Join(j.plan.Dir, "segments")
-	if err := os.MkdirAll(segments, 0o755); err != nil {
+	for i := range streams {
+		if err := j.cut(&streams[i], len(streams) > 1); err != nil {
+			return err
+		}
+	}
+	j.result.Streams = streams
+	return nil
+}
+
+// cut splits a stream at its damage into segments folder (one folder per
+// clip when the film has several).
+func (j *job) cut(stream *Stream, perClip bool) error {
+	dir := filepath.Join(j.plan.Dir, "segments")
+	if perClip {
+		dir = filepath.Join(dir, stream.Clip)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("recover: %w", err)
 	}
-	parts, err := Split(film, damage, segments, j.plan.MinSegment)
-	if err != nil {
-		return err
+	if len(stream.Damage) == 0 {
+		info, err := os.Stat(stream.File)
+		if err != nil {
+			return fmt.Errorf("recover: %w", err)
+		}
+		// A clean clip is ripped as it is: no copy of the stream.
+		stream.Parts = Parts{Segments: []Segment{{Path: stream.File,
+			Range: Range{Start: 0, End: info.Size()}}}}
+	} else {
+		parts, err := Split(stream.File, stream.Damage, dir, j.plan.MinSegment)
+		if err != nil {
+			return err
+		}
+		stream.Parts = parts
 	}
-	j.result.Film, j.result.Damage, j.result.Parts = film, damage, parts
+	for i := range stream.Parts.Segments {
+		stream.Parts.Segments[i].Clip = stream.Clip
+	}
 	return nil
+}
+
+// filmStreams lists the stream files of the film: the clips of the
+// title's playlist when it plays several different ones, else the biggest
+// stream file of the disc.
+func (j *job) filmStreams() ([]Stream, error) {
+	if items, data := j.playItems(); len(items) > 1 {
+		j.playlist = data
+		offsets := Offsets(items)
+		streams := make([]Stream, len(items))
+		for i, item := range items {
+			file := filepath.Join(j.backup(), "BDMV", "STREAM", item.Clip+".m2ts")
+			if _, err := os.Stat(file); err != nil {
+				return nil, fmt.Errorf("find the film stream: %w", err)
+			}
+			streams[i] = Stream{Clip: item.Clip, File: file, Item: i,
+				In: item.In, Shift: offsets[i] - item.In}
+		}
+		return streams, nil
+	}
+	film, err := biggestStream(filepath.Join(j.backup(), "BDMV", "STREAM"))
+	if err != nil {
+		return nil, err
+	}
+	return []Stream{{Clip: clipName(film), File: film}}, nil
+}
+
+// playItems reads the title's playlist (Plan.Playlist) and returns its
+// play items (and its bytes) when each plays a different clip, which is
+// what recovering clip by clip needs. Anything else gives nil, with a
+// warning when the playlist was there but unusable.
+func (j *job) playItems() ([]PlayItem, []byte) {
+	if j.plan.Playlist == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(filepath.Join(j.backup(), "BDMV", "PLAYLIST", j.plan.Playlist))
+	var items []PlayItem
+	if err == nil {
+		items, err = ParsePlayItems(data)
+	}
+	if err == nil && !distinctClips(items) {
+		err = fmt.Errorf("it plays a clip more than once")
+	}
+	if err != nil {
+		j.result.Warnings = append(j.result.Warnings, fmt.Sprintf(
+			"playlist %s was not used, the biggest stream is recovered: %v", j.plan.Playlist, err))
+		return nil, nil
+	}
+	return items, data
+}
+
+// distinctClips reports that no clip is played twice.
+func distinctClips(items []PlayItem) bool {
+	seen := map[string]bool{}
+	for _, item := range items {
+		if seen[item.Clip] {
+			return false
+		}
+		seen[item.Clip] = true
+	}
+	return true
+}
+
+// clipName is a stream file's clip name: 00800 for 00800.m2ts.
+func clipName(file string) string {
+	return strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 }
 
 // biggestStream returns the largest m2ts file of dir.

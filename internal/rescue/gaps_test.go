@@ -7,8 +7,8 @@ func TestGapsAreTheTimeBetweenSegments(t *testing.T) {
 		{Start: 200.5, End: 300}}
 	report := Gaps(spans)
 	want := []Gap{
-		{DiscAt: 100, JoinedAt: 100, Lost: 5},
-		{DiscAt: 200, JoinedAt: 195, Lost: 0.5},
+		{DiscAt: 100, JoinedAt: 100, Lost: 5, pair: 1},
+		{DiscAt: 200, JoinedAt: 195, Lost: 0.5, pair: 2},
 	}
 	if len(report.Gaps) != len(want) {
 		t.Fatalf("gaps %v; want %v", report.Gaps, want)
@@ -38,5 +38,29 @@ func TestLostShareIsPercentOfTheFilm(t *testing.T) {
 	report := Gaps([]Span{{Start: 0, End: 90}, {Start: 100, End: 200}})
 	if got := report.LostPercent(); got != 5 {
 		t.Fatalf("lost %v%%; want 5%%", got)
+	}
+}
+
+func TestTheJoinOfTwoClipsIsNoGapButMissingFilmThereIs(t *testing.T) {
+	spans := []Span{
+		{Start: 0, End: 100, Item: 0},
+		{Start: 105, End: 190, Item: 0},   // a gap inside the first clip
+		{Start: 190.2, End: 300, Item: 1}, // the next clip follows on
+		{Start: 310, End: 400, Item: 1},   // a gap inside the second clip
+	}
+	report := Gaps(spans)
+	if len(report.Gaps) != 2 || report.Gaps[0].pair != 1 || report.Gaps[1].pair != 3 {
+		t.Fatalf("gaps %+v; want the two inside clips only", report.Gaps)
+	}
+	if report.Lost != 15 {
+		t.Fatalf("lost %v; want 15, the join counts for nothing", report.Lost)
+	}
+}
+
+func TestFilmMissingAtTheEndOfAClipIsAGapEvenAtTheJoin(t *testing.T) {
+	spans := []Span{{Start: 0, End: 100, Item: 0}, {Start: 130, End: 200, Item: 1}}
+	report := Gaps(spans)
+	if len(report.Gaps) != 1 || report.Gaps[0].Lost != 30 {
+		t.Fatalf("gaps %+v; want the 30 s the first clip lost at its end", report.Gaps)
 	}
 }
