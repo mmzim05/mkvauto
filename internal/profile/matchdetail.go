@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -258,6 +259,11 @@ type detailTrial struct {
 	// the size of the whole encode is its video's estimate plus this.
 	nonVideo int64
 	scores   map[float64]Measures
+	// score encodes and scores one clip (scoreClip when nil) and parallel is
+	// how many clips run at once: a runner that spreads clips over other
+	// machines sets both (see scoreClips).
+	score    func(ctx context.Context, index int, quality float64) (clipScore, error)
+	parallel int
 }
 
 // cut cuts a lossless clip at each of the places.
@@ -297,74 +303,147 @@ func (trial *detailTrial) sourceBaselines(ctx context.Context) error {
 	return nil
 }
 
+// clipScore is what one trial encode of one clip scored against the
+// lossless clip: plain numbers, so a worker on another machine can send
+// them back.
+type clipScore struct {
+	Size                        int64
+	Detail, Edges, XPSNR, Cambi float64
+	VMAF                        []float64
+}
+
+// scoreClip encodes clip index at quality and scores the encode.
+func (trial *detailTrial) scoreClip(ctx context.Context, index int, quality float64) (clipScore, error) {
+	clip := trial.clips[index]
+	out := filepath.Join(trial.dir, fmt.Sprintf("detail-%d-q%g.mkv", index, quality))
+	defer os.Remove(out)
+	if err := detailEncode(ctx, trial.handbrake, clip, out, trial.settings, quality); err != nil {
+		return clipScore{}, err
+	}
+	var score clipScore
+	var err error
+	if score.Detail, err = compareDetail(ctx, clip, out, grainMatchSeconds, 4); err != nil {
+		return clipScore{}, err
+	}
+	scored, err := libvmafFrames(ctx, clip, out)
+	if err != nil {
+		return clipScore{}, err
+	}
+	score.VMAF, score.Cambi = scored.vmaf, scored.cambi
+	if score.Edges, err = edgeEnergy(ctx, out); err != nil {
+		return clipScore{}, err
+	}
+	if score.XPSNR, err = xpsnrOf(ctx, clip, out, Crop{}, 0, 0); err != nil {
+		return clipScore{}, err
+	}
+	if info, statErr := os.Stat(out); statErr == nil {
+		score.Size = info.Size()
+	}
+	return score, nil
+}
+
+// scoreClips scores every clip at quality, up to trial.parallel at a time
+// (1 when unset; the encoders already use every core of a machine, so more
+// only helps when the runner puts clips on other machines). The scores are
+// returned in clip order whatever order they finish in, so the combined
+// result does not depend on how many ran at once.
+func (trial *detailTrial) scoreClips(ctx context.Context, quality float64) ([]clipScore, error) {
+	run := trial.score
+	if run == nil {
+		run = trial.scoreClip
+	}
+	scores := make([]clipScore, len(trial.clips))
+	width := max(trial.parallel, 1)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	next, done := 0, 0
+	for range min(width, len(trial.clips)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				index := next
+				next++
+				failed := firstErr != nil
+				mu.Unlock()
+				if index >= len(trial.clips) || failed {
+					return
+				}
+				score, err := run(ctx, index, quality)
+				mu.Lock()
+				if err != nil && firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				scores[index] = score
+				done++
+				finished := done
+				mu.Unlock()
+				trial.progress(fmt.Sprintf("Encoder tuning: tried CRF %g on %d of %d spots",
+					quality, finished, len(trial.clips)),
+					0.1+0.9*(float64(trial.tries*len(trial.clips)+finished))/float64(trial.attempts*len(trial.clips)))
+			}
+		}()
+	}
+	wg.Wait()
+	return scores, firstErr
+}
+
 // measure encodes the clips at quality and scores them against the
 // thresholds: the trial's loss is the Score, 1 being at the limit.
 func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, error) {
-	var detail, soft, cambi float64
-	var frames, allFrames []float64
-	var hard int
-	for _, spot := range trial.spots {
-		if spot.Kind == difficultyHard {
-			hard++
-		}
-	}
-	sizes := make([]int64, len(trial.clips))
-	var size int64
-	var meanSum, weightSum, xpsnrSum float64
-	for index, clip := range trial.clips {
-		trial.progress(fmt.Sprintf("Encoder tuning: trying CRF %g on spot %d of %d",
-			quality, index+1, len(trial.clips)),
-			0.1+0.9*float64(trial.tries*len(trial.clips)+index)/float64(trial.attempts*len(trial.clips)))
-		out := filepath.Join(trial.dir, fmt.Sprintf("detail-%d-q%g.mkv", index, quality))
-		if err := detailEncode(ctx, trial.handbrake, clip, out, trial.settings, quality); err != nil {
-			return Trial{}, err
-		}
-		value, err := compareDetail(ctx, clip, out, grainMatchSeconds, 4)
-		var scored frameMetrics
-		var edges float64
-		if err == nil {
-			scored, err = libvmafFrames(ctx, clip, out)
-		}
-		if err == nil {
-			edges, err = edgeEnergy(ctx, out)
-		}
-		var xp float64
-		if err == nil {
-			xp, err = xpsnrOf(ctx, clip, out, Crop{}, 0, 0)
-		}
-		if info, statErr := os.Stat(out); statErr == nil {
-			sizes[index] = info.Size()
-			size += info.Size()
-		}
-		os.Remove(out)
-		if err != nil {
-			return Trial{}, err
-		}
-		weight := trial.weight(index)
-		clipMean, _ := meanAndLow(scored.vmaf)
-		meanSum += weight * clipMean
-		xpsnrSum += weight * xp
-		weightSum += weight
-		allFrames = append(allFrames, scored.vmaf...)
-		// The floors against blur are judged on the hard clips.
-		if trial.isHard(index) {
-			detail += value / float64(hard)
-			soft += softness(trial.sourceEdges[index], edges) / float64(hard)
-			frames = append(frames, scored.vmaf...)
-		}
-		cambi = math.Max(cambi, scored.cambi)
+	scores, err := trial.scoreClips(ctx, quality)
+	if err != nil {
+		return Trial{}, err
 	}
 	trial.tries++
-	_, low := meanAndLow(frames)
-	mean := meanSum / weightSum
-	m := Measures{Detail: detail, VMAF: mean, Low: low, Cambi: cambi,
-		SourceCambi: trial.sourceCambi, Softness: soft, XPSNR: xpsnrSum / weightSum}
+	m, sizes := trial.combine(scores)
 	if trial.scores == nil {
 		trial.scores = map[float64]Measures{}
 	}
 	trial.scores[quality] = m
+	var size int64
+	for _, n := range sizes {
+		size += n
+	}
 	return Trial{X: quality, Loss: trial.thresholds.Score(m), Size: size,
 		Estimate: trial.estimate(sizes)}, nil
+}
+
+// combine turns the clips' scores into the trial's measures: the VMAF mean
+// and XPSNR weighted by the share of the film each clip stands for, the
+// floors against blur from the hard clips only, banding from every clip.
+func (trial *detailTrial) combine(scores []clipScore) (Measures, []int64) {
+	var detail, soft, cambi, meanSum, weightSum, xpsnrSum float64
+	var frames []float64
+	var hard int
+	for index := range scores {
+		if trial.isHard(index) {
+			hard++
+		}
+	}
+	sizes := make([]int64, len(scores))
+	for index, score := range scores {
+		sizes[index] = score.Size
+		weight := trial.weight(index)
+		clipMean, _ := meanAndLow(score.VMAF)
+		meanSum += weight * clipMean
+		xpsnrSum += weight * score.XPSNR
+		weightSum += weight
+		if trial.isHard(index) {
+			detail += score.Detail / float64(hard)
+			soft += softness(trial.sourceEdges[index], score.Edges) / float64(hard)
+			frames = append(frames, score.VMAF...)
+		}
+		cambi = math.Max(cambi, score.Cambi)
+	}
+	_, low := meanAndLow(frames)
+	return Measures{Detail: detail, VMAF: meanSum / weightSum, Low: low, Cambi: cambi,
+		SourceCambi: trial.sourceCambi, Softness: soft, XPSNR: xpsnrSum / weightSum}, sizes
 }
 
 // kneeSaving is the share of size a step up must save per CRF to be worth
