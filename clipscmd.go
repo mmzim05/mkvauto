@@ -38,6 +38,19 @@ func runClips(args []string) error {
 			}
 		}
 		return nil
+	case "curve":
+		// mkvauto clips curve CLIP [RAW]: the trial scores at a run of CRFs
+		// (the selector's start -4 to +14), to read where each floor and each
+		// saving goal lies. RAW (when it still exists) makes the saving that
+		// of the whole encode against the whole raw.
+		if len(args) < 2 {
+			return fmt.Errorf("usage: mkvauto clips curve CLIP [RAW]")
+		}
+		raw := ""
+		if len(args) > 2 {
+			raw = args[2]
+		}
+		return curveClip(ctx, args[1], raw)
 	case "manifest":
 		// mkvauto clips manifest CLIPS RAW [CATEGORY]: write the manifest
 		// of clips saved before manifests existed, from the raw they came
@@ -63,34 +76,123 @@ func runClips(args []string) error {
 		fmt.Printf("detail lost: %.3f\n", loss)
 		return nil
 	case "tune":
-		files := args[1:]
-		if len(files) == 0 {
-			files, _ = filepath.Glob(filepath.Join(profile.ClipsDir(), "*.mkv"))
-		}
-		if len(files) == 0 {
-			return fmt.Errorf("no clips in %s", profile.ClipsDir())
-		}
-		for _, file := range files {
-			if err := tuneClip(ctx, file); err != nil {
-				return fmt.Errorf("%s: %w", file, err)
-			}
-		}
-		return nil
+		return tuneClips(ctx, args[1:])
 	}
 	return fmt.Errorf("usage: mkvauto clips save FILE... | tune [CLIP...] | manifest CLIPS RAW [CATEGORY]")
 }
 
+// tuneClips is "clips tune [--check | --update REASON] [CLIP...]": it
+// tunes every clips file and prints the results. --check compares them with
+// the baseline (internal/profile/testdata/baseline.json) and fails on a
+// regression; --update writes them as the new baseline, with the reason,
+// which goes into docs/tuning-history.md too.
+func tuneClips(ctx context.Context, args []string) error {
+	check, reason := false, ""
+	var files []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--check":
+			check = true
+		case "--update":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--update needs the reason the baseline changes")
+			}
+			i++
+			reason = args[i]
+		default:
+			files = append(files, args[i])
+		}
+	}
+	if len(files) == 0 {
+		files, _ = filepath.Glob(filepath.Join(profile.ClipsDir(), "*.mkv"))
+	}
+	if len(files) == 0 {
+		fmt.Printf("no clips in %s: nothing to tune\n", profile.ClipsDir())
+		if check {
+			return nil // like CI: no clips, no check
+		}
+		return fmt.Errorf("no clips in %s", profile.ClipsDir())
+	}
+	results := map[string]profile.FilmResult{}
+	for _, file := range files {
+		result, err := tuneClip(ctx, file)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		results[strings.TrimSuffix(filepath.Base(file), ".mkv")] = result
+	}
+	return judgeBaseline(results, check, reason)
+}
+
+// judgeBaseline compares or rewrites the baseline as asked.
+func judgeBaseline(results map[string]profile.FilmResult, check bool, reason string) error {
+	root, err := repoRoot()
+	if err != nil {
+		if check || reason != "" {
+			return err
+		}
+		return nil
+	}
+	path := filepath.Join(root, profile.BaselineFile)
+	if reason != "" {
+		if err := profile.SaveBaseline(path, results, reason); err != nil {
+			return err
+		}
+		fmt.Printf("baseline written to %s; add its entry to docs/tuning-history.md: %s\n", path, reason)
+		return nil
+	}
+	if !check {
+		return nil
+	}
+	old, err := profile.LoadBaseline(path)
+	if err != nil {
+		return err
+	}
+	if old == nil {
+		return fmt.Errorf("no baseline at %s: run clips tune --update REASON first", path)
+	}
+	problems := profile.CheckBaseline(old, results, profile.DefaultTolerances, profile.Thresholds{})
+	for _, problem := range problems {
+		fmt.Println("REGRESSION", problem)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%d regressions against the baseline of %s (%s)", len(problems), old.Updated, old.Reason)
+	}
+	fmt.Printf("no regression against the baseline of %s (%s)\n", old.Updated, old.Reason)
+	return nil
+}
+
+// repoRoot is the folder of the git checkout the program runs in.
+func repoRoot() (string, error) {
+	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", fmt.Errorf("the baseline lives in the git checkout: run this inside it: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// clipHints are what is known of a film from outside its clips: an
+// animation by the manifest's category.
+func clipHints(file string) profile.Hints {
+	hints := profile.Hints{}
+	if m, _ := profile.LoadManifest(file); m != nil &&
+		strings.Contains(strings.ToLower(m.Category), "animation") {
+		hints.Genres = []string{"Animation"}
+	}
+	return hints
+}
+
 // tuneClip selects settings for a clips file as for a movie, encodes it
 // with them and prints the settings and the report's summary.
-func tuneClip(ctx context.Context, file string) error {
+func tuneClip(ctx context.Context, file string) (profile.FilmResult, error) {
 	handbrake := os.Getenv("MKVAUTO_HANDBRAKE")
 	if handbrake == "" {
 		handbrake = "HandBrakeCLI"
 	}
 	start := time.Now()
-	a, err := profile.Analyze(ctx, file, profile.Hints{})
+	a, err := profile.Analyze(ctx, file, clipHints(file))
 	if err != nil {
-		return err
+		return profile.FilmResult{}, err
 	}
 	s := profile.Select(a)
 	if err := profile.MatchDetail(ctx, handbrake, file, a, &s, profile.Tuning{},
@@ -105,21 +207,37 @@ func tuneClip(ctx context.Context, file string) error {
 	defer os.Remove(out)
 	args := append([]string{"-i", file, "-o", out}, s.Args(nil, nil, nil)...)
 	if output, err := exec.CommandContext(ctx, handbrake, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("encode: %w: %s", err, tail(string(output)))
+		return profile.FilmResult{}, fmt.Errorf("encode: %w: %s", err, tail(string(output)))
 	}
 	if err := s.ApplyGrainTable(ctx, out, func(float64) {}); err != nil {
-		return err
+		return profile.FilmResult{}, err
 	}
-	text, _, err := profile.Report(ctx, file, out, filepath.Dir(file), &s, func(float64) {})
+	work, err := os.MkdirTemp("", "mkvauto-tune-")
 	if err != nil {
-		return err
+		return profile.FilmResult{}, err
+	}
+	defer os.RemoveAll(work)
+	text, quality, err := profile.Report(ctx, file, out, work, &s, func(float64) {})
+	if err != nil {
+		return profile.FilmResult{}, err
 	}
 	fmt.Printf("== %s (%.0fs)\n", filepath.Base(file), time.Since(start).Seconds())
 	_, summary, _ := strings.Cut(text, "Summary:")
 	header, _, _ := strings.Cut(text, "\nWhy:")
 	_, header, _ = strings.Cut(header, "\n")
 	fmt.Printf("%s\nSummary:%s\n", strings.TrimSpace(header), summary)
-	return nil
+	for _, reason := range s.Reasons {
+		if strings.HasPrefix(reason, "encoder tuning of the CRF") || strings.HasPrefix(reason, "avoided CRF") {
+			fmt.Println("-", reason)
+		}
+	}
+	rawInfo, _ := os.Stat(file)
+	encInfo, _ := os.Stat(out)
+	result := profile.ResultOf(&s, quality)
+	if rawInfo != nil && encInfo != nil && rawInfo.Size() > 0 {
+		result.SizePercent = 100 * float64(encInfo.Size()) / float64(rawInfo.Size())
+	}
+	return result, nil
 }
 
 func tail(s string) string {
@@ -139,4 +257,45 @@ func useConfiguredClipsDir() {
 	if cfg, err := config.Load(path); err == nil {
 		profile.SetClipsDir(cfg.ClipsDir)
 	}
+}
+
+// curveClip prints the CRF curve of a clips file (see Curve).
+func curveClip(ctx context.Context, file, raw string) error {
+	handbrake := os.Getenv("MKVAUTO_HANDBRAKE")
+	if handbrake == "" {
+		handbrake = "HandBrakeCLI"
+	}
+	hints := profile.Hints{}
+	if m, _ := profile.LoadManifest(file); m != nil &&
+		strings.Contains(strings.ToLower(m.Category), "animation") {
+		hints.Genres = []string{"Animation"}
+	}
+	a, err := profile.Analyze(ctx, file, hints)
+	if err != nil {
+		return err
+	}
+	s := profile.Select(a)
+	var sizes *profile.RawSizes
+	if raw != "" {
+		if sizes, err = profile.RawSizesOf(ctx, raw); err != nil {
+			return err
+		}
+	}
+	var crfs []float64
+	for crf := s.Quality - 4; crf <= s.Quality+14; crf += 2 {
+		crfs = append(crfs, crf)
+	}
+	points, err := profile.Curve(ctx, handbrake, file, a, &s, profile.Tuning{}, crfs, sizes,
+		func(string, float64) {})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("== %s: %s, base CRF %g\n", filepath.Base(file), s.Class, s.Quality)
+	fmt.Println("CRF\tscore\tbinding\tdetail%\tsoft%\tvmaf\tlow1\tcambi(src)\tsaving%")
+	for _, p := range points {
+		m := p.Measures
+		fmt.Printf("%g\t%.2f\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.2f(%.2f)\t%.0f\n", p.CRF, p.Score,
+			p.Binding, 100*m.Detail, 100*m.Softness, m.VMAF, m.Low, m.Cambi, m.SourceCambi, p.Saving)
+	}
+	return nil
 }

@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "id": "robin-hood-crf24-encoder-grain",
+      "parameter": "crf",
+      "from": 24,
+      "to": 63,
+      "encoder": "svt_av1_10bit",
+      "category": "heavy grain",
+      "verdict": "bad",
+      "problem": "soft picture and thin grain: CRF 24 with the encoder's own grain left Robin Hood with detail 0.82 at its worst section and fine grain 25% under the raw's on average (a finding about this film: another heavy-grain film may hold at CRF 24; the loop's floors judge it)",
+      "evidence": "Robin Hood (1991), encode of 2026-12-12: detail 0.82 worst, fine grain -25% average; size 48% of the raw",
+      "date": "2026-12-12",
+      "issue": "#96",
+      "commit": "",
+      "scope": "film",
+      "film": "Robin Hood"
+    },
+    {
+      "id": "robin-hood-crf-below-12",
+      "parameter": "crf",
+      "from": 0,
+      "to": 11,
+      "encoder": "svt_av1_10bit",
+      "category": "heavy grain",
+      "verdict": "bad",
+      "problem": "size blow-up: CRF 12 against CRF 26 more than doubled the size (2.7 times) for 0.5% of the detail",
+      "evidence": "Robin Hood (1991): loses 2.5% of the detail at CRF 26 and 2.0% at CRF 12 for 2.7 times the size (docs/profile.md, MatchDetail)",
+      "date": "2026-12-11",
+      "issue": "#75",
+      "commit": ""
+    },
+    {
+      "id": "x265-tune-grain",
+      "parameter": "tune",
+      "text": "grain",
+      "encoder": "x265",
+      "category": "",
+      "verdict": "bad",
+      "problem": "3 to 6% more bytes at the same CRF with no VMAF gain",
+      "evidence": "docs/encode-tuning-report.md: parameter set B (tune=grain) against set A on The Grinch, Robin Hood and Taken",
+      "date": "2026-12-18",
+      "issue": "#69",
+      "commit": ""
+    },
+    {
+      "id": "x265-preset-slower",
+      "parameter": "preset",
+      "text": "slower",
+      "encoder": "x265",
+      "category": "",
+      "verdict": "bad",
+      "problem": "1 to 3% smaller than preset slow at 4 times the time: not worth it",
+      "evidence": "docs/encode-tuning-report.md: Grinch normal scene at CRF 26 (8.3 against 32 fps), Robin Hood at CRF 18 (3.3 against 12.7 fps)",
+      "date": "2026-12-18",
+      "issue": "#69",
+      "commit": ""
+    },
+    {
+      "id": "x265-for-grainy-live-action",
+      "parameter": "encoder",
+      "text": "x265",
+      "encoder": "",
+      "category": "heavy grain",
+      "verdict": "bad",
+      "problem": "several times larger than SVT-AV1 at the same VMAF on grainy live action (about 150 MB a minute against about 38): only for players that cannot take AV1",
+      "evidence": "docs/encode-tuning-report.md: Robin Hood CRF 16 150 MB/min; the SVT-AV1 presets measure about 38 MB/min",
+      "date": "2026-12-18",
+      "issue": "#69",
+      "commit": ""
+    },
+    {
+      "id": "svt-av1-crf23-31-animation",
+      "parameter": "crf",
+      "from": 23,
+      "to": 31,
+      "encoder": "svt_av1_10bit",
+      "category": "animation",
+      "verdict": "good",
+      "problem": "",
+      "evidence": "Charlie Brown (1965) scenes at 330 s and 996 s, preset 6 with film grain denoise: CRF 23 to 31 cut the size from 87 to 42 MB/min and from 76 to 36 MB/min for 2.2 and 1.3 VMAF points",
+      "date": "2026-12-18",
+      "issue": "#96",
+      "commit": ""
+    }
+  ]
+}

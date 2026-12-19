@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // MatchDetail is the first of two steps that tune the encode on trial
@@ -53,16 +54,99 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 		return nil
 	}
 	tuning = tuning.withDefaults()
+	trial, rawTotal, cleanup, err := prepareTrial(ctx, handbrake, path, analysis,
+		settings, tuning, nil, progress)
+	if err != nil || trial == nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, cleanup()) }()
+	start := settings.Quality
+	plan := loop{Start: start,
+		Lowest: start - detailMaxDrop, Highest: math.Min(start+detailMaxRise, detailCeiling),
+		Target: 1, Attempts: tuning.Attempts, MinGain: detailMinGain,
+		MinSaving: kneeSaving, Goal: int64(float64(rawTotal) * (1 - tuning.MinSaving))}
+	avoided := applyLedger(&plan, settings)
+	best, trials, stop, err := search(ctx, plan, trial.measure)
+	if err != nil {
+		return err
+	}
+	settings.Quality = best.X
+	settings.Reasons = append(settings.Reasons, avoided...)
+	settings.Reasons = append(settings.Reasons,
+		trial.reason(start, best, trials, stop, rawTotal, tuning.MinSaving))
+	trial.noteFailures(settings, trials)
+	return nil
+}
+
+// applyLedger narrows the search by what the ledger knows is bad for this
+// film's class, and returns a reason line for each finding that did.
+func applyLedger(plan *loop, settings *Settings) []string {
+	k, err := Ledger()
+	if err != nil {
+		return []string{"the knowledge ledger could not be read (" + err.Error() + "): no constraints applied"}
+	}
+	var lines []string
+	for _, f := range k.constrain(plan, settings.Encoder, settings.Class) {
+		lines = append(lines, fmt.Sprintf("avoided CRF %g to %g for %s: %s (%s, %s)",
+			f.From, f.To, f.Category, f.Problem, f.ID, f.Date))
+	}
+	return lines
+}
+
+// noteFailures records the lowest CRF that failed a floor as a candidate
+// for the ledger (never a ledger entry by itself).
+func (trial *detailTrial) noteFailures(settings *Settings, trials []Trial) {
+	var lowest *Trial
+	for i := range trials {
+		if trials[i].Loss > 1 && (lowest == nil || trials[i].X < lowest.X) {
+			lowest = &trials[i]
+		}
+	}
+	if lowest == nil {
+		return
+	}
+	m := trial.scores[lowest.X]
+	category := ""
+	if c := categoriesOf(settings.Class); len(c) > 0 {
+		category = c[0]
+	}
+	RecordCandidate(Finding{
+		ID:        fmt.Sprintf("candidate-%s-crf%g-%s", strings.ReplaceAll(settings.Class, " ", "-"), lowest.X, time.Now().Format("20060102-150405")),
+		Parameter: "crf", From: lowest.X, To: 63, Encoder: settings.Encoder,
+		Category: category, Verdict: "bad",
+		Problem: trial.thresholds.Binding(m) + " over its limit",
+		Evidence: fmt.Sprintf("%s: detail loss %.1f%%, softness %.1f%%, VMAF %.1f (1%% low %.1f), banding %.2f over %.2f",
+			settings.Class, 100*m.Detail, 100*m.Softness, m.VMAF, m.Low, m.Cambi, m.SourceCambi),
+		Date: time.Now().Format("2006-01-02")})
+}
+
+// RawSizes says what the whole raw file is when the file tuned is only a
+// sample of it (a clips file): its size, how much of it the encode copies
+// and its length, so a trial's estimate is of the whole encode.
+type RawSizes struct {
+	Total    int64
+	NonVideo int64
+	Duration float64
+}
+
+// prepareTrial finds the busiest places of the film, cuts them as lossless
+// clips and measures what the trials are judged against. It returns nil
+// for a file with no busy place. The cleanup removes the work folder.
+func prepareTrial(ctx context.Context, handbrake, path string, analysis *Analysis,
+	settings *Settings, tuning Tuning, raw *RawSizes, progress Step) (
+	*detailTrial, int64, func() error, error) {
 	dir, err := os.MkdirTemp(filepath.Dir(path), grainWorkDir)
 	if err != nil {
-		return fmt.Errorf("detail work folder: %w", err)
+		return nil, 0, nil, fmt.Errorf("detail work folder: %w", err)
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-
+	cleanup := func() error { return os.RemoveAll(dir) }
+	fail := func(err error) (*detailTrial, int64, func() error, error) {
+		return nil, 0, nil, errors.Join(err, cleanup())
+	}
 	progress("Finding the busiest places", 0)
 	spots, err := busiestSpots(ctx, path, analysis.Duration, max((tuning.Spots+1)/2, 2))
 	if err != nil || len(spots) == 0 {
-		return err
+		return nil, 0, nil, errors.Join(err, cleanup())
 	}
 	for _, at := range spots {
 		settings.Spots = append(settings.Spots, Spot{At: at, Kind: "busy"})
@@ -70,29 +154,63 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 	trial := &detailTrial{handbrake: handbrake, dir: dir, settings: settings,
 		progress: progress, thresholds: tuning.Thresholds, attempts: tuning.Attempts}
 	if err := trial.cut(ctx, path, spots); err != nil {
-		return err
+		return fail(err)
 	}
 	if err := trial.sourceBaselines(ctx); err != nil {
-		return err
+		return fail(err)
 	}
 	trial.duration = analysis.Duration
+	if raw != nil {
+		trial.duration, trial.nonVideo = raw.Duration, raw.NonVideo
+		return trial, raw.Total, cleanup, nil
+	}
 	rawTotal, err := trial.rawSizes(ctx, path)
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	start := settings.Quality
-	best, trials, stop, err := search(ctx, loop{Start: start,
-		Lowest: start - detailMaxDrop, Highest: math.Min(start+detailMaxRise, detailCeiling),
-		Target: 1, Attempts: tuning.Attempts, MinGain: detailMinGain,
-		MinSaving: kneeSaving, Goal: int64(float64(rawTotal) * (1 - tuning.MinSaving))},
-		trial.measure)
-	if err != nil {
-		return err
+	return trial, rawTotal, cleanup, nil
+}
+
+// CurvePoint is one CRF's trial scores, for finding where the floors and
+// the saving goals lie on a film.
+type CurvePoint struct {
+	CRF      float64
+	Measures Measures
+	Score    float64
+	// Estimate is the estimated size of the whole encode; Saving its
+	// percent below the raw.
+	Estimate int64
+	Saving   float64
+	Binding  string
+}
+
+// Curve trial-encodes the busiest places at each CRF and scores every one:
+// the whole curve at once, from which the CRF for any saving goal can be
+// read (the loop finds the same by searching). raw describes the whole raw
+// file when path is only a sample of it.
+func Curve(ctx context.Context, handbrake, path string, analysis *Analysis,
+	settings *Settings, tuning Tuning, crfs []float64, raw *RawSizes,
+	progress Step) ([]CurvePoint, error) {
+	tuning = tuning.withDefaults()
+	tuning.Attempts = len(crfs)
+	trial, rawTotal, cleanup, err := prepareTrial(ctx, handbrake, path, analysis,
+		settings, tuning, raw, progress)
+	if err != nil || trial == nil {
+		return nil, err
 	}
-	settings.Quality = best.X
-	settings.Reasons = append(settings.Reasons,
-		trial.reason(start, best, trials, stop, rawTotal, tuning.MinSaving))
-	return nil
+	defer cleanup()
+	points := make([]CurvePoint, 0, len(crfs))
+	for _, crf := range crfs {
+		t, err := trial.measure(ctx, crf)
+		if err != nil {
+			return nil, err
+		}
+		m := trial.scores[crf]
+		points = append(points, CurvePoint{CRF: crf, Measures: m, Score: t.Loss,
+			Estimate: t.Estimate, Saving: saving(rawTotal, t.Estimate),
+			Binding: trial.thresholds.Binding(m)})
+	}
+	return points, nil
 }
 
 // detailTrial is the clips of the busiest places and the trial encodes
@@ -373,4 +491,23 @@ func abs(x float64) float64 {
 		return -x
 	}
 	return x
+}
+
+// RawSizesOf reads a raw file's sizes for Curve: the whole file, what is
+// not its video (copied by the encode) and its length.
+func RawSizesOf(ctx context.Context, raw string) (*RawSizes, error) {
+	info, err := os.Stat(raw)
+	if err != nil {
+		return nil, err
+	}
+	video, err := videoBytes(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	analysis, err := probe(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &RawSizes{Total: info.Size(), NonVideo: max(info.Size()-video, 0),
+		Duration: analysis.Duration}, nil
 }

@@ -36,6 +36,26 @@ check_ready() {
   fi
 }
 
+# check_tuning reruns the encoder selector on the test clips and compares
+# it with internal/profile/testdata/baseline.json (clips tune --check): a
+# release must not make a film worse. It is skipped, with a message, when
+# there is no baseline or no clips folder (CI), or MKVAUTO_SKIP_TUNE_CHECK=1.
+check_tuning() {
+  local binary="$1"
+  if [[ "${MKVAUTO_SKIP_TUNE_CHECK:-}" == "1" ]]; then
+    echo "Tuning check skipped (MKVAUTO_SKIP_TUNE_CHECK=1)"
+    return
+  fi
+  if [[ ! -f internal/profile/testdata/baseline.json ]]; then
+    echo "Tuning check skipped: no baseline yet"
+    return
+  fi
+  if ! "$binary" clips tune --check; then
+    echo "Error: the encoder tuning regressed against the baseline" >&2
+    exit 1
+  fi
+}
+
 build_archive() {
   local version="$1" stage="$2" archive="$3"
   if [[ ! -x internal/tools/bin/grav1synth ]]; then
@@ -46,6 +66,7 @@ build_archive() {
     echo "Error: the build does not report mkvauto $version" >&2
     exit 1
   fi
+  check_tuning "$stage/mkvauto"
   cp -r frontend "$stage/frontend"
   rm -rf "$stage/frontend/tests" # the page tests are not part of the page
   tar -C "$stage" -czf "$archive" mkvauto frontend

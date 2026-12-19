@@ -192,6 +192,8 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	defer logFile.Close()
 	a.logFile = logFile
 	a.journal = logs.NewJournal(filepath.Join(dir, errorsFile), 512<<10)
+	profile.SetCandidatesFile(filepath.Join(dir, "knowledge-candidates.jsonl"))
+	profile.SetClipsDir(a.cfg().ClipsDir)
 	fmt.Fprintf(logFile, "=== Session started at %s ===\n", time.Now().Format(time.RFC3339))
 
 	if err := a.mountFolders(logFile); err != nil {
