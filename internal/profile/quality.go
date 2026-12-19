@@ -83,6 +83,8 @@ type Section struct {
 	VMAFMin float64 `json:"vmaf_min"`
 	PSNR    float64 `json:"psnr"`
 	SSIM    float64 `json:"ssim"`
+	// XPSNR is the extended perceptually weighted PSNR in dB (xpsnr.go).
+	XPSNR float64 `json:"xpsnr,omitempty"`
 
 	Detail    float64 `json:"detail,omitempty"`
 	HasDetail bool    `json:"has_detail,omitempty"`

@@ -70,10 +70,13 @@ func (s Section) line() string {
 // summary is the report's closing lines: picture scores, grain and detail
 // on average.
 func (q *Quality) summary() string {
-	var vmaf, worst, fine, coarse, details []float64
+	var vmaf, worst, fine, coarse, details, xpsnr []float64
 	for _, s := range q.Sections {
 		vmaf = append(vmaf, s.VMAF)
 		worst = append(worst, s.VMAFMin)
+		if s.XPSNR > 0 {
+			xpsnr = append(xpsnr, s.XPSNR)
+		}
 		if s.HasGrain {
 			fine = append(fine, s.EncodedFine/s.RawFine)
 			if s.RawCoarse > 0 {
@@ -88,6 +91,10 @@ func (q *Quality) summary() string {
 	if len(vmaf) > 0 {
 		fmt.Fprintf(&text, "- picture: VMAF %.1f on average, %.1f at the worst section, %.1f at the worst frame\n",
 			mean(vmaf), slicesMin(vmaf), slicesMin(worst))
+	}
+	if len(xpsnr) > 0 {
+		fmt.Fprintf(&text, "- XPSNR: %.1f dB on average, %.1f dB at the worst section\n",
+			mean(xpsnr), slicesMin(xpsnr))
 	}
 	if len(fine) > 0 {
 		fmt.Fprintf(&text, "- grain: %s fine, %s coarse on average (%+.0f%% to %+.0f%% fine)\n",
@@ -119,6 +126,12 @@ func writeReportHead(text *strings.Builder, raw, encoded string,
 		100*float64(encodedInfo.Size())/float64(rawInfo.Size()))
 	if settings == nil {
 		return nil
+	}
+	if settings.PredictedBytes > 0 {
+		fmt.Fprintf(text, "Predicted size: %.1f GB, the encode is %+.1f%% of it (the clips alone said %.1f GB)\n",
+			gigabytes(settings.PredictedBytes),
+			100*(float64(encodedInfo.Size())/float64(settings.PredictedBytes)-1),
+			gigabytes(settings.SizeEstimate))
 	}
 	fmt.Fprintf(text, "Settings: %s, CRF %g, preset %s", settings.Class,
 		settings.Quality, settings.EncoderPreset)

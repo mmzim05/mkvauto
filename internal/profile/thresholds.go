@@ -87,6 +87,9 @@ type Measures struct {
 	// the 1% low VMAF; Cambi the worst banding of the encode, SourceCambi
 	// that of the clips.
 	Detail, VMAF, Low, Cambi, SourceCambi, Softness float64
+	// XPSNR is the weighted mean of the clips' XPSNR in dB (xpsnr.go). It is
+	// only reported: no threshold uses it yet (#110).
+	XPSNR float64
 }
 
 // Floors are the measures that are never traded for size, the guard

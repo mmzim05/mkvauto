@@ -309,7 +309,7 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 	}
 	sizes := make([]int64, len(trial.clips))
 	var size int64
-	var meanSum, weightSum float64
+	var meanSum, weightSum, xpsnrSum float64
 	for index, clip := range trial.clips {
 		trial.progress(fmt.Sprintf("Encoder tuning: trying CRF %g on spot %d of %d",
 			quality, index+1, len(trial.clips)),
@@ -327,6 +327,10 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 		if err == nil {
 			edges, err = edgeEnergy(ctx, out)
 		}
+		var xp float64
+		if err == nil {
+			xp, err = xpsnrOf(ctx, clip, out, Crop{}, 0, 0)
+		}
 		if info, statErr := os.Stat(out); statErr == nil {
 			sizes[index] = info.Size()
 			size += info.Size()
@@ -338,6 +342,7 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 		weight := trial.weight(index)
 		clipMean, _ := meanAndLow(scored.vmaf)
 		meanSum += weight * clipMean
+		xpsnrSum += weight * xp
 		weightSum += weight
 		allFrames = append(allFrames, scored.vmaf...)
 		// The floors against blur are judged on the hard clips.
@@ -352,7 +357,7 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 	_, low := meanAndLow(frames)
 	mean := meanSum / weightSum
 	m := Measures{Detail: detail, VMAF: mean, Low: low, Cambi: cambi,
-		SourceCambi: trial.sourceCambi, Softness: soft}
+		SourceCambi: trial.sourceCambi, Softness: soft, XPSNR: xpsnrSum / weightSum}
 	if trial.scores == nil {
 		trial.scores = map[float64]Measures{}
 	}
@@ -443,8 +448,8 @@ func (trial *detailTrial) reason(start float64, best Trial, trials []Trial, stop
 		if t.Loss <= 1 {
 			verdict = "passes"
 		}
-		lines[i] = fmt.Sprintf("CRF %g: detail loss %.1f%%, softness %.1f%%, VMAF %.1f (1%% low %.1f), banding %.2f over %.2f, %.0f%% smaller than the raw (%s)",
-			t.X, 100*m.Detail, 100*m.Softness, m.VMAF, m.Low, m.Cambi, m.SourceCambi,
+		lines[i] = fmt.Sprintf("CRF %g: detail loss %.1f%%, softness %.1f%%, VMAF %.1f (1%% low %.1f), XPSNR %.1f dB, banding %.2f over %.2f, %.0f%% smaller than the raw (%s)",
+			t.X, 100*m.Detail, 100*m.Softness, m.VMAF, m.Low, m.XPSNR, m.Cambi, m.SourceCambi,
 			saving(rawTotal, t.Estimate), verdict)
 	}
 	chosen := "CRF " + strconv.FormatFloat(best.X, 'g', -1, 64)

@@ -305,11 +305,11 @@ func curveClip(ctx context.Context, file, raw string) error {
 		return err
 	}
 	fmt.Printf("== %s: %s, base CRF %g\n", filepath.Base(file), s.Class, s.Quality)
-	fmt.Println("CRF\tscore\tbinding\tdetail%\tsoft%\tvmaf\tlow1\tcambi(src)\tsaving%")
+	fmt.Println("CRF\tscore\tbinding\tdetail%\tsoft%\tvmaf\tlow1\txpsnr\tcambi(src)\tsaving%")
 	for _, p := range points {
 		m := p.Measures
-		fmt.Printf("%g\t%.2f\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.2f(%.2f)\t%.0f\n", p.CRF, p.Score,
-			p.Binding, 100*m.Detail, 100*m.Softness, m.VMAF, m.Low, m.Cambi, m.SourceCambi, p.Saving)
+		fmt.Printf("%g\t%.2f\t%s\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.2f(%.2f)\t%.0f\n", p.CRF, p.Score,
+			p.Binding, 100*m.Detail, 100*m.Softness, m.VMAF, m.Low, m.XPSNR, m.Cambi, m.SourceCambi, p.Saving)
 	}
 	return nil
 }

@@ -89,6 +89,12 @@ func measureSection(ctx context.Context, raw, encoded string, spot Spot, crop Cr
 	}
 	section.VMAF, section.VMAFMin, section.PSNR, section.SSIM =
 		scores.vmaf, scores.vmafMin, scores.psnr, scores.ssim
+	// XPSNR is a second opinion; a failure of it never loses the section.
+	if xp, err := xpsnrOf(ctx, raw, encoded, crop, spot.At, sampleSeconds); err == nil {
+		section.XPSNR = xp
+	} else if ctx.Err() != nil {
+		return section, ctx.Err()
+	}
 	return section, nil
 }
 
