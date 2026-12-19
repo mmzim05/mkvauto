@@ -90,7 +90,7 @@ func TestAProgramThatHasTheDeviceOpenIsFound(t *testing.T) {
 	if err := os.WriteFile(device, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", "-c", "exec 3<"+device+"; sleep 30")
+	cmd := exec.Command("sh", "-c", "exec 3<"+device+"; exec sleep 30")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
