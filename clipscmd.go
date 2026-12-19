@@ -255,7 +255,12 @@ func tuneClip(ctx context.Context, file string) (profile.FilmResult, error) {
 	}
 	out := strings.TrimSuffix(file, ".mkv") + ".tuned.mkv"
 	defer os.Remove(out)
-	args := append([]string{"-i", file, "-o", out}, s.Args(nil, nil, nil)...)
+	whole, drop, err := evenClip(ctx, file)
+	if err != nil {
+		return profile.FilmResult{}, err
+	}
+	defer drop()
+	args := append([]string{"-i", whole, "-o", out}, s.Args(nil, nil, nil)...)
 	if output, err := exec.CommandContext(ctx, handbrake, args...).CombinedOutput(); err != nil {
 		return profile.FilmResult{}, fmt.Errorf("encode: %w: %s", err, tail(string(output)))
 	}
@@ -267,7 +272,7 @@ func tuneClip(ctx context.Context, file string) (profile.FilmResult, error) {
 		return profile.FilmResult{}, err
 	}
 	defer os.RemoveAll(work)
-	text, quality, err := profile.Report(ctx, file, out, work, &s, func(float64) {})
+	text, quality, err := profile.Report(ctx, whole, out, work, &s, func(float64) {})
 	if err != nil {
 		return profile.FilmResult{}, err
 	}
@@ -290,6 +295,31 @@ func tuneClip(ctx context.Context, file string) (profile.FilmResult, error) {
 		result.SizePercent = 100 * float64(encInfo.Size()) / float64(rawInfo.Size())
 	}
 	return result, nil
+}
+
+// evenClip copies a clips file with the picture re-stamped at the film's
+// frame rate (lossless FFV1, everything else copied). The sections of a clips
+// file are cut from different places of the film, so its time stamps start a
+// frame late and jump at every join; an encode of it is stamped evenly, and
+// the report, which pairs frames by number after seeking by time, would
+// compare neighbouring frames (VMAF 30 to 66 on a clean encode). The copy is
+// what the final encode and the report use; the trial encodes of the search
+// compare clips with clips and are not affected.
+func evenClip(ctx context.Context, file string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "mkvauto-even-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	drop := func() { os.RemoveAll(dir) }
+	out := filepath.Join(dir, filepath.Base(file))
+	output, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-v", "error", "-i", file,
+		"-map", "0", "-c", "copy", "-c:v", "ffv1", "-level", "3", "-vf", "setpts=N/FRAME_RATE/TB",
+		"-fps_mode", "passthrough", out).CombinedOutput()
+	if err != nil {
+		drop()
+		return "", func() {}, fmt.Errorf("even out the clip's time stamps: %w: %s", err, tail(string(output)))
+	}
+	return out, drop, nil
 }
 
 func tail(s string) string {
