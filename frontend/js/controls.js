@@ -29,6 +29,7 @@ import {
   searchTMDB
 } from './movies.js';
 import { refreshQueue, refreshRips } from './queue.js';
+import { setupQuality } from './quality.js';
 import { setupReport } from './report.js';
 import {
   openSettingsModal,
@@ -84,6 +85,7 @@ async function toggleFullscreen() {
 // The header, the card icons and the log dialog.
 export function setupHeaderControls() {
   setupReport();
+  setupQuality();
   // Header buttons
   setupPromptHold();
   document

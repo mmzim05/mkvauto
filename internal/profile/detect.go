@@ -66,6 +66,9 @@ func Detect(ctx context.Context, handbrake, path string, hints Hints,
 		return settings
 	}
 	settings := Select(analysis)
+	for _, at := range analysis.GrainClips {
+		settings.Spots = append(settings.Spots, Spot{At: at, Kind: "grain"})
+	}
 	detailStep := func(text string, done float64) {
 		step(text, analyzeShare+done*detailShareOfBar)
 	}

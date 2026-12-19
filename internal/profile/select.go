@@ -47,8 +47,11 @@ type Settings struct {
 	// ApplyGrainTable writes it as one entry per scene. Kept apart, as
 	// the table's text per scene would be hundreds of kilobytes.
 	GrainScenes []GrainScene `json:"grain_scenes,omitempty"`
-	Class       string       `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
-	Reasons     []string     `json:"reasons"` // why each choice was made
+	// Spots are the places of the film the selector worked on (busiest
+	// places, grain spots); the quality check measures the same ones.
+	Spots   []Spot   `json:"spots,omitempty"`
+	Class   string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
+	Reasons []string `json:"reasons"` // why each choice was made
 }
 
 // TextSubtitle is a subtitle track read into text: a SubRip (SRT) file,

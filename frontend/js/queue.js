@@ -195,6 +195,9 @@ export function renderRipCard(rip) {
   }
   actions.push({ name: 'delete', title: 'Delete from disk' });
   actions.push({ name: 'folder', title: 'File location' });
+  if (rip.encoded_path && rip.path) {
+    actions.push({ name: 'quality', title: 'Quality: the encode against the raw' });
+  }
   actions.push({ name: 'report', title: 'Report a problem with this movie' });
   actions.push({ name: 'logs', title: 'Logs' });
   const tags = [];

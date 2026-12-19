@@ -331,17 +331,22 @@ func (a *App) writeReport(ctx context.Context, task *tasks.Task) error {
 			settings = item.Settings
 		}
 	}
-	report, err := profile.Report(proc.WithLimits(ctx, a.cfg().HandBrake.Limits()),
-		movie.Path, movie.EncodedPath, settings, func(done float64) {
+	dir := a.lib().Dir(task.ID)
+	report, quality, err := profile.Report(proc.WithLimits(ctx, a.cfg().HandBrake.Limits()),
+		movie.Path, movie.EncodedPath, dir, settings, func(done float64) {
 			task.SetStep("Comparing the encode with the raw", done*100)
 		})
 	if err != nil {
 		return fmt.Errorf("encode report: %w", err)
 	}
-	path := filepath.Join(a.lib().Dir(task.ID), profile.ReportFile)
+	if err := profile.SaveQuality(dir, quality); err != nil {
+		return fmt.Errorf("encode report: %w", err)
+	}
+	path := filepath.Join(dir, profile.ReportFile)
 	if err := os.WriteFile(path, []byte(report), 0o644); err != nil {
 		return fmt.Errorf("encode report: %w", err)
 	}
+	a.emit("rips:update", map[string]interface{}{})
 	a.recordLog(logs.Infof("", "Encode report saved: %s", path))
 	return nil
 }

@@ -64,6 +64,12 @@ export const ICONS = {
     '<polyline points="1 4 1 10 7 10"/>' +
       '<path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>'
   ),
+  // Quality: bars, for the charts of the encode against the raw.
+  quality: icon(
+    '<line x1="6" y1="20" x2="6" y2="11"/><line x1="12" y1="20" x2="12" y2="4"/>' +
+      '<line x1="18" y1="20" x2="18" y2="14"/>',
+    true
+  ),
   // Report: a flag, to report a problem with this card.
   report: icon(
     '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/>' +

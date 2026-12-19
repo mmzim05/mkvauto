@@ -3,8 +3,10 @@ package app
 import (
 	"fmt"
 	"github.com/mmzim/mkvauto/internal/library"
+	"github.com/mmzim/mkvauto/internal/profile"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 // artworkExts are the image types DownloadArtwork saves.
@@ -14,7 +16,24 @@ var artworkExts = []string{".jpg", ".jpeg", ".png", ".webp"}
 // folder is the movie's library folder name (as stored on rips and queue
 // items); anything that could leave the library is rejected.
 func (a *App) ArtworkFile(folder, kind string) (string, error) {
+	if qualityThumb.MatchString(kind) {
+		return thumbIn(a.lib().Dir(folder), folder, kind)
+	}
 	return artworkIn(a.lib().Dir(folder), folder, kind)
+}
+
+// qualityThumb is the name of a picture of a section the quality check
+// kept (profile.QualityThumbs), asked for like artwork.
+var qualityThumb = regexp.MustCompile(`^section-\d+\.jpg$`)
+
+// thumbIn is the picture called name in the quality pictures of the movie
+// folder dir.
+func thumbIn(dir, folder, name string) (string, error) {
+	if folder == "" || folder == "." || folder == ".." ||
+		filepath.Base(folder) != folder {
+		return "", fmt.Errorf("invalid folder %q", folder)
+	}
+	return filepath.Join(dir, profile.QualityThumbs, name), nil
 }
 
 // TargetArtworkFile is ArtworkFile for a movie on the network storage.

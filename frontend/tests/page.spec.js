@@ -298,3 +298,101 @@ test('progress events do not rebuild the target drive cards', async ({
   await page.evaluate(() => window.__emit('archive:changed', {}));
   await expect(page.locator('.board-archive .drive-card')).toHaveCount(49);
 });
+
+// qualityFixture is the data of a 2.5 hour film: 16 sections, 300 bitrate
+// buckets, three streams.
+const qualityFixture = () => ({
+  version: 1,
+  measured: '2026-12-18T20:00:00Z',
+  duration: 9000,
+  raw: {
+    bytes: 30e9,
+    streams: [
+      { index: 0, type: 'video', codec: 'h264', bytes: 24e9 },
+      { index: 1, type: 'audio', codec: 'truehd', language: 'eng', bytes: 5e9 },
+      { index: 2, type: 'subtitle', codec: 'hdmv_pgs_subtitle', language: 'eng', bytes: 1e9 }
+    ],
+    bitrate: Array.from({ length: 300 }, (_, i) => 20000 + 5000 * Math.sin(i / 9))
+  },
+  encoded: {
+    bytes: 6e9,
+    streams: [
+      { index: 0, type: 'video', codec: 'av1', bytes: 1e9 },
+      { index: 1, type: 'audio', codec: 'ac3', language: 'eng', bytes: 0.5e9 }
+    ],
+    bitrate: Array.from({ length: 300 }, (_, i) => 1500 + 300 * Math.sin(i / 7))
+  },
+  sections: Array.from({ length: 16 }, (_, i) => ({
+    at: 300 + i * 540,
+    seconds: 6,
+    kind: i % 2 ? 'grain' : 'busy',
+    vmaf: 97 - (i % 5) * 1.5,
+    vmaf_min: 90 - (i % 5),
+    psnr: 42 - (i % 4),
+    ssim: 0.99,
+    detail: 0.95 - (i % 6) * 0.03,
+    has_detail: true,
+    has_grain: true,
+    raw_fine: 4 + (i % 3),
+    encoded_fine: 4.2 + (i % 3),
+    raw_coarse: 6,
+    encoded_coarse: 6.1,
+    thumb: i === 3 ? 'section-1920.jpg' : ''
+  }))
+});
+
+test('the quality dialog draws the numbers and the charts of a film', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetRippedMovies: [
+      {
+        id: 'Heat (1995) [tmdbid-949]',
+        movie_title: 'Heat (1995)',
+        path: '/lib/Heat/Heat - Raw.mkv',
+        encoded_path: '/lib/Heat/Heat - Encoded.mkv',
+        disc_type: 1
+      }
+    ],
+    GetQuality: qualityFixture()
+  });
+  await page.getByTitle('Quality: the encode against the raw').click();
+  const dialog = page.locator('#modal-quality');
+  await expect(dialog.getByText('Quality: Heat (1995)')).toBeVisible();
+  await expect(dialog.getByText(/6\.0 GB of 30 GB \(20%\)/)).toBeVisible();
+  await expect(dialog.getByText(/VMAF/).first()).toBeVisible();
+  await expect(dialog.locator('svg.chart:not(.chart-bar)')).toHaveCount(4);
+  await expect(dialog.locator('svg.chart-bar')).toHaveCount(2);
+  // 16 sections, one marker and one hit area each, in the VMAF chart.
+  await expect(
+    dialog.locator('svg.chart:not(.chart-bar)').first().locator('circle')
+  ).toHaveCount(32);
+  // The bitrate chart has a bar for each of the 300 buckets, twice.
+  await expect(dialog.locator('svg.chart:not(.chart-bar) rect')).toHaveCount(600);
+  await expect(dialog.locator('.quality-thumbs img')).toHaveCount(1);
+  await expect(dialog.locator('.quality-table tbody tr')).toHaveCount(16);
+  expect(await backend.calls('GetQuality')).toEqual([['Heat (1995) [tmdbid-949]']]);
+
+  await dialog.getByRole('button', { name: 'Measure sections' }).click();
+  expect(await backend.calls('MeasureQuality')).toEqual([['Heat (1995) [tmdbid-949]']]);
+});
+
+test('a movie with no saved measurements offers to measure it', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetRippedMovies: [
+      {
+        id: 'Old (1990)',
+        path: '/lib/Old/Old - Raw.mkv',
+        encoded_path: '/lib/Old/Old - Encoded.mkv',
+        disc_type: 1
+      }
+    ]
+  });
+  await page.getByTitle('Quality: the encode against the raw').click();
+  await expect(page.getByText('Nothing is measured for this movie yet')).toBeVisible();
+  await expect(page.locator('#modal-quality svg.chart')).toHaveCount(0);
+});

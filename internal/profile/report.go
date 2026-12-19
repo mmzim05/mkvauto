@@ -13,41 +13,92 @@ import (
 // ReportFile is the encode report in a movie's folder (see Report).
 const ReportFile = ".mkvauto-report.txt"
 
-// reportSpots is how many places of the film the report compares.
+// reportSpots is how many evenly spread places a check measures for a
+// movie whose settings kept none (an older queue item).
 const reportSpots = 12
 
-// Report compares a finished encode with its raw rip at reportSpots
-// places of the film, evenly spread: the grain (fine and coarse, in the
-// dark plain areas where it is measured) and the detail (SSIM with the
-// grain smoothed away, as structureError). It returns the report text,
-// headed by the encoder settings and why they were chosen. step is told
-// how much is done (0 to 1).
-func Report(ctx context.Context, raw, encoded string, settings *Settings,
-	step func(done float64)) (string, error) {
-	source, err := probe(ctx, raw)
+// Report compares a finished encode with its raw rip on the short sections
+// the settings selector worked on (see MeasureQuality): the picture scores,
+// the grain (fine and coarse, in the dark plain areas where it is
+// measured) and the detail (SSIM with the grain smoothed away, as
+// structureError). It returns the report text, headed by the encoder
+// settings and why they were chosen, and the measurements for the charts
+// (dir is the movie's folder). step is told how much is done (0 to 1).
+func Report(ctx context.Context, raw, encoded, dir string, settings *Settings,
+	step func(done float64)) (string, *Quality, error) {
+	quality, err := MeasureQuality(ctx, raw, encoded, dir, settings, step)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var text strings.Builder
 	if err := writeReportHead(&text, raw, encoded, settings); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	text.WriteString("\nEncode against the raw at " + strconv.Itoa(reportSpots) +
-		" places (grain: dark plain areas; detail: SSIM with the grain smoothed away, 1 = identical):\n")
-	text.WriteString("  time      grain fine raw/encode   coarse raw/encode   detail\n")
-	var stats spotStats
-	for index := range reportSpots {
-		step(float64(index) / reportSpots)
-		at := source.Duration * (0.05 + 0.85*(float64(index)+0.5)/reportSpots)
-		line, err := stats.compare(ctx, raw, encoded, at)
-		if err != nil {
-			return "", err
+	text.WriteString("\nEncode against the raw on " + strconv.Itoa(len(quality.Sections)) +
+		" sections (the places the selector worked on; VMAF and PSNR per frame; grain: dark plain areas;\n" +
+		"detail: SSIM with the grain smoothed away, 1 = identical):\n")
+	text.WriteString("  time      kind    vmaf  worst  psnr   grain fine raw/encode   coarse raw/encode   detail\n")
+	for _, section := range quality.Sections {
+		text.WriteString(section.line() + "\n")
+	}
+	text.WriteString("\nSummary:\n" + quality.summary())
+	return text.String(), quality, nil
+}
+
+// line is the section's line of the report.
+func (s Section) line() string {
+	line := fmt.Sprintf("  %-9s %-7s %5.1f %5.1f %5.1f ", clock(s.At), s.Kind,
+		s.VMAF, s.VMAFMin, s.PSNR)
+	if !s.HasGrain {
+		line += "  no dark plain area                                   "
+	} else {
+		line += fmt.Sprintf(" %5.2f/%5.2f %+5.0f%%", s.RawFine, s.EncodedFine,
+			100*(s.EncodedFine/s.RawFine-1))
+		if s.RawCoarse > 0 {
+			line += fmt.Sprintf("   %5.2f/%5.2f %+5.0f%%", s.RawCoarse,
+				s.EncodedCoarse, 100*(s.EncodedCoarse/s.RawCoarse-1))
+		} else {
+			line += "                      "
 		}
-		text.WriteString(line + "\n")
 	}
-	step(1)
-	text.WriteString("\nSummary:\n" + stats.summary())
-	return text.String(), nil
+	if s.HasDetail {
+		line += fmt.Sprintf("   %.4f", s.Detail)
+	}
+	return line
+}
+
+// summary is the report's closing lines: picture scores, grain and detail
+// on average.
+func (q *Quality) summary() string {
+	var vmaf, worst, fine, coarse, details []float64
+	for _, s := range q.Sections {
+		vmaf = append(vmaf, s.VMAF)
+		worst = append(worst, s.VMAFMin)
+		if s.HasGrain {
+			fine = append(fine, s.EncodedFine/s.RawFine)
+			if s.RawCoarse > 0 {
+				coarse = append(coarse, s.EncodedCoarse/s.RawCoarse)
+			}
+		}
+		if s.HasDetail {
+			details = append(details, s.Detail)
+		}
+	}
+	var text strings.Builder
+	if len(vmaf) > 0 {
+		fmt.Fprintf(&text, "- picture: VMAF %.1f on average, %.1f at the worst section, %.1f at the worst frame\n",
+			mean(vmaf), slicesMin(vmaf), slicesMin(worst))
+	}
+	if len(fine) > 0 {
+		fmt.Fprintf(&text, "- grain: %s fine, %s coarse on average (%+.0f%% to %+.0f%% fine)\n",
+			signedPercent(mean(fine)-1), signedPercent(mean(coarse)-1),
+			100*(slicesMin(fine)-1), 100*(slicesMax(fine)-1))
+	}
+	if len(details) > 0 {
+		fmt.Fprintf(&text, "- detail: %.4f on average, %.4f at worst\n",
+			mean(details), slicesMin(details))
+	}
+	return text.String()
 }
 
 // writeReportHead writes the report's title, the sizes and the settings
@@ -82,63 +133,6 @@ func writeReportHead(text *strings.Builder, raw, encoded string,
 		fmt.Fprintf(text, "- %s\n", reason)
 	}
 	return nil
-}
-
-// spotStats are the measurements of the compared places so far.
-type spotStats struct {
-	fine, coarse, details []float64
-}
-
-// compare measures the raw and the encode at a place of the film and
-// returns its line of the report; the measurements are kept in the stats.
-func (stats *spotStats) compare(ctx context.Context, raw, encoded string,
-	at float64) (string, error) {
-	line := fmt.Sprintf("  %-9s", clock(at))
-	rawGrain, _, rawErr := measureGrain(ctx, raw, at, sampleSeconds, 2)
-	encodedGrain, _, encodedErr := measureGrain(ctx, encoded, at, sampleSeconds, 2)
-	switch {
-	case ctx.Err() != nil:
-		return "", ctx.Err()
-	case rawErr != nil || encodedErr != nil:
-		line += " grain not measured            "
-	case rawGrain.Blocks == 0 || rawGrain.Fine == 0:
-		line += " no dark plain area             "
-	default:
-		fineRatio := encodedGrain.Fine / rawGrain.Fine
-		stats.fine = append(stats.fine, fineRatio)
-		line += fmt.Sprintf(" %5.2f/%5.2f %+5.0f%%", rawGrain.Fine,
-			encodedGrain.Fine, 100*(fineRatio-1))
-		if rawGrain.Coarse > 0 {
-			coarseRatio := encodedGrain.Coarse / rawGrain.Coarse
-			stats.coarse = append(stats.coarse, coarseRatio)
-			line += fmt.Sprintf("   %5.2f/%5.2f %+5.0f%%", rawGrain.Coarse,
-				encodedGrain.Coarse, 100*(coarseRatio-1))
-		} else {
-			line += "                      "
-		}
-	}
-	if detail, err := detailAt(ctx, raw, encoded, at); err == nil {
-		stats.details = append(stats.details, detail)
-		line += fmt.Sprintf("   %.4f", detail)
-	} else if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	return line, nil
-}
-
-// summary is the report's closing lines: grain and detail on average.
-func (stats *spotStats) summary() string {
-	var text strings.Builder
-	if len(stats.fine) > 0 {
-		fmt.Fprintf(&text, "- grain: %s fine, %s coarse on average (%+.0f%% to %+.0f%% fine)\n",
-			signedPercent(mean(stats.fine)-1), signedPercent(mean(stats.coarse)-1),
-			100*(slicesMin(stats.fine)-1), 100*(slicesMax(stats.fine)-1))
-	}
-	if len(stats.details) > 0 {
-		fmt.Fprintf(&text, "- detail: %.4f on average, %.4f at worst\n",
-			mean(stats.details), slicesMin(stats.details))
-	}
-	return text.String()
 }
 
 // detailAt is the SSIM of the encode against the raw over 4 s at at,

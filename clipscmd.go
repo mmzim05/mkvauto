@@ -96,7 +96,7 @@ func tuneClip(ctx context.Context, file string) error {
 	if err := s.ApplyGrainTable(ctx, out, func(float64) {}); err != nil {
 		return err
 	}
-	text, err := profile.Report(ctx, file, out, &s, func(float64) {})
+	text, _, err := profile.Report(ctx, file, out, filepath.Dir(file), &s, func(float64) {})
 	if err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
+	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/report"
 	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/sysstats"
@@ -282,6 +283,17 @@ func (w *API) GetLogs(source string) []logs.Entry {
 // GetMovieLog returns the rip log saved with a ripped movie.
 func (w *API) GetMovieLog(id string) ([]string, error) {
 	return w.backend.GetMovieLog(id)
+}
+
+// GetQuality returns what the last check of a movie's encode against its
+// raw measured, or nil when there is none.
+func (w *API) GetQuality(id string) (*profile.Quality, error) {
+	return w.backend.GetQuality(id)
+}
+
+// MeasureQuality checks a movie's encode against its raw again.
+func (w *API) MeasureQuality(id string) error {
+	return w.backend.MeasureQuality(id)
 }
 
 // SetDriveMovie names the disc being ripped on a drive after a TMDB movie.

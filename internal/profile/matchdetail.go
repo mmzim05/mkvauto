@@ -55,6 +55,9 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 	if err != nil || len(spots) == 0 {
 		return err
 	}
+	for _, at := range spots {
+		settings.Spots = append(settings.Spots, Spot{At: at, Kind: "busy"})
+	}
 	trial := &detailTrial{handbrake: handbrake, dir: dir, settings: settings,
 		progress: progress}
 	if err := trial.cut(ctx, path, spots); err != nil {
