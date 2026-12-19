@@ -60,9 +60,10 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 		return err
 	}
 	defer func() { err = errors.Join(err, cleanup()) }()
-	start := settings.Quality
+	base := settings.Quality
+	start, warmWhy := warmStart(analysis, base)
 	plan := loop{Start: start,
-		Lowest: start - detailMaxDrop, Highest: math.Min(start+detailMaxRise, detailCeiling),
+		Lowest: base - detailMaxDrop, Highest: math.Min(base+detailMaxRise, detailCeiling),
 		Target: 1, Attempts: tuning.Attempts, MinGain: detailMinGain,
 		MinSaving: kneeSaving}
 	// Earlier films of this category came out this much bigger or smaller
@@ -75,6 +76,7 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 		return err
 	}
 	settings.Quality = best.X
+	settings.Reasons = append(settings.Reasons, warmWhy)
 	settings.Reasons = append(settings.Reasons, avoided...)
 	settings.Reasons = append(settings.Reasons,
 		trial.reason(start, best, trials, stop, rawTotal, tuning.MinSaving))

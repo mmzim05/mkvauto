@@ -89,6 +89,26 @@ func runClips(args []string) error {
 		}
 		fmt.Printf("detail lost: %.3f\n", loss)
 		return nil
+	case "warm":
+		// mkvauto clips warm: how near each film's final CRF the warm start
+		// (predicted from the other films) gets, against the rules' start.
+		table, err := profile.Warm()
+		if err != nil {
+			return err
+		}
+		if len(table.Films) == 0 {
+			fmt.Println("no films in the warm start table yet: run clips tune --update first")
+			return nil
+		}
+		fmt.Println("film\tfinal CRF\tpredicted\terror warm\terror cold\twarm?")
+		var warm, cold float64
+		for _, p := range table.LeaveOneOut() {
+			fmt.Printf("%s\t%g\t%g\t%.1f\t%.1f\t%v\n", p.Film, p.Final, p.Predicted, p.WarmError, p.ColdError, p.Warm)
+			warm, cold = warm+p.WarmError, cold+p.ColdError
+		}
+		n := float64(len(table.Films))
+		fmt.Printf("mean error: warm %.2f CRF, cold %.2f CRF over %d films\n", warm/n, cold/n, len(table.Films))
+		return nil
 	case "tune":
 		return tuneClips(ctx, args[1:])
 	}
@@ -116,6 +136,11 @@ func tuneClips(ctx context.Context, args []string) error {
 		default:
 			files = append(files, args[i])
 		}
+	}
+	if reason != "" {
+		// A baseline is written from searches that start where the rules do,
+		// not from a prediction made from the baseline's own films.
+		os.Setenv("MKVAUTO_COLD_START", "1")
 	}
 	if len(files) == 0 {
 		files, _ = filepath.Glob(filepath.Join(profile.ClipsDir(), "*.mkv"))
@@ -152,7 +177,17 @@ func judgeBaseline(results map[string]profile.FilmResult, check bool, reason str
 		if err := profile.SaveBaseline(path, results, reason); err != nil {
 			return err
 		}
-		fmt.Printf("baseline written to %s; add its entry to docs/tuning-history.md: %s\n", path, reason)
+		outcomes := map[string]profile.Outcome{}
+		for film, r := range results {
+			if r.Outcome != nil {
+				outcomes[film] = *r.Outcome
+			}
+		}
+		if err := profile.SaveWarmTable(filepath.Join(root, profile.WarmStartFile), outcomes); err != nil {
+			return err
+		}
+		fmt.Printf("baseline written to %s and the warm start table to %s; add its entry to docs/tuning-history.md: %s\n",
+			path, profile.WarmStartFile, reason)
 		return nil
 	}
 	if !check {
@@ -209,6 +244,7 @@ func tuneClip(ctx context.Context, file string) (profile.FilmResult, error) {
 		return profile.FilmResult{}, err
 	}
 	s := profile.Select(a)
+	base := s.Quality
 	if err := profile.MatchDetail(ctx, handbrake, file, a, &s, profile.Tuning{},
 		func(string, float64) {}); err != nil {
 		s.Reasons = append(s.Reasons, "detail matching failed ("+err.Error()+")")
@@ -248,6 +284,8 @@ func tuneClip(ctx context.Context, file string) (profile.FilmResult, error) {
 	rawInfo, _ := os.Stat(file)
 	encInfo, _ := os.Stat(out)
 	result := profile.ResultOf(&s, quality)
+	result.Outcome = &profile.Outcome{Features: profile.FeaturesOf(a), BaseCRF: base,
+		CRF: s.Quality, Trials: result.Trials}
 	if rawInfo != nil && encInfo != nil && rawInfo.Size() > 0 {
 		result.SizePercent = 100 * float64(encInfo.Size()) / float64(rawInfo.Size())
 	}

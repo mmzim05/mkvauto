@@ -35,6 +35,8 @@ type FilmResult struct {
 	// Verdicts count what the owner said about the film's sections
 	// (verdict.go): fine, little-soft, soft, banding, other.
 	Verdicts map[string]int `json:"verdicts,omitempty"`
+	// Outcome is what the warm start learns from this film (warmstart.go).
+	Outcome *Outcome `json:"outcome,omitempty"`
 }
 
 // Baseline is the saved results.
