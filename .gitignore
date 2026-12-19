@@ -11,3 +11,6 @@ build/bin/
 .env
 .playwright-mcp/
 frontend/wailsjs/
+
+# Encoder test clips (#106): film samples, never in git
+/testclips/
