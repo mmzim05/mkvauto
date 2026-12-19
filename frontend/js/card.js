@@ -65,7 +65,7 @@ export function mediaCard({
       artwork
         ? `<img class="card-cover"
       src="${artworkURL(artwork, 'cover', archive)}"
-      alt="" width="60" height="90">`
+      alt="" width="60" height="90" loading="lazy" decoding="async">`
         : ''
     }
     <div class="card-tags">${

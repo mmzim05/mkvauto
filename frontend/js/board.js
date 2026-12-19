@@ -215,6 +215,7 @@ export function renderBoard() {
     renderArchive(board);
     return;
   }
+  archiveShown = ''; // the board holds something else now
   const all = boardEntries(view.mode === 'kanban');
   const entries = all.filter(e => shown(e.stage));
   setBoardTitle(`MOVIES (${entries.length})`);
@@ -289,8 +290,23 @@ export const ARCHIVE_SORTS = {
 };
 // renderArchive shows the target drive's movies as cards without stage
 // tabs; a click changes a movie's title and artwork.
+//
+// The page is redrawn by every progress event of a rip or an encode, and a
+// list of hundreds of movies took long enough to drop frames while it was
+// scrolled: it is built again only when what it shows changed
+// (archiveShown), not on events that are about something else.
 export function renderArchive(board) {
   document.getElementById('board-legend').replaceChildren();
+  const shown = [
+    archiveVersion,
+    view.sort,
+    view.size,
+    state.artworkRev,
+    state.archiveStatus.dir,
+    state.archiveError
+  ].join('|');
+  if (shown === archiveShown) return;
+  archiveShown = shown;
   board.className = `card-grid board-archive size-${view.size}`;
   const message = !state.archiveStatus.dir
     ? 'No target drive is set: set it in its card at the bottom left.'
@@ -338,6 +354,11 @@ export function renderArchive(board) {
   );
 }
 export let archiveRequest = 0;
+// archiveShown says what the board's archive cards were built from; ''
+// when the board holds something else.
+let archiveShown = '';
+// archiveVersion counts the lists of movies the page got.
+let archiveVersion = 0;
 export async function refreshArchiveMovies() {
   const request = ++archiveRequest;
   let movies = [];
@@ -350,6 +371,7 @@ export async function refreshArchiveMovies() {
   if (request !== archiveRequest) return; // a newer answer is coming
   state.archiveMovies = movies;
   state.archiveError = error;
+  archiveVersion++;
   scheduleBoard();
 }
 // ---- Queue order: drag waiting movies to where they should go ----

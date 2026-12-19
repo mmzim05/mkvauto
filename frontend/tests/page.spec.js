@@ -257,3 +257,44 @@ test('an extra is named with its film and a movie shows its extras', async ({
   await expect(page.getByText('Heat (1995) · Making of')).toBeVisible();
   await expect(page.getByText('2 extras', { exact: true })).toBeVisible();
 });
+
+test('progress events do not rebuild the target drive cards', async ({
+  page,
+  backend
+}) => {
+  const movies = Array.from({ length: 50 }, (_, i) => ({
+    id: `Movie ${i} (2000)`,
+    movie_title: `Movie ${i} (2000)`,
+    artwork: `Movie ${i} (2000)`,
+    added_at: '2026-01-01T00:00:00Z'
+  }));
+  await backend.start({
+    GetArchiveStatus: { dir: '/target', tasks: [] },
+    GetArchive: movies
+  });
+  await page.getByRole('tab', { name: 'Target drive' }).click();
+  await expect(page.locator('.board-archive .drive-card')).toHaveCount(50);
+  await page.waitForTimeout(500); // the page settles
+  await page.evaluate(() => {
+    window.__changes = 0;
+    new MutationObserver(list => (window.__changes += list.length)).observe(
+      document.getElementById('board'),
+      { subtree: true, childList: true, attributes: true, characterData: true }
+    );
+    for (let n = 0; n < 20; n++) {
+      window.__emit('rip:progress', {
+        driveID: '/dev/sr0',
+        progress: n,
+        currentTitle: 1,
+        totalTitles: 1
+      });
+    }
+  });
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.__changes)).toBe(0);
+
+  // A changed list does draw again.
+  await backend.set('GetArchive', movies.slice(1));
+  await page.evaluate(() => window.__emit('archive:changed', {}));
+  await expect(page.locator('.board-archive .drive-card')).toHaveCount(49);
+});
