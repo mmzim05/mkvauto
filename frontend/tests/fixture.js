@@ -17,6 +17,7 @@ const defaults = {
   GetWhenDone: '',
   HasKeyDB: true,
   GetUpdate: {},
+  GetKnowledgeSummary: { findings: 0, bad: 0, good: 0 },
   SystemCheck: [],
   GetLogs: []
 };

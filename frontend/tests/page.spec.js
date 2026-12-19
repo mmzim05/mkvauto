@@ -468,11 +468,15 @@ test('the encoder tuning settings show their defaults, save in stored units and 
   backend
 }) => {
   await backend.start({
-    GetConfig: { rawDir: '/raw', encodedDir: '/lib', tuningDetailLoss: 0.03 }
+    GetConfig: { rawDir: '/raw', encodedDir: '/lib', tuningDetailLoss: 0.03 },
+    GetKnowledgeSummary: { findings: 9, bad: 4, good: 5 }
   });
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('tab', { name: 'Encoding' }).click();
   await expect(page.getByLabel('Encoder tuning spots')).toBeVisible();
+  await expect(page.locator('#tuning-ledger')).toContainText('9 findings (4 known bad');
+  await expect(page.locator('#setting-tuningCapHours')).toHaveValue('6');
+  await expect(page.locator('#setting-tuningTargetHours')).toHaveValue('4');
   // Unset values show the defaults; a stored one shows in percent.
   await expect(page.locator('#setting-tuningMinSaving')).toHaveValue('35');
   await expect(page.locator('#setting-tuningVMAFMean')).toHaveValue('96');

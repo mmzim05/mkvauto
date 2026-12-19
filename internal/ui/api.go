@@ -60,6 +60,31 @@ func SetQuit(w *API, quit func()) {
 	w.backend.SetQuit(quit)
 }
 
+// KnowledgeSummary is how much the knowledge ledger of the encoder tuning
+// holds: findings measured bad (never tried again) and good.
+type KnowledgeSummary struct {
+	Findings int `json:"findings"`
+	Bad      int `json:"bad"`
+	Good     int `json:"good"`
+}
+
+// GetKnowledgeSummary counts the findings of the encoder tuning's ledger.
+func (w *API) GetKnowledgeSummary() (KnowledgeSummary, error) {
+	k, err := profile.Ledger()
+	if err != nil {
+		return KnowledgeSummary{}, err
+	}
+	summary := KnowledgeSummary{Findings: len(k.Findings)}
+	for _, f := range k.Findings {
+		if f.Verdict == "bad" {
+			summary.Bad++
+		} else {
+			summary.Good++
+		}
+	}
+	return summary, nil
+}
+
 // GetUpdate returns what is known about a newer release.
 func (w *API) GetUpdate() app.UpdateState {
 	return w.backend.GetUpdate()

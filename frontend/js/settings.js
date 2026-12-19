@@ -97,6 +97,7 @@ export function openSettingsModal() {
     c.subtitleOCR ?? true;
   renderTuningFields();
   fillTuning(c);
+  showLedger();
   document.getElementById('setting-clips-dir').value = c.clipsDir || '';
   document.getElementById('setting-tuning-spots').value = c.tuningSpots || 8;
   document.getElementById('setting-tuning-passes').value =
@@ -329,6 +330,19 @@ export function renderTuningFields() {
   document
     .getElementById('btn-tuning-reset')
     .addEventListener('click', () => fillTuning({}));
+}
+
+// showLedger says how much the tuning's knowledge ledger holds: what it
+// knows is bad is never tried again.
+function showLedger() {
+  const line = document.getElementById('tuning-ledger');
+  go()
+    ?.GetKnowledgeSummary?.()
+    .then((k) => {
+      if (!line || !k) return;
+      line.textContent = `Knowledge ledger: ${k.findings} findings (${k.bad} known bad, never tried again; ${k.good} known good).`;
+    })
+    .catch(() => {});
 }
 
 // fillTuning shows the stored values (defaults for the unset ones).
