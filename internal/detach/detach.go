@@ -41,6 +41,13 @@ const runScript = `"$@" >"$DETACH_LOG" 2>&1 </dev/null; echo $? >"$DETACH_EXIT"`
 // Start starts name with args in a session of its own; its output goes to
 // log and its exit code to exit (both removed first).
 func Start(log, exit, name string, args ...string) (*Job, error) {
+	return StartHolding(nil, log, exit, name, args...)
+}
+
+// StartHolding is Start with files the program inherits and keeps open
+// for as long as it runs: a lock on a drive that must outlive this
+// process. Nothing else is inherited.
+func StartHolding(held []*os.File, log, exit, name string, args ...string) (*Job, error) {
 	for _, path := range []string{log, exit} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -49,6 +56,7 @@ func Start(log, exit, name string, args ...string) (*Job, error) {
 	cmd := exec.Command("sh", append([]string{"-c", runScript, "mkvauto-job", name}, args...)...)
 	cmd.Env = append(os.Environ(), "DETACH_LOG="+log, "DETACH_EXIT="+exit)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.ExtraFiles = held
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", name, err)
 	}

@@ -106,6 +106,7 @@ func ripApp(t *testing.T, ripper ripper) (*App, func() []string) {
 // folder is the next session.
 func ripAppIn(t *testing.T, dir string, ripper ripper) (*App, func() []string) {
 	t.Helper()
+	t.Setenv("MKVAUTO_LOCK_DIR", filepath.Join(dir, "locks"))
 	a, events := recordingApp()
 	a.settings = config.NewStore(&config.Config{
 		EncodedDir: filepath.Join(dir, "lib"),

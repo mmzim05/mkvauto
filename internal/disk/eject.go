@@ -36,7 +36,7 @@ func Eject(devicePath string) error {
 
 // ejectViaIoctl uses ioctl system call to eject the disc
 func ejectViaIoctl(devicePath string) error {
-	fd, err := syscall.Open(devicePath, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+	fd, err := openDevice(devicePath)
 	if err != nil {
 		return fmt.Errorf("failed to open device: %w", err)
 	}

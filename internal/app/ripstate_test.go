@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -153,4 +154,52 @@ func TestTheRipIsRecordedWithTheMovieItIsNamedAfterAtRestart(t *testing.T) {
 	if _, err := a.jobs().Load(ripKind, "none-sr9"); err == nil {
 		t.Fatal("a finished rip leaves its record")
 	}
+}
+
+func TestASecondInstanceLeavesADriveAnotherOneIsReadingAlone(t *testing.T) {
+	first := &fakeRipper{scan: heat(), exitDir: t.TempDir(), hold: make(chan struct{}),
+		started: make(chan struct{})}
+	a, _ := ripAppIn(t, t.TempDir(), first)
+	locks := t.TempDir() // both instances look for locks in the same place
+	t.Setenv("MKVAUTO_LOCK_DIR", locks)
+	wait := startRip(a)
+	<-first.started // the first instance is ripping
+
+	// Another instance (another HOME, same machine) is handed the same drive.
+	second := &fakeRipper{scan: heat(), exitDir: t.TempDir()}
+	b, events := ripAppIn(t, t.TempDir(), second)
+	t.Setenv("MKVAUTO_LOCK_DIR", locks)
+	rip(t, b)
+	if len(second.ripped) != 0 || len(b.queue.GetAll()) != 0 {
+		t.Fatalf("the second instance ripped %v and queued %d", second.ripped, len(b.queue.GetAll()))
+	}
+	if !slices.Contains(events(), "error") {
+		t.Errorf("events %v; want the drive card told it is in use", events())
+	}
+	close(first.hold)
+	wait()
+
+	// Once the first is done the drive is free again.
+	third := &fakeRipper{scan: heat(), exitDir: t.TempDir()}
+	c, _ := ripAppIn(t, t.TempDir(), third)
+	t.Setenv("MKVAUTO_LOCK_DIR", locks)
+	rip(t, c)
+	if len(third.ripped) != 1 {
+		t.Fatalf("the drive stayed locked after the first rip: ripped %v", third.ripped)
+	}
+}
+
+func TestARecoveryOfferFreesTheDriveForTheRecoveryTool(t *testing.T) {
+	t.Setenv("MKVAUTO_LOCK_DIR", t.TempDir())
+	fake := &fakeRipper{ripErr: &makemkv.ReadError{Count: 3, File: "00800.m2ts"}, scan: heat()}
+	a, _ := ripAppIn(t, t.TempDir(), fake)
+	rip(t, a)
+	if offer := a.offers["/dev/none-sr9"]; offer == nil {
+		t.Fatal("no recovery offered")
+	}
+	lock, err := disk.LockDrive("/dev/none-sr9")
+	if err != nil {
+		t.Fatalf("the recovery would find the drive taken: %v", err)
+	}
+	lock.Unlock()
 }

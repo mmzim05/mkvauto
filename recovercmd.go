@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/rescue"
 )
@@ -23,6 +24,12 @@ func runRecover(args []string) error {
 	if err != nil {
 		return err
 	}
+	// One program at a time reads a drive (internal/disk/lock.go).
+	lock, err := disk.LockDrive(plan.Device)
+	if err != nil {
+		return fmt.Errorf("recover %s: %w", plan.Device, err)
+	}
+	defer lock.Unlock()
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -128,6 +128,9 @@ type RipRequest struct {
 	// Job is a rip an earlier session left running; it is followed, not
 	// started again.
 	Job *detach.Job
+	// Hold, when set, is a file (the drive's lock) the rip keeps open while
+	// it runs, so the lock outlives this session.
+	Hold *os.File
 	// Started is told of the job once makemkvcon runs, to record it.
 	Started func(*detach.Job) error
 }
@@ -152,7 +155,11 @@ func (c *Client) RipTitle(ctx context.Context, req RipRequest,
 
 // startRip starts makemkvcon on the title and reports the job.
 func (c *Client) startRip(req RipRequest) (*detach.Job, error) {
-	job, err := detach.Start(req.Log, req.Exit, c.binaryPath, "--noscan", "-r",
+	var held []*os.File
+	if req.Hold != nil {
+		held = []*os.File{req.Hold}
+	}
+	job, err := detach.StartHolding(held, req.Log, req.Exit, c.binaryPath, "--noscan", "-r",
 		"--progress=-stdout", "mkv", "dev:"+req.Device,
 		fmt.Sprintf("%d", req.Title), req.OutputDir)
 	if err != nil {

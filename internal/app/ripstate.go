@@ -107,10 +107,19 @@ func (r *discRip) rip(index int, title makemkv.Title, adopt *detach.Job,
 	if adopt != nil {
 		r.current.set(adopt, r.state(index))
 	}
+	var hold *os.File
+	if adopt == nil {
+		// A new makemkvcon keeps the drive's lock for as long as it runs,
+		// restart or not.
+		if err := r.holdDrive(); err != nil {
+			return err
+		}
+		hold = r.drive.File()
+	}
 	r.following.Store(true)
 	err = r.app.ripper.RipTitle(r.ctx, makemkv.RipRequest{
 		Device: r.disc.Device, Title: title.ID, OutputDir: r.staging,
-		Log: log, Exit: exit, Job: adopt,
+		Log: log, Exit: exit, Job: adopt, Hold: hold,
 		Started: func(job *detach.Job) error { return r.record(job, index) },
 	}, progressCh, logCh)
 	r.following.Store(false)
@@ -280,5 +289,6 @@ func (r *discRip) resume(index int, job *detach.Job) {
 		"discName": r.scan.DiscName, "discType": r.disc.DiscType.String()})
 	r.log("Following the rip of %s that the last session left running", r.scan.DiscName)
 	defer r.endMovie()
+	defer r.releaseDrive()
 	r.ripAndFinish(index, job)
 }

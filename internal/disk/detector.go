@@ -96,7 +96,7 @@ func (d *Detector) Start(ctx context.Context) <-chan DetectedDisc {
 // checkDriveStatus uses ioctl to check if a disc is present
 func (d *Detector) checkDriveStatus() (int, error) {
 	// Open the device
-	fd, err := syscall.Open(d.devicePath, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+	fd, err := openDevice(d.devicePath)
 	if err != nil {
 		return CDS_NO_INFO, err
 	}

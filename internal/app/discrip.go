@@ -62,6 +62,10 @@ type discRip struct {
 	// following is set while makemkvcon rips a title and this session only
 	// watches it: an update restart may then take it over (busyNow).
 	following atomic.Bool
+	// drive is the lock on this disc's drive (disk.LockDrive), held from the
+	// scan to the end of the disc's work; nil for a rip an earlier session
+	// left running, which holds it itself until it ends.
+	drive *disk.DriveLock
 	// detached is set once this session leaves makemkvcon ripping: the
 	// staging folder is the next session's.
 	detached bool
@@ -133,6 +137,10 @@ func (r *discRip) log(format string, args ...interface{}) {
 // false.
 func (r *discRip) run() {
 	r.app.emit("disc:detected", map[string]interface{}{"driveID": r.disc.Device})
+	if !r.claimDrive() {
+		return
+	}
+	defer r.releaseDrive()
 	if !r.scanDisc() {
 		return
 	}
@@ -176,6 +184,59 @@ func (r *discRip) ripAndFinish(from int, adopt *detach.Job) {
 	if !r.keepDisc {
 		r.app.ejectDisc(r.disc.Device)
 	}
+}
+
+// foreignReaders are programs that have a drive open without reading the
+// disc: an encode an older version started inherited the handle.
+var foreignReaders = map[string]bool{"HandBrakeCLI": true, "sh": true}
+
+// claimDrive takes the drive's lock, or tells the user why the disc is
+// left alone: another mkvauto (another HOME, a test instance, the recovery
+// tool) has the drive, or another program has it open. It never waits.
+func (r *discRip) claimDrive() bool {
+	lock, err := disk.LockDrive(r.disc.Device)
+	if err != nil {
+		r.fail("In use by another mkvauto: " + r.disc.Device +
+			" is being read by another copy of the program; it is left alone")
+		return false
+	}
+	for _, holder := range disk.HeldBy(r.disc.Device) {
+		if !foreignReaders[holder.Name] {
+			lock.Unlock()
+			r.fail(fmt.Sprintf("In use by %s (pid %d): %s is left alone until it lets go",
+				holder.Name, holder.PID, r.disc.Device))
+			return false
+		}
+	}
+	r.drive = lock
+	return true
+}
+
+// holdDrive makes sure this disc holds its drive's lock before a new rip
+// starts: a rip adopted after a restart did not take it, the program
+// that ran before holds it until it ends, which takes a moment.
+func (r *discRip) holdDrive() error {
+	if r.drive != nil {
+		return nil
+	}
+	var err error
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		if r.drive, err = disk.LockDrive(r.disc.Device); err == nil {
+			return nil
+		}
+		select {
+		case <-r.ctx.Done():
+			return r.ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("the drive %s is not free: %w", r.disc.Device, err)
+}
+
+// releaseDrive gives the drive's lock up.
+func (r *discRip) releaseDrive() {
+	r.drive.Unlock()
+	r.drive = nil
 }
 
 // scanDisc reads the disc's titles. Scans run one at a time.
@@ -468,6 +529,8 @@ func (r *discRip) offerRecovery(title makemkv.Title, unreadable *makemkv.ReadErr
 		return
 	}
 	match := r.movie.await(r.ctx)
+	// The recovery reads the drive itself: it must find it free.
+	r.releaseDrive()
 	r.app.offerRecovery(&RecoveryRecord{
 		Device:     r.disc.Device,
 		DiscName:   r.scan.DiscName,
