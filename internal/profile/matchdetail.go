@@ -279,7 +279,7 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 	var frames []float64
 	var size int64
 	for index, clip := range trial.clips {
-		trial.progress(fmt.Sprintf("Trying quality %g on detail spot %d of %d",
+		trial.progress(fmt.Sprintf("Encoder tuning: trying CRF %g on spot %d of %d",
 			quality, index+1, len(trial.clips)),
 			0.1+0.9*float64(trial.tries*len(trial.clips)+index)/float64(trial.attempts*len(trial.clips)))
 		out := filepath.Join(trial.dir, fmt.Sprintf("detail-%d-q%g.mkv", index, quality))

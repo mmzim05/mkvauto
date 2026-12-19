@@ -504,7 +504,7 @@ func (trial *grainTrial) tuneTable(ctx context.Context, grav1synth, table,
 			return "", best, passes, err
 		}
 		fits, err := trial.tryScales(ctx, grav1synth, table, scales,
-			fmt.Sprintf("Grain tuning pass %d of %d", pass, trial.tuning.Passes))
+			fmt.Sprintf("Encoder tuning, grain pass %d of %d", pass, trial.tuning.Passes))
 		if err != nil {
 			return "", best, passes, err
 		}
@@ -533,7 +533,7 @@ func (trial *grainTrial) tuneTable(ctx context.Context, grav1synth, table,
 	shaped := shapeGrainTable(tuned, factors)
 	trial.total += len(trial.clips)
 	fits, err := trial.tryScales(ctx, grav1synth, shaped, []float64{1},
-		"Grain tuning: shaping by brightness")
+		"Encoder tuning, grain: shaping by brightness")
 	if err != nil {
 		return "", best, passes, err
 	}
@@ -554,7 +554,7 @@ func (trial *grainTrial) denoiseNew(ctx context.Context, pass int, options strin
 			trial.done++
 			continue
 		}
-		trial.at(fmt.Sprintf("Grain tuning pass %d: encoding new spot %d",
+		trial.at(fmt.Sprintf("Encoder tuning, grain pass %d: encoding new spot %d",
 			pass, index+1), 1)
 		clip.denoised = filepath.Join(trial.dir,
 			fmt.Sprintf("denoised-spot-%d.mkv", trial.nextClip()))
@@ -629,7 +629,7 @@ func (trial *grainTrial) swapSpots(ctx context.Context, pass int) error {
 	keep := max(1, int(math.Round(tuningKeep*float64(len(trial.clips)))))
 	kept := trial.clips[:keep]
 	for len(kept) < len(trial.clips) {
-		trial.at(fmt.Sprintf("Grain tuning pass %d: cutting a new spot", pass+1), 0)
+		trial.at(fmt.Sprintf("Encoder tuning, grain pass %d: cutting a new spot", pass+1), 0)
 		clip, ok, err := trial.randomClip(ctx)
 		if err != nil {
 			return err
@@ -682,7 +682,7 @@ func (trial *grainTrial) matchSynthesis(ctx context.Context) (grainFit, error) {
 	passes := trial.tuning.Passes + synthesisExtraPasses
 	trial.total = trial.done + passes
 	for pass := 1; pass <= passes; pass++ {
-		trial.at(fmt.Sprintf("Matching encoder grain: pass %d of %d, film-grain %d",
+		trial.at(fmt.Sprintf("Encoder tuning, encoder grain: pass %d of %d, film-grain %d",
 			pass, passes, level), 1)
 		fit := grainFit{scale: float64(level)}
 		options := joinOptions(trial.base, grainOptions(level, false))
