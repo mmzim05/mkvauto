@@ -46,3 +46,62 @@ came out at 55% of the raw although the detail check lost 0%: the CRF search onl
 ever went down. Verdict: the CRF search must be able to go up (#105).
 Ledger: `svt-av1-crf23-31-animation` (good, animation).
 Issue #96, #105.
+
+## 2026-12-18: per-chunk CRF, av1an (#116, desk research, no encodes)
+
+Question: split the film into chunks of 30 to 90 s at scene changes and give each
+chunk its own CRF aimed at the same target, instead of one CRF for the film.
+Nothing was encoded for this entry: the machine is at its load cap, so it is
+reasoning from how the tools work, and the test below is what would settle it.
+
+Finding scenes: the chunks need not be exact scenes. `internal/profile/scenes.go`
+already finds scene cuts for the clip selector; ffmpeg `select='gt(scene,x)'` and
+av1an's own detector (PySceneDetect or av-scenechange; their cuts differ) are the
+alternatives. Cut at the strongest cut nearest each 30 to 90 s mark.
+
+What per-chunk CRF buys: SVT-AV1 already spends bits unevenly inside one encode:
+adaptive quantization and variance boost lower the quantizer in flat, dark and
+low-contrast areas and raise it in busy ones, and the rate model is CRF (capped
+quality), so an easy scene already comes out small. A per-chunk CRF adds a second
+layer on top. It helps where the floors, not the encoder's own model, decide:
+chunks whose VMAF 1% low or banding floor needs a lower CRF than the film's mean,
+and long easy stretches the one-CRF search kept low only because a short hard
+stretch needed it. Expected gain: a few percent of size at equal floors on films
+with a wide spread of difficulty (the #109 sampling already measures that spread:
+easy, typical, hard thirds); about nothing on even films and on animation, where
+the spread is small. These are estimates, not measurements.
+
+Costs and interactions:
+- Chunk joins: every chunk starts on a keyframe. SVT-AV1 already inserts keyframes
+  at scene changes, so cuts at scene changes cost nothing extra; cuts forced inside
+  a scene cost one extra intra frame and a visible quality step if CRFs differ much.
+  Limit the CRF difference between neighbouring chunks (about 3) to keep steps
+  invisible.
+- Film grain: the grain table (grav1synth, `internal/tools`) is per frame range and
+  already carries a scale per scene, so chunks can use the film's one table by
+  timestamp; the table's times must be shifted to each chunk's start and the chunks
+  must be encoded without a table and joined, or with `--fgs-table` per chunk. Either
+  way the table has to be cut per chunk: this is the part with real work and risk.
+- Time: per-chunk tuning means trial encodes per chunk. With the #115 budget (hard
+  cap 6 h, target 4 h) there is room only if trials stay at 2 or 3 per chunk and
+  use the warm start (#114) and the parallel runner seam (#115). Chunks can encode in
+  parallel on one machine or on workers, which is the main practical benefit of
+  av1an: lower wall time, not size.
+- av1an itself: it brings chunking, joining, a per-scene target quality (VMAF in
+  a 85 to 97 range; per frame for SVT-AV1 only) and worker parallelism. Its target
+  quality uses VMAF alone, not our floors (1% low, detail, CAMBI, softness) or the
+  ledger, and not the grain table. Using it would hand the decision to a model
+  that lacks our floors; copying only its chunk and join approach (ffmpeg concat of
+  keyframe-aligned chunks) is much less code than the dependency.
+
+Verdict: NO-GO for now on per-chunk CRF as a size feature; GO for a measurement
+first. The one CRF per film already follows SVT-AV1's own variance handling, the
+floors are judged on difficulty-weighted places (#109), and the grain table makes
+chunking the riskiest part. Test that would change the verdict (about 1 h of CPU,
+with the saved clips, each 10 sections of 15 s treated as a chunk): per film,
+find the CRF per section that just meets the film's floors (the #105 loop on one
+section), encode once with each section's CRF and once with the film CRF, compare
+size and floors. If the per-section CRFs save at least 5% at equal floors on live
+action, build chunking with our own scene cuts and the existing loop, without av1an;
+otherwise stay with one CRF. Owner decision on #95.
+Issue #116.
