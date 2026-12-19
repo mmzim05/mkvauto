@@ -105,3 +105,34 @@ size and floors. If the per-section CRFs save at least 5% at equal floors on liv
 action, build chunking with our own scene cuts and the existing loop, without av1an;
 otherwise stay with one CRF. Owner decision on #95.
 Issue #116.
+
+## 2026-12-19: selector floors against ab-av1, five test clips (#108, #105, #110)
+
+Run: `scripts/encode-tuning/shire-run.sh` on the five test clips (SVT-AV1, 10-bit,
+cores 0-7). ab-av1 `crf-search` aims at VMAF 96 on the mean (its default
+sample encodes); `mkvauto clips curve` is the selector's own trial score at a run of
+CRFs, whose last CRF with every floor met (score at most 1) is the one the loop would
+keep. Saving is against the clip. Full tables: `~/mkvauto-tuning-results/` (kept).
+
+| film | ab-av1 CRF (VMAF 96) | ab-av1 predicted size | selector: last CRF within the floors | binding floor there | saving |
+|---|---|---|---|---|---|
+| Charlie Brown (animation, heavy grain) | 30 | 11% | 27 (31 fails) | VMAF mean | 38% |
+| Home Alone 2 (live action, grain) | none found (16.5 still 95.9) | 102% at 16.5 | 27 | VMAF mean | 3% |
+| Robin Hood (live action, grain) | 13.25 | 56% | 25 | VMAF 1% low | 53% |
+| Taken (live action, dark, grain) | 15.75 | 55% | 29 | VMAF mean | 35% |
+| The Grinch (animation, light grain) | 36.25 | 3% | none: detail loss 4.8% already at CRF 20 | detail loss | n/a |
+
+Reading: for live action the selector keeps a CRF 10 to 14 higher than ab-av1's
+VMAF-96 point, because ab-av1 judges the grain-stripped encode against the grainy
+source and so pays for grain the viewer does not need; the selector's detail check
+discounts that. On animation they agree on direction (a high CRF) but the Grinch clip
+fails the detail floor at every CRF tried, so the floor, not the CRF, is wrong for it
+(open: the clip's flat CG may make the detail measure read noise; needs a look at the
+frames and a verdict from the owner via #111). Home Alone 2 is the opposite: the saving
+at the floor is only 3% because the clip is mostly grain at its source bitrate, and
+ab-av1 cannot reach VMAF 96 either, so a saving goal below 10% should stop the search
+early, not search further (#105). XPSNR (column `xpsnr` in the curve) falls 0.5 to 0.6 dB
+per 2 CRF on Robin Hood and tracks VMAF mean; it is reported, not yet a floor (#110).
+Not done: the encode time of each tool and the Robin Hood soft-versus-clean frame
+comparison with XPSNR (needs the owner's verdicts, #111).
+Issue #108, #105, #110.
