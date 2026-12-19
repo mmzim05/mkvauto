@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,27 +95,28 @@ func TestTheFinishOfAMovieWaitsForItsExtrasAndTheLastExtraStartsIt(t *testing.T)
 		}
 	}
 
-	// The film is encoded first: its report runs, the finish waits.
+	// The film is encoded first: its report runs, the finish waits (its test
+	// clips were queued when the disc was done).
 	a.queue.Complete(film.ID)
 	if err := os.WriteFile(a.lib().EncodedPath(id), []byte("encode"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.encodeFinished(film.ID)
-	if got := taskKinds(a, id); len(got) != 1 || got[0] != taskReport {
-		t.Fatalf("tasks after the film = %v; want the report only", got)
+	if got := taskKinds(a, id); !slices.Equal(got, []string{taskClips, taskReport}) {
+		t.Fatalf("tasks after the film = %v; want the clips and the report only", got)
 	}
 
 	// An extra that is not the last one changes nothing.
 	a.queue.Complete(extras[0].ID)
 	a.encodeFinished(extras[0].ID)
-	if got := taskKinds(a, id); len(got) != 1 {
+	if got := taskKinds(a, id); len(got) != 2 {
 		t.Fatalf("tasks after the first extra = %v", got)
 	}
 
 	// The last extra starts the finish.
 	a.queue.Complete(extras[1].ID)
 	a.encodeFinished(extras[1].ID)
-	if got := taskKinds(a, id); len(got) != 2 || got[1] != taskFinish {
+	if got := taskKinds(a, id); len(got) != 3 || got[2] != taskFinish {
 		t.Fatalf("tasks after the last extra = %v; want the finish too", got)
 	}
 }

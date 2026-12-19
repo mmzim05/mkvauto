@@ -32,6 +32,9 @@ type Config struct {
 	// too, so the window and every browser show the same app and workers.
 	// MKVAUTO_LISTEN wins over it.
 	WebListen string `mapstructure:"web_listen"`
+	// ClipsDir is where the encoder test clips of each film are kept (#106);
+	// "" is ~/.local/share/mkvauto/clips.
+	ClipsDir string `mapstructure:"clips_dir"`
 }
 
 // RecoveryConfig is how a damaged disc is recovered (internal/rescue).
@@ -341,6 +344,8 @@ type AllSettings struct {
 	VisionURL            string   `json:"visionURL"`
 	VisionModel          string   `json:"visionModel"`
 	VisionAPIKey         string   `json:"visionAPIKey"`
+	// ClipsDir is where the encoder test clips are kept.
+	ClipsDir string `json:"clipsDir"`
 	// Encoder tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`
@@ -432,6 +437,7 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("subtitles.vision_url", s.VisionURL)
 	v.Set("subtitles.vision_model", s.VisionModel)
 	v.Set("subtitles.vision_api_key", s.VisionAPIKey)
+	v.Set("clips_dir", s.ClipsDir)
 	v.Set("handbrake.tuning.spots", s.TuningSpots)
 	v.Set("handbrake.tuning.passes", s.TuningPasses)
 	v.Set("handbrake.tuning.tolerance", s.TuningTolerance)

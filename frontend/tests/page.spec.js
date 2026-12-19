@@ -494,3 +494,24 @@ test('the encoder tuning settings show their defaults, save in stored units and 
   await expect(page.locator('#setting-tuningMinSaving')).toHaveValue('35');
   await expect(page.locator('#setting-tuningDetailLoss')).toHaveValue('2');
 });
+
+test('the test clips folder is a setting and a film shows it has its clips', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetConfig: { rawDir: '/raw', encodedDir: '/lib', clipsDir: '/project/testclips' },
+    GetRippedMovies: [
+      { id: 'Heat (1995)', path: '/lib/Heat/Heat - Raw.mkv', disc_type: 1, clips: true },
+      { id: 'Alien (1979)', path: '/lib/Alien/Alien - Raw.mkv', disc_type: 1 }
+    ]
+  });
+  await expect(page.locator('.card-tag', { hasText: 'Clips' })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Encoding' }).click();
+  await expect(page.locator('#setting-clips-dir')).toHaveValue('/project/testclips');
+  await page.locator('#setting-clips-dir').fill('/elsewhere');
+  await page.getByRole('button', { name: 'Save' }).click();
+  const [[saved]] = await backend.calls('UpdateAllSettings');
+  expect(saved.clipsDir).toBe('/elsewhere');
+});

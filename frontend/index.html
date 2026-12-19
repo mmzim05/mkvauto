@@ -607,6 +607,24 @@
                 />
               </div>
               <h4>Encoder tuning</h4>
+              <div class="setting-row">
+                <label class="setting-label" for="setting-clips-dir"
+                  >Test clips folder</label
+                >
+                <input
+                  type="text"
+                  id="setting-clips-dir"
+                  class="setting-path"
+                  placeholder="~/.local/share/mkvauto/clips"
+                />
+                <p class="setting-desc">
+                  Where each film's test clips are kept (ten 15 s sections of
+                  its raw rip, saved when the disc is done and before the raw
+                  is cleaned), apart from the library, to try the encoder
+                  settings on every film. Keep it out of any folder that is
+                  committed or scanned by Jellyfin.
+                </p>
+              </div>
               <p class="setting-desc">
                 Before each encode the encoder is tried on short clips of the
                 film; each trial steers the next CRF until the saving goal is

@@ -97,6 +97,7 @@ export function openSettingsModal() {
     c.subtitleOCR ?? true;
   renderTuningFields();
   fillTuning(c);
+  document.getElementById('setting-clips-dir').value = c.clipsDir || '';
   document.getElementById('setting-tuning-spots').value = c.tuningSpots || 8;
   document.getElementById('setting-tuning-passes').value =
     c.tuningPasses || 3;

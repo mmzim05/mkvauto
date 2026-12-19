@@ -47,6 +47,8 @@ type ConfigInfo struct {
 	VisionModel  string `json:"visionModel"`
 	VisionAPIKey string `json:"visionAPIKey"`
 
+	// ClipsDir is where the encoder test clips are kept.
+	ClipsDir string `json:"clipsDir"`
 	// Encoder tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`

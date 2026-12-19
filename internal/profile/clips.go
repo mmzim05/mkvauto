@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,10 +24,25 @@ const (
 	ClipSeconds = 15
 )
 
-// ClipsDir is where the test clips live: $MKVAUTO_CLIPS, else
-// $XDG_DATA_HOME/mkvauto/clips (~/.local/share/mkvauto/clips).
+// clipsDir is the folder the settings name (clips_dir); "" leaves the
+// default.
+var clipsDir atomic.Value
+
+// SetClipsDir sets where the test clips live, from the settings.
+func SetClipsDir(dir string) { clipsDir.Store(dir) }
+
+// ClipsDir is where the test clips live: the clips_dir setting, else
+// $MKVAUTO_CLIPS_DIR (or the older $MKVAUTO_CLIPS), else
+// $XDG_DATA_HOME/mkvauto/clips (~/.local/share/mkvauto/clips). An
+// environment variable wins over the setting, so a test can point
+// elsewhere.
 func ClipsDir() string {
-	if dir := os.Getenv("MKVAUTO_CLIPS"); dir != "" {
+	for _, name := range []string{"MKVAUTO_CLIPS_DIR", "MKVAUTO_CLIPS"} {
+		if dir := os.Getenv(name); dir != "" {
+			return dir
+		}
+	}
+	if dir, _ := clipsDir.Load().(string); dir != "" {
 		return dir
 	}
 	base := os.Getenv("XDG_DATA_HOME")
@@ -47,7 +63,7 @@ func ClipsPath(name string) string {
 // SaveClips copies ClipSections sections of the raw rip src into dst, one
 // Matroska file. An existing dst is kept (reported false), so a film's
 // clips are cut once from its raw, whenever that runs.
-func SaveClips(ctx context.Context, src, dst string,
+func SaveClips(ctx context.Context, src, dst, category string,
 	step func(done float64)) (bool, error) {
 	if _, err := os.Stat(dst); err == nil {
 		return false, nil
@@ -88,5 +104,11 @@ func SaveClips(ctx context.Context, src, dst string,
 		os.Remove(tmp)
 		return false, fmt.Errorf("join the sections: %w", err)
 	}
-	return true, os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		return false, err
+	}
+	if err := WriteManifest(ctx, dst, src, category); err != nil {
+		return true, fmt.Errorf("clips saved, manifest not: %w", err)
+	}
+	return true, nil
 }

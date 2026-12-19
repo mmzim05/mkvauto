@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/profile"
 )
 
@@ -19,13 +20,14 @@ import (
 // change to the selector shows on every film worked on so far, not one).
 // MKVAUTO_CLIPS sets the clips folder, MKVAUTO_HANDBRAKE the HandBrakeCLI.
 func runClips(args []string) error {
+	useConfiguredClipsDir()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	switch args[0] {
 	case "save":
 		for _, file := range args[1:] {
 			dst := profile.ClipsPath(file)
-			saved, err := profile.SaveClips(ctx, file, dst, func(float64) {})
+			saved, err := profile.SaveClips(ctx, file, dst, "", func(float64) {})
 			if err != nil {
 				return fmt.Errorf("%s: %w", file, err)
 			}
@@ -36,6 +38,18 @@ func runClips(args []string) error {
 			}
 		}
 		return nil
+	case "manifest":
+		// mkvauto clips manifest CLIPS RAW [CATEGORY]: write the manifest
+		// of clips saved before manifests existed, from the raw they came
+		// from.
+		if len(args) < 3 {
+			return fmt.Errorf("usage: mkvauto clips manifest CLIPS RAW [CATEGORY]")
+		}
+		category := ""
+		if len(args) > 3 {
+			category = args[3]
+		}
+		return profile.WriteManifest(ctx, args[1], args[2], category)
 	case "detail":
 		// mkvauto clips detail SOURCE ENCODE: the detail the encode lost,
 		// on every 12th frame (frames paired by position).
@@ -63,7 +77,7 @@ func runClips(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: mkvauto clips save FILE... | tune [CLIP...]")
+	return fmt.Errorf("usage: mkvauto clips save FILE... | tune [CLIP...] | manifest CLIPS RAW [CATEGORY]")
 }
 
 // tuneClip selects settings for a clips file as for a movie, encodes it
@@ -113,4 +127,16 @@ func tail(s string) string {
 		return s[len(s)-300:]
 	}
 	return s
+}
+
+// useConfiguredClipsDir points the clips folder at the clips_dir setting
+// (an environment variable still wins, profile.ClipsDir).
+func useConfiguredClipsDir() {
+	path, err := configFile()
+	if err != nil {
+		return
+	}
+	if cfg, err := config.Load(path); err == nil {
+		profile.SetClipsDir(cfg.ClipsDir)
+	}
 }

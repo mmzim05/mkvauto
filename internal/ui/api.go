@@ -576,6 +576,7 @@ func (w *API) GetConfig() ConfigInfo {
 		VisionURL:            cfg.Subtitles.VisionURL,
 		VisionModel:          cfg.Subtitles.VisionModel,
 		VisionAPIKey:         cfg.Subtitles.VisionAPIKey,
+		ClipsDir:             cfg.ClipsDir,
 		TuningSpots:          cfg.HandBrake.Tuning.Spots,
 		TuningPasses:         cfg.HandBrake.Tuning.Passes,
 		TuningTolerance:      cfg.HandBrake.Tuning.Tolerance,

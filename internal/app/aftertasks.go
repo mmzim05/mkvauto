@@ -23,6 +23,7 @@ import (
 
 // Kinds of movie task.
 const (
+	taskClips  = "clips"  // after a rip: keep test clips of the raw
 	taskReport = "report" // after an encode: compare it with the raw (ReportFile)
 	taskFinish = "finish" // after an encode: delete_raw, then auto_send
 	taskClean  = "clean"  // check the encode, then delete the raw rip
@@ -125,6 +126,13 @@ func (a *App) movieOfSource(source string) (library.Movie, bool) {
 // runMovieTask does one task; the runner (internal/tasks) calls it.
 func (a *App) runMovieTask(ctx context.Context, task *tasks.Task) error {
 	switch task.Kind {
+	case taskClips:
+		movie, err := a.lib().Get(task.ID)
+		if err != nil {
+			return err
+		}
+		a.saveClips(ctx, task, movie)
+		return nil
 	case taskReport:
 		return a.writeReport(ctx, task)
 	case taskFinish:
@@ -183,15 +191,10 @@ func (a *App) cleanRaw(ctx context.Context, task *tasks.Task) error {
 	if err != nil {
 		return fmt.Errorf("the encode did not check out: %w", err)
 	}
-	// Keep test clips of the raw for tuning the profile selector; a failure
-	// to cut them never keeps the raw rip.
-	task.SetStep("Saving test clips", 0)
-	if saved, err := profile.SaveClips(ctx, movie.Path, profile.ClipsPath(movie.ID),
-		func(done float64) { task.SetStep("Saving test clips", 100*done) }); err != nil {
-		a.recordLog(logs.Infof("", "Test clips of %s not saved: %v", movie.ID, err))
-	} else if saved {
-		a.recordLog(logs.Infof("", "Saved test clips of %s in %s", movie.ID, profile.ClipsDir()))
-	}
+	// Keep test clips of the raw for tuning the profile selector (already
+	// done when the film was queued); a failure to cut them never keeps the
+	// raw rip.
+	a.saveClips(ctx, task, movie)
 	removed, err := a.lib().RemoveRaw(movie.ID)
 	if err != nil {
 		return err
@@ -202,6 +205,36 @@ func (a *App) cleanRaw(ctx context.Context, task *tasks.Task) error {
 		a.recordLog(logs.Infof("", "%s is now only on the target drive", movie.ID))
 	}
 	return nil
+}
+
+// saveClips cuts the film's test clips from its raw rip into the clips
+// folder (profile.ClipsDir) unless they are there already; failing is only
+// logged.
+func (a *App) saveClips(ctx context.Context, task *tasks.Task, movie library.Movie) {
+	if movie.Path == "" {
+		return
+	}
+	task.SetStep("Saving test clips", 0)
+	saved, err := profile.SaveClips(ctx, movie.Path, profile.ClipsPath(movie.ID),
+		a.categoryOf(movie.Path), func(done float64) { task.SetStep("Saving test clips", 100*done) })
+	switch {
+	case err != nil:
+		a.recordLog(logs.Infof("", "Test clips of %s not saved: %v", movie.ID, err))
+	case saved:
+		a.recordLog(logs.Infof("", "Saved test clips of %s in %s", movie.ID, profile.ClipsDir()))
+	}
+	a.emit("rips:update", map[string]interface{}{})
+}
+
+// categoryOf is the class the profile selector gave the movie with this
+// raw file ("HD, animation, heavy grain"), "" when it has none yet.
+func (a *App) categoryOf(source string) string {
+	for _, item := range a.queue.GetAll() {
+		if item.SourcePath == source && item.Settings != nil {
+			return item.Settings.Class
+		}
+	}
+	return ""
 }
 
 // sendDestination is the target drive folder the movie called id goes to:

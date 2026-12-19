@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,7 +60,27 @@ func TestMeasuringAgainNeedsTheRawAndTheEncode(t *testing.T) {
 	if err := a.MeasureQuality(id); err != nil {
 		t.Fatal(err)
 	}
-	if got := taskKinds(a, id); len(got) != 1 || got[0] != taskReport {
-		t.Fatalf("tasks = %v; want the check queued", got)
+	if got := taskKinds(a, id); !slices.Equal(got, []string{taskClips, taskReport}) {
+		t.Fatalf("tasks = %v; want the check queued after the clips", got)
+	}
+}
+
+func TestTheClipsOfAFilmAreKeptAtOnceAndTheRippedListSaysSo(t *testing.T) {
+	t.Setenv("MKVAUTO_CLIPS_DIR", t.TempDir())
+	a, _ := ripApp(t, &fakeRipper{scan: heat()})
+	rip(t, a)
+	movies, _ := a.GetRippedMovies()
+	if len(movies) != 1 || movies[0].Clips {
+		t.Fatalf("movies %+v; want one without clips yet", movies)
+	}
+	if got := taskKinds(a, movies[0].ID); !slices.Contains(got, taskClips) {
+		t.Fatalf("tasks = %v; want the clips queued when the disc is done", got)
+	}
+	if err := os.WriteFile(profile.ClipsPath(movies[0].ID), []byte("clips"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	movies, _ = a.GetRippedMovies()
+	if !movies[0].Clips {
+		t.Fatalf("movies %+v; want the clips noticed", movies)
 	}
 }

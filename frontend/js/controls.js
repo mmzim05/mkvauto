@@ -395,6 +395,7 @@ export function setupSettingsDialog() {
           (parseFloat(
             document.getElementById('setting-tuning-tolerance').value
           ) || 10) / 100,
+        clipsDir: document.getElementById('setting-clips-dir').value.trim(),
         ...tuningForm()
       };
       try {
@@ -434,6 +435,7 @@ export function setupSettingsDialog() {
           tuningSpots: s.tuningSpots,
           tuningPasses: s.tuningPasses,
           tuningTolerance: s.tuningTolerance,
+          clipsDir: s.clipsDir,
           ...tuningForm()
         };
         hideModal();

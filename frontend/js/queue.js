@@ -213,6 +213,13 @@ export function renderRipCard(rip) {
   if (status === 'Encoded' && rip.path) {
     tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
   }
+  if (rip.clips) {
+    tags.push({
+      text: 'Clips',
+      kind: 'clips',
+      title: 'Test clips of this film are saved for tuning the encoder'
+    });
+  }
   if (rip.extras?.length) {
     tags.push({
       text: rip.extras.length === 1 ? '1 extra' : `${rip.extras.length} extras`,

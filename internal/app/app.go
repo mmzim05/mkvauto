@@ -493,6 +493,8 @@ func (a *App) GetRippedMovies() ([]library.Movie, error) {
 	ripping := a.rippingFolders()
 	for i := range movies {
 		movies[i].Ripping = ripping[movies[i].ID]
+		_, err := os.Stat(profile.ClipsPath(movies[i].ID))
+		movies[i].Clips = err == nil
 	}
 	return movies, nil
 }
@@ -558,6 +560,7 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 		c.Subtitles = config.SubtitlesConfig{OCR: s.SubtitleOCR,
 			Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
 			VisionAPIKey: s.VisionAPIKey}
+		c.ClipsDir = s.ClipsDir
 		c.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
 			Passes: s.TuningPasses, Tolerance: s.TuningTolerance,
 			Attempts: s.TuningAttempts, VMAFMean: s.TuningVMAFMean,
@@ -565,6 +568,7 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 			DetailLoss: s.TuningDetailLoss, Softness: s.TuningSoftness,
 			MinSaving: s.TuningMinSaving}
 	})
+	profile.SetClipsDir(s.ClipsDir)
 	a.notifier = notify.NewMulti(
 		notify.NewDiscordWebhook(s.DiscordWebhook),
 		notify.NewNtfy(s.NtfyURL),

@@ -93,6 +93,7 @@ scripts/release.sh        Builds and publishes a release (gh)
 | `~/.mkvauto/jobs/<kind>-<ref>.json` | The job registry (`detach.Registry`): one record per detached process (`encode`, `upload`, `recovery`) so the next session follows it; the kind keeps what it needs in `data`. Older versions kept `encoding.json` and `upload.json`; they are imported at start |
 | `~/.mkvauto/upload-plan.json`, `upload-progress.json`, `upload.log`, `upload.exit` | The running upload: plan, progress, output, exit code |
 | `<worker dir>/worker.json` | On a worker: its server, token and current job |
+| `<clips_dir>/<film>.mkv`, `.json` | The encoder test clips of each film and their manifest (`clips_dir` in settings.json, default `~/.local/share/mkvauto/clips`, `<repo>/testclips/` on the development machine, git-ignored) |
 | `~/.MakeMKV/settings.conf` | MakeMKV license key (never in config.yaml) |
 
 ## Key Design Constraints
