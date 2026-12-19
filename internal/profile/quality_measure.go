@@ -34,12 +34,16 @@ func MeasureQuality(ctx context.Context, raw, encoded, dir string,
 		return nil, err
 	}
 	previous, _ := LoadQuality(dir)
+	var crop Crop
+	if settings != nil {
+		crop = settings.Crop
+	}
 	spots := sectionSpots(settings, previous, source.Duration)
 	quality := &Quality{Version: qualityVersion, Measured: time.Now(),
 		Duration: source.Duration}
 	for index, spot := range spots {
 		step(float64(index) / float64(len(spots)+2))
-		section, err := measureSection(ctx, raw, encoded, spot)
+		section, err := measureSection(ctx, raw, encoded, spot, crop)
 		if err != nil {
 			return nil, err
 		}
@@ -53,7 +57,7 @@ func MeasureQuality(ctx context.Context, raw, encoded, dir string,
 		return nil, err
 	}
 	step(float64(len(spots)+1) / float64(len(spots)+2))
-	if err := saveThumbs(ctx, raw, encoded, dir, quality); err != nil {
+	if err := saveThumbs(ctx, raw, encoded, dir, crop, quality); err != nil {
 		return nil, err
 	}
 	step(1)
@@ -62,9 +66,9 @@ func MeasureQuality(ctx context.Context, raw, encoded, dir string,
 
 // measureSection measures one place: the grain and the detail as the
 // report always did, and the picture scores frame by frame.
-func measureSection(ctx context.Context, raw, encoded string, spot Spot) (Section, error) {
+func measureSection(ctx context.Context, raw, encoded string, spot Spot, crop Crop) (Section, error) {
 	section := Section{At: spot.At, Seconds: sampleSeconds, Kind: spot.Kind}
-	rawGrain, _, rawErr := measureGrain(ctx, raw, spot.At, sampleSeconds, 2)
+	rawGrain, _, rawErr := measureGrainCropped(ctx, raw, spot.At, sampleSeconds, 2, crop)
 	encodedGrain, _, encodedErr := measureGrain(ctx, encoded, spot.At, sampleSeconds, 2)
 	if err := ctx.Err(); err != nil {
 		return section, err
@@ -74,12 +78,12 @@ func measureSection(ctx context.Context, raw, encoded string, spot Spot) (Sectio
 		section.RawFine, section.EncodedFine = rawGrain.Fine, encodedGrain.Fine
 		section.RawCoarse, section.EncodedCoarse = rawGrain.Coarse, encodedGrain.Coarse
 	}
-	if detail, err := detailAt(ctx, raw, encoded, spot.At); err == nil {
+	if detail, err := detailAt(ctx, raw, encoded, crop, spot.At); err == nil {
 		section.Detail, section.HasDetail = detail, true
 	} else if ctx.Err() != nil {
 		return section, ctx.Err()
 	}
-	scores, err := frameScores(ctx, raw, encoded, spot.At, sampleSeconds)
+	scores, err := frameScores(ctx, raw, encoded, crop, spot.At, sampleSeconds)
 	if err != nil {
 		return section, err
 	}
@@ -95,7 +99,7 @@ type scores struct{ vmaf, vmafMin, psnr, ssim float64 }
 // libvmaf (VMAF, PSNR of the luma, SSIM). Frames are paired by number, not
 // by time stamp: the two files' stamps drift and libvmaf would pair a
 // frame with its neighbour (VMAF 4 on those).
-func frameScores(ctx context.Context, raw, encoded string, at, seconds float64) (scores, error) {
+func frameScores(ctx context.Context, raw, encoded string, crop Crop, at, seconds float64) (scores, error) {
 	log, err := os.CreateTemp("", "mkvauto-vmaf-*.json")
 	if err != nil {
 		return scores{}, err
@@ -104,7 +108,7 @@ func frameScores(ctx context.Context, raw, encoded string, at, seconds float64) 
 	defer os.Remove(log.Name())
 	start, length := strconv.FormatFloat(at, 'f', 2, 64), strconv.FormatFloat(seconds, 'f', 2, 64)
 	graph := "[0:v]setpts=N/FRAME_RATE/TB,format=yuv420p10le[d];" +
-		"[1:v]setpts=N/FRAME_RATE/TB,format=yuv420p10le[r];" +
+		"[1:v]" + withCrop(crop, "setpts=N/FRAME_RATE/TB,format=yuv420p10le") + "[r];" +
 		"[d][r]libvmaf=model=version=vmaf_v0.6.1:feature=name=psnr|name=float_ssim:" +
 		"n_threads=4:log_fmt=json:log_path=" + log.Name()
 	if _, err := run(ctx, measureTimeout, "ffmpeg", "-hide_banner", "-nostats",
@@ -142,7 +146,7 @@ func readScores(path string) (scores, error) {
 // saveThumbs writes a picture for the worstThumbs sections with the lowest
 // VMAF: the raw frame and the encode's side by side, from the middle of
 // the section. The pictures of an earlier check are replaced.
-func saveThumbs(ctx context.Context, raw, encoded, dir string, quality *Quality) error {
+func saveThumbs(ctx context.Context, raw, encoded, dir string, crop Crop, quality *Quality) error {
 	folder := filepath.Join(dir, QualityThumbs)
 	if err := os.RemoveAll(folder); err != nil {
 		return err
@@ -167,8 +171,8 @@ func saveThumbs(ctx context.Context, raw, encoded, dir string, quality *Quality)
 		section := &quality.Sections[index]
 		name := fmt.Sprintf("section-%d.jpg", int(section.At))
 		at := strconv.FormatFloat(section.At+section.Seconds/2, 'f', 2, 64)
-		graph := fmt.Sprintf("[0:v]scale=%d:-2[a];[1:v]scale=%d:-2[b];[a][b]hstack",
-			thumbWidth, thumbWidth)
+		graph := fmt.Sprintf("[0:v]%sscale=%d:-2[a];[1:v]scale=%d:-2[b];[a][b]hstack",
+			cropPrefix(crop), thumbWidth, thumbWidth)
 		if _, err := run(ctx, measureTimeout, "ffmpeg", "-hide_banner", "-v", "error",
 			"-ss", at, "-i", raw, "-ss", at, "-i", encoded, "-filter_complex", graph,
 			"-frames:v", "1", "-q:v", "4", "-y", filepath.Join(folder, name)); err != nil {

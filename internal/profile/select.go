@@ -49,7 +49,9 @@ type Settings struct {
 	GrainScenes []GrainScene `json:"grain_scenes,omitempty"`
 	// Spots are the places of the film the selector worked on (busiest
 	// places, grain spots); the quality check measures the same ones.
-	Spots   []Spot   `json:"spots,omitempty"`
+	Spots []Spot `json:"spots,omitempty"`
+	// Crop is the black bars the encode cuts (zero: none).
+	Crop    Crop     `json:"crop,omitempty"`
 	Class   string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"
 	Reasons []string `json:"reasons"` // why each choice was made
 }
@@ -126,6 +128,10 @@ func Select(a *Analysis) Settings {
 		sel.why("interlaced picture: deinterlace")
 	}
 	sel.colour()
+	sel.s.Crop = a.Crop
+	if a.CropReason != "" {
+		sel.s.Reasons = append(sel.s.Reasons, a.CropReason)
+	}
 	if a.SubtitleError != "" {
 		sel.s.Reasons = append(sel.s.Reasons, "subtitles not read ("+a.SubtitleError+"): all kept, none shown by default")
 	} else {
@@ -304,9 +310,11 @@ func (s Settings) Args(audioLangs, subtitleLangs, textFiles []string) []string {
 	if s.Options != "" {
 		args = append(args, "--encopts", s.Options)
 	}
-	// The encode keeps the source's exact frame: no black-bar cropping, no
-	// scaling, the source's pixel aspect (anamorphic DVDs stay 720 wide).
-	args = append(args, "--crop-mode", "none", "--auto-anamorphic")
+	// The encode keeps the source's frame: no scaling, the source's pixel
+	// aspect (anamorphic DVDs stay 720 wide), and black bars cut only
+	// when every sample agrees on them (DetectCrop).
+	args = append(args, s.Crop.HandBrakeArgs()...)
+	args = append(args, "--auto-anamorphic")
 	if s.MaxWidth > 0 && s.MaxHeight > 0 {
 		args = append(args, "--maxWidth", fmt.Sprint(s.MaxWidth),
 			"--maxHeight", fmt.Sprint(s.MaxHeight))

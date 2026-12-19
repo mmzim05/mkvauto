@@ -46,6 +46,11 @@ type Analysis struct {
 	Duration float64 `json:"duration_seconds"`
 	Codec    string  `json:"codec"`
 
+	// Crop is the black bars the encode cuts (CropReason says why or why
+	// not); zero keeps the source's exact frame.
+	Crop       Crop   `json:"crop,omitempty"`
+	CropReason string `json:"crop_reason,omitempty"`
+
 	// Interlaced is true when the sampled frames show combing.
 	Interlaced bool   `json:"interlaced"`
 	Range      string `json:"range"` // sdr, hdr10, hlg or dolby-vision
@@ -131,6 +136,13 @@ func analyze(ctx context.Context, path string, hints Hints,
 			ocrOptions(ctx, hints), tracksRead)
 		if err != nil {
 			a.SubtitleError = err.Error()
+		}
+	}
+	if !hints.Clip && a.Width > 0 && a.Height > 0 {
+		if crop, why, err := DetectCrop(ctx, path, a.Duration, a.Width, a.Height); err == nil {
+			a.Crop, a.CropReason = crop, why
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 	}
 	classify(a, hints)

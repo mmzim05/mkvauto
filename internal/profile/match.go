@@ -913,12 +913,19 @@ func denoiseLevels(estimate int) []int {
 // position).
 func structureError(ctx context.Context, encode, source string,
 	span ...string) (float64, error) {
+	return structureErrorCropped(ctx, encode, source, Crop{}, span...)
+}
+
+// structureErrorCropped is structureError with the source cut as the
+// encode was.
+func structureErrorCropped(ctx context.Context, encode, source string, crop Crop,
+	span ...string) (float64, error) {
 	args := []string{"-v", "error", "-export_side_data", "film_grain"}
 	args = append(append(args, span...), "-i", encode)
 	args = append(append(args, span...), "-i", source)
 	out, err := run(ctx, grainMatchTimeout, "ffmpeg", append(args,
 		"-lavfi", "[0:v]setpts=N/24/TB,format=yuv420p,hqdn3d=6:4:6:4[e];"+
-			"[1:v]setpts=N/24/TB,format=yuv420p,hqdn3d=6:4:6:4[s];[e][s]ssim=stats_file=-",
+			"[1:v]"+withCrop(crop, "setpts=N/24/TB,format=yuv420p,hqdn3d=6:4:6:4")+"[s];[e][s]ssim=stats_file=-",
 		"-f", "null", "-")...)
 	if err != nil {
 		return 0, fmt.Errorf("measure detail: %w", err)

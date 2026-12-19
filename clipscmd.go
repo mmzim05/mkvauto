@@ -38,6 +38,20 @@ func runClips(args []string) error {
 			}
 		}
 		return nil
+	case "crop":
+		// mkvauto clips crop CLIP...: the black bars DetectCrop would cut.
+		for _, file := range args[1:] {
+			a, err := profile.Analyze(ctx, file, profile.Hints{Clip: true})
+			if err != nil {
+				return err
+			}
+			crop, why, err := profile.DetectCrop(ctx, file, a.Duration, a.Width, a.Height)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s: %dx%d, crop %+v\n  %s\n", filepath.Base(file), a.Width, a.Height, crop, why)
+		}
+		return nil
 	case "curve":
 		// mkvauto clips curve CLIP [RAW]: the trial scores at a run of CRFs
 		// (the selector's start -4 to +14), to read where each floor and each

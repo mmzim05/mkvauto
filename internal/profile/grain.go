@@ -191,7 +191,16 @@ func bin2(frame []uint16, width, height int) []uint16 {
 // 10 bits so 8-bit, 10-bit and encoded files are measured on one scale.
 func measureGrain(ctx context.Context, path string, at, seconds float64,
 	fps int) (Grain, float64, error) {
-	frames, err := openFrames(ctx, path, at, seconds, fps)
+	return measureGrainCropped(ctx, path, at, seconds, fps, Crop{})
+}
+
+// measureGrainCropped is measureGrain on the picture left after crop (the
+// raw, to be measured like an encode that cut the black bars).
+func measureGrainCropped(ctx context.Context, path string, at, seconds float64,
+	fps int, crop Crop) (Grain, float64, error) {
+	frames, err := openFramesWith(ctx, path, []string{
+		"-ss", strconv.FormatFloat(at, 'f', 2, 64),
+		"-t", strconv.FormatFloat(seconds, 'f', 2, 64)}, withCrop(crop, fmt.Sprintf("fps=%d", fps)))
 	if err != nil {
 		return Grain{}, 0, err
 	}

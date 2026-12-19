@@ -166,7 +166,7 @@ esac
 
 func TestFrameScoresAndThumbsComeFromFFmpegRuns(t *testing.T) {
 	fakeFFmpeg(t)
-	got, err := frameScores(t.Context(), "raw.mkv", "enc.mkv", 100, 6)
+	got, err := frameScores(t.Context(), "raw.mkv", "enc.mkv", Crop{}, 100, 6)
 	if err != nil || got.vmaf != 95 || got.vmafMin != 88 || got.psnr != 42 || got.ssim != 0.99 {
 		t.Fatalf("frameScores = %+v, %v", got, err)
 	}
@@ -174,7 +174,7 @@ func TestFrameScoresAndThumbsComeFromFFmpegRuns(t *testing.T) {
 	quality := &Quality{Sections: []Section{{At: 10, Seconds: 6, VMAF: 99}, {At: 200, Seconds: 6, VMAF: 70},
 		{At: 300, Seconds: 6, VMAF: 80}, {At: 400, Seconds: 6, VMAF: 90}, {At: 500, Seconds: 6, VMAF: 91},
 		{At: 600, Seconds: 6, VMAF: 92}}}
-	if err := saveThumbs(t.Context(), "raw.mkv", "enc.mkv", dir, quality); err != nil {
+	if err := saveThumbs(t.Context(), "raw.mkv", "enc.mkv", dir, Crop{}, quality); err != nil {
 		t.Fatal(err)
 	}
 	var with []float64

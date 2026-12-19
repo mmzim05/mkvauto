@@ -138,9 +138,9 @@ func writeReportHead(text *strings.Builder, raw, encoded string,
 // detailAt is the SSIM of the encode against the raw over 4 s at at,
 // measured as structureError does: the encode without its synthesized
 // grain, both smoothed so grain does not count.
-func detailAt(ctx context.Context, raw, encoded string, at float64) (float64, error) {
+func detailAt(ctx context.Context, raw, encoded string, crop Crop, at float64) (float64, error) {
 	start := strconv.FormatFloat(at, 'f', 2, 64)
-	loss, err := structureError(ctx, encoded, raw, "-ss", start, "-t", "4")
+	loss, err := structureErrorCropped(ctx, encoded, raw, crop, "-ss", start, "-t", "4")
 	return 1 - loss, err
 }
 
