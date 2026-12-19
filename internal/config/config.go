@@ -156,6 +156,15 @@ type TuningConfig struct {
 	Spots     int     `mapstructure:"spots"`
 	Passes    int     `mapstructure:"passes"`
 	Tolerance float64 `mapstructure:"tolerance"` // 0.1 = 10%
+	// The encoder tuning loop: trial encodes it may spend, the quality it
+	// aims for and the size a step up must save (internal/profile).
+	Attempts    int     `mapstructure:"attempts"`
+	VMAFMean    float64 `mapstructure:"vmaf_mean"`
+	VMAFLow     float64 `mapstructure:"vmaf_low"`
+	CambiMargin float64 `mapstructure:"cambi_margin"`
+	DetailLoss  float64 `mapstructure:"detail_loss"`
+	Softness    float64 `mapstructure:"softness"`
+	MinSaving   float64 `mapstructure:"min_saving"`
 }
 
 type HandBrakeProfile struct {
@@ -193,6 +202,13 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("handbrake.tuning.spots", 8)
 	v.SetDefault("handbrake.tuning.passes", 3)
 	v.SetDefault("handbrake.tuning.tolerance", 0.1)
+	v.SetDefault("handbrake.tuning.attempts", 6)
+	v.SetDefault("handbrake.tuning.vmaf_mean", 96.0)
+	v.SetDefault("handbrake.tuning.vmaf_low", 92.0)
+	v.SetDefault("handbrake.tuning.cambi_margin", 0.5)
+	v.SetDefault("handbrake.tuning.detail_loss", 0.02)
+	v.SetDefault("handbrake.tuning.softness", 0.10)
+	v.SetDefault("handbrake.tuning.min_saving", 0.35)
 	v.SetDefault("subtitles.ocr", true)
 
 	if err := v.ReadInConfig(); err != nil {
@@ -325,10 +341,19 @@ type AllSettings struct {
 	VisionURL            string   `json:"visionURL"`
 	VisionModel          string   `json:"visionModel"`
 	VisionAPIKey         string   `json:"visionAPIKey"`
-	// Grain tuning before each encode (handbrake.tuning)
+	// Encoder tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`
 	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
+	// The loop's attempts, the thresholds it aims for and the minimum
+	// size saving of a step up (0.05 = 5%).
+	TuningAttempts    int     `json:"tuningAttempts"`
+	TuningVMAFMean    float64 `json:"tuningVMAFMean"`
+	TuningVMAFLow     float64 `json:"tuningVMAFLow"`
+	TuningCambiMargin float64 `json:"tuningCambiMargin"`
+	TuningDetailLoss  float64 `json:"tuningDetailLoss"`
+	TuningSoftness    float64 `json:"tuningSoftness"`
+	TuningMinSaving   float64 `json:"tuningMinSaving"`
 }
 
 // WriteTarget saves the network storage settings (archive.*).
@@ -410,6 +435,13 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("handbrake.tuning.spots", s.TuningSpots)
 	v.Set("handbrake.tuning.passes", s.TuningPasses)
 	v.Set("handbrake.tuning.tolerance", s.TuningTolerance)
+	v.Set("handbrake.tuning.attempts", s.TuningAttempts)
+	v.Set("handbrake.tuning.vmaf_mean", s.TuningVMAFMean)
+	v.Set("handbrake.tuning.vmaf_low", s.TuningVMAFLow)
+	v.Set("handbrake.tuning.cambi_margin", s.TuningCambiMargin)
+	v.Set("handbrake.tuning.detail_loss", s.TuningDetailLoss)
+	v.Set("handbrake.tuning.softness", s.TuningSoftness)
+	v.Set("handbrake.tuning.min_saving", s.TuningMinSaving)
 
 	return v.WriteConfig()
 }

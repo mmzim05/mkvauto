@@ -1,7 +1,8 @@
 package profile
 
 // Tuning says how the grain table is tuned on spots of the film before
-// the encode (MatchGrain): each pass trial-encodes Spots short clips,
+// the encode (MatchGrain; MatchDetail searches the CRF on Spots/2 of the
+// busiest places first): each pass trial-encodes Spots short clips,
 // measures their grain against the source and corrects the table's
 // strength, for Passes passes (fewer when a pass gains under
 // tuningPlateau). Tolerance is no longer used: every pass sweeps
@@ -10,6 +11,14 @@ type Tuning struct {
 	Spots     int     `json:"spots,omitempty"`
 	Passes    int     `json:"passes,omitempty"`
 	Tolerance float64 `json:"tolerance,omitempty"` // 0.1 = 10%
+	// Attempts is how many trial encodes the CRF search may spend (the
+	// encoder tuning loop, tuneloop.go); Thresholds the quality it aims for.
+	Attempts   int        `json:"attempts,omitempty"`
+	Thresholds Thresholds `json:"thresholds,omitempty"`
+	// MinSaving is how much smaller than its raw the encode should be
+	// (0.35 = 35%): the loop raises the CRF until its estimate reaches it
+	// or a floor stops it; a film that saves more already keeps its CRF.
+	MinSaving float64 `json:"min_saving,omitempty"`
 }
 
 // Tuning defaults, also the Settings dialog's. Measured on Flyboys (46
@@ -23,6 +32,8 @@ const (
 	DefaultTuningSpots     = 8
 	DefaultTuningPasses    = 3
 	DefaultTuningTolerance = 0.10
+	DefaultTuningAttempts  = 6
+	DefaultMinSaving       = 0.35
 	tuningKeep             = 0.75 // share of the spots kept between passes
 )
 
@@ -37,5 +48,12 @@ func (t Tuning) withDefaults() Tuning {
 	if t.Tolerance <= 0 {
 		t.Tolerance = DefaultTuningTolerance
 	}
+	if t.Attempts <= 0 {
+		t.Attempts = DefaultTuningAttempts
+	}
+	if t.MinSaving <= 0 {
+		t.MinSaving = DefaultMinSaving
+	}
+	t.Thresholds = t.Thresholds.WithDefaults()
 	return t
 }

@@ -79,7 +79,7 @@ func tuneClip(ctx context.Context, file string) error {
 		return err
 	}
 	s := profile.Select(a)
-	if err := profile.MatchDetail(ctx, handbrake, file, a, &s,
+	if err := profile.MatchDetail(ctx, handbrake, file, a, &s, profile.Tuning{},
 		func(string, float64) {}); err != nil {
 		s.Reasons = append(s.Reasons, "detail matching failed ("+err.Error()+")")
 	}

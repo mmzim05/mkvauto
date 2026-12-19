@@ -77,7 +77,11 @@ func (a *App) detectHints(item encode.QueueItem) profile.Hints {
 	hints.Clip = item.Clip
 	tuning := a.cfg().HandBrake.Tuning
 	hints.Tuning = profile.Tuning{Spots: tuning.Spots, Passes: tuning.Passes,
-		Tolerance: tuning.Tolerance}
+		Tolerance: tuning.Tolerance, Attempts: tuning.Attempts,
+		MinSaving: tuning.MinSaving,
+		Thresholds: profile.Thresholds{VMAFMean: tuning.VMAFMean,
+			VMAFLow: tuning.VMAFLow, CambiMargin: tuning.CambiMargin,
+			DetailLoss: tuning.DetailLoss, Softness: tuning.Softness}}
 	a.subtitleHints(&hints)
 	return hints
 }

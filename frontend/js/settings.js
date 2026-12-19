@@ -95,6 +95,8 @@ export function openSettingsModal() {
   document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || '';
   document.getElementById('setting-subtitle-ocr').checked =
     c.subtitleOCR ?? true;
+  renderTuningFields();
+  fillTuning(c);
   document.getElementById('setting-tuning-spots').value = c.tuningSpots || 8;
   document.getElementById('setting-tuning-passes').value =
     c.tuningPasses || 3;
@@ -253,4 +255,86 @@ export function setupVisionControls() {
         result.textContent = 'Failed: ' + e;
       }
     });
+}
+
+// ---- Encoder tuning: the loop's attempts, thresholds and saving goal ----
+// Each field: its key in the settings, label, unit, how the stored value
+// shows (scale: stored 0.02 is shown 2 with scale 100), the default, the
+// range and what raising it does.
+export const TUNING_FIELDS = [
+  {
+    key: 'tuningMinSaving', label: 'Minimum saving against the raw', unit: '%',
+    scale: 100, def: 35, min: 0, max: 90, step: 1,
+    hint: 'How much smaller than the raw rip the encode should be. A higher goal makes smaller files and pushes the quality down until a floor below stops it; films that save more already keep what they have.'
+  },
+  {
+    key: 'tuningAttempts', label: 'Encoder tuning attempts', unit: '',
+    scale: 1, def: 6, min: 1, max: 20, step: 1,
+    hint: 'Most trial encodes the CRF search may spend. More attempts find the best CRF more exactly and take longer.'
+  },
+  {
+    key: 'tuningVMAFMean', label: 'VMAF mean', unit: '',
+    scale: 1, def: 96, min: 0, max: 100, step: 0.5,
+    hint: 'The mean VMAF of the trial encodes against the film. Higher keeps more quality and makes bigger files.'
+  },
+  {
+    key: 'tuningVMAFLow', label: 'VMAF 1% low', unit: '',
+    scale: 1, def: 92, min: 0, max: 100, step: 0.5,
+    hint: 'The VMAF of the worst 1% of frames: a floor against short blurry stretches. Higher means bigger files.'
+  },
+  {
+    key: 'tuningCambiMargin', label: 'Banding margin (CAMBI)', unit: '',
+    scale: 1, def: 0.5, min: 0, max: 10, step: 0.1,
+    hint: 'How much more banding than the film itself the encode may show. Lower keeps gradients smoother and makes bigger files.'
+  },
+  {
+    key: 'tuningDetailLoss', label: 'Detail loss limit', unit: '%',
+    scale: 100, def: 2, min: 0.1, max: 50, step: 0.1,
+    hint: 'How much of the fine detail the encode may lose. Lower keeps more detail and makes bigger files.'
+  },
+  {
+    key: 'tuningSoftness', label: 'Softness limit', unit: '%',
+    scale: 100, def: 10, min: 0.5, max: 100, step: 0.5,
+    hint: 'How much of the picture\'s edge strength the encode may lose before it counts as blurry. Lower is sharper and makes bigger files.'
+  }
+];
+
+// renderTuningFields builds the rows of TUNING_FIELDS in the dialog.
+export function renderTuningFields() {
+  const host = document.getElementById('tuning-fields');
+  if (!host || host.childElementCount) return;
+  for (const f of TUNING_FIELDS) {
+    const row = document.createElement('div');
+    row.className = 'setting-row';
+    row.innerHTML =
+      `<label class="setting-label" for="setting-${f.key}">${f.label}` +
+      `${f.unit ? ` (${f.unit})` : ''}</label>` +
+      `<input type="number" id="setting-${f.key}" class="setting-path" ` +
+      `min="${f.min}" max="${f.max}" step="${f.step}" placeholder="${f.def}" ` +
+      `title="${f.hint}">` +
+      `<p class="setting-desc">${f.hint}</p>`;
+    host.appendChild(row);
+  }
+  document
+    .getElementById('btn-tuning-reset')
+    .addEventListener('click', () => fillTuning({}));
+}
+
+// fillTuning shows the stored values (defaults for the unset ones).
+export function fillTuning(config = {}) {
+  for (const f of TUNING_FIELDS) {
+    const stored = config[f.key];
+    const shown = stored > 0 ? Math.round(stored * f.scale * 1000) / 1000 : f.def;
+    document.getElementById(`setting-${f.key}`).value = shown;
+  }
+}
+
+// tuningForm reads the values back, in their stored scale.
+export function tuningForm() {
+  const form = {};
+  for (const f of TUNING_FIELDS) {
+    const value = parseFloat(document.getElementById(`setting-${f.key}`).value);
+    form[f.key] = (Number.isFinite(value) ? value : f.def) / f.scale;
+  }
+  return form;
 }

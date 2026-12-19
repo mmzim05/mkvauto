@@ -42,7 +42,7 @@ func runAnalyze(files []string) error {
 		progress := func(step string, done float64) {
 			fmt.Fprintf(os.Stderr, "  ... %s (%.0f%%)\n", step, done*100)
 		}
-		if err := profile.MatchDetail(ctx, handbrake, file, a, &s, progress); err != nil {
+		if err := profile.MatchDetail(ctx, handbrake, file, a, &s, profile.Tuning{}, progress); err != nil {
 			s.Reasons = append(s.Reasons, "detail matching failed ("+err.Error()+"); base quality kept")
 		}
 		if err := profile.MatchGrain(ctx, handbrake, file, a, profile.Tuning{}, &s, progress); err != nil {

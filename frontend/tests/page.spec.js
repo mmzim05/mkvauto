@@ -462,3 +462,35 @@ test('a title is one card: a ripping drive hides its queue item and its rip', as
   ).toHaveCount(1);
   await expect(page.locator('.drive-card[data-kind="encode"]')).toHaveCount(1);
 });
+
+test('the encoder tuning settings show their defaults, save in stored units and reset', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetConfig: { rawDir: '/raw', encodedDir: '/lib', tuningDetailLoss: 0.03 }
+  });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Encoding' }).click();
+  await expect(page.getByLabel('Encoder tuning spots')).toBeVisible();
+  // Unset values show the defaults; a stored one shows in percent.
+  await expect(page.locator('#setting-tuningMinSaving')).toHaveValue('35');
+  await expect(page.locator('#setting-tuningVMAFMean')).toHaveValue('96');
+  await expect(page.locator('#setting-tuningDetailLoss')).toHaveValue('3');
+
+  await page.locator('#setting-tuningMinSaving').fill('45');
+  await page.locator('#setting-tuningSoftness').fill('8');
+  await page.getByRole('button', { name: 'Save' }).click();
+  const [[saved]] = await backend.calls('UpdateAllSettings');
+  expect(saved.tuningMinSaving).toBeCloseTo(0.45);
+  expect(saved.tuningSoftness).toBeCloseTo(0.08);
+  expect(saved.tuningDetailLoss).toBeCloseTo(0.03);
+  expect(saved.tuningVMAFMean).toBe(96);
+  expect(saved.tuningAttempts).toBe(6);
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name: 'Encoding' }).click();
+  await page.getByRole('button', { name: 'Reset to defaults' }).click();
+  await expect(page.locator('#setting-tuningMinSaving')).toHaveValue('35');
+  await expect(page.locator('#setting-tuningDetailLoss')).toHaveValue('2');
+});

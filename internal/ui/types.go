@@ -47,10 +47,18 @@ type ConfigInfo struct {
 	VisionModel  string `json:"visionModel"`
 	VisionAPIKey string `json:"visionAPIKey"`
 
-	// Grain tuning before each encode (handbrake.tuning)
+	// Encoder tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`
 	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
+	// The loop's attempts, thresholds and minimum size saving.
+	TuningAttempts    int     `json:"tuningAttempts"`
+	TuningVMAFMean    float64 `json:"tuningVMAFMean"`
+	TuningVMAFLow     float64 `json:"tuningVMAFLow"`
+	TuningCambiMargin float64 `json:"tuningCambiMargin"`
+	TuningDetailLoss  float64 `json:"tuningDetailLoss"`
+	TuningSoftness    float64 `json:"tuningSoftness"`
+	TuningMinSaving   float64 `json:"tuningMinSaving"`
 
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`

@@ -36,6 +36,7 @@ import {
   setupSettingsTabs,
   setupVisionControls,
   subtitleLanguages,
+  tuningForm,
   visionForm
 } from './settings.js';
 import { checkSetup } from './setup.js';
@@ -393,7 +394,8 @@ export function setupSettingsDialog() {
         tuningTolerance:
           (parseFloat(
             document.getElementById('setting-tuning-tolerance').value
-          ) || 10) / 100
+          ) || 10) / 100,
+        ...tuningForm()
       };
       try {
         await go()?.UpdateAllSettings(s);
@@ -431,7 +433,8 @@ export function setupSettingsDialog() {
           visionAPIKey: s.visionAPIKey,
           tuningSpots: s.tuningSpots,
           tuningPasses: s.tuningPasses,
-          tuningTolerance: s.tuningTolerance
+          tuningTolerance: s.tuningTolerance,
+          ...tuningForm()
         };
         hideModal();
         appendLog('Settings saved.');

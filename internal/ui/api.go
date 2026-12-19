@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -483,6 +484,9 @@ func (w *API) AssignPreset(discType int, file, name string) {
 
 // UpdateAllSettings persists all editable settings to the config file and applies them live.
 func (w *API) UpdateAllSettings(s config.AllSettings) error {
+	if err := tuningError(s); err != nil {
+		return err
+	}
 	if err := config.WriteAllSettings(w.configPath, s); err != nil {
 		return err
 	}
@@ -575,6 +579,13 @@ func (w *API) GetConfig() ConfigInfo {
 		TuningSpots:          cfg.HandBrake.Tuning.Spots,
 		TuningPasses:         cfg.HandBrake.Tuning.Passes,
 		TuningTolerance:      cfg.HandBrake.Tuning.Tolerance,
+		TuningAttempts:       cfg.HandBrake.Tuning.Attempts,
+		TuningVMAFMean:       cfg.HandBrake.Tuning.VMAFMean,
+		TuningVMAFLow:        cfg.HandBrake.Tuning.VMAFLow,
+		TuningCambiMargin:    cfg.HandBrake.Tuning.CambiMargin,
+		TuningDetailLoss:     cfg.HandBrake.Tuning.DetailLoss,
+		TuningSoftness:       cfg.HandBrake.Tuning.Softness,
+		TuningMinSaving:      cfg.HandBrake.Tuning.MinSaving,
 	}
 }
 
@@ -603,4 +614,20 @@ func (w *API) CancelRecovery(id string) error {
 // DeleteRecoveryFiles deletes the work folder of a recovery that is over.
 func (w *API) DeleteRecoveryFiles(id string) error {
 	return w.backend.DeleteRecoveryFiles(id)
+}
+
+// tuningError refuses encoder tuning settings the loop cannot work with.
+func tuningError(s config.AllSettings) error {
+	thresholds := profile.Thresholds{VMAFMean: s.TuningVMAFMean, VMAFLow: s.TuningVMAFLow,
+		CambiMargin: s.TuningCambiMargin, DetailLoss: s.TuningDetailLoss, Softness: s.TuningSoftness}
+	if err := thresholds.Validate(); err != nil {
+		return fmt.Errorf("encoder tuning: %w", err)
+	}
+	if s.TuningAttempts < 0 || s.TuningAttempts > 20 {
+		return fmt.Errorf("encoder tuning: attempts %d is not between 1 and 20", s.TuningAttempts)
+	}
+	if s.TuningMinSaving < 0 || s.TuningMinSaving > 0.5 {
+		return fmt.Errorf("encoder tuning: the minimum saving %g is not between 0 and 0.5", s.TuningMinSaving)
+	}
+	return nil
 }

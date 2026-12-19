@@ -559,7 +559,11 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 			Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
 			VisionAPIKey: s.VisionAPIKey}
 		c.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
-			Passes: s.TuningPasses, Tolerance: s.TuningTolerance}
+			Passes: s.TuningPasses, Tolerance: s.TuningTolerance,
+			Attempts: s.TuningAttempts, VMAFMean: s.TuningVMAFMean,
+			VMAFLow: s.TuningVMAFLow, CambiMargin: s.TuningCambiMargin,
+			DetailLoss: s.TuningDetailLoss, Softness: s.TuningSoftness,
+			MinSaving: s.TuningMinSaving}
 	})
 	a.notifier = notify.NewMulti(
 		notify.NewDiscordWebhook(s.DiscordWebhook),

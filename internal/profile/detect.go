@@ -73,7 +73,7 @@ func Detect(ctx context.Context, handbrake, path string, hints Hints,
 		step(text, analyzeShare+done*detailShareOfBar)
 	}
 	if err := MatchDetail(ctx, handbrake, path, analysis, &settings,
-		detailStep); err != nil {
+		hints.Tuning, detailStep); err != nil {
 		settings.Reasons = append(settings.Reasons,
 			"detail matching failed ("+err.Error()+"); the base quality is kept")
 	}

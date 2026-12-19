@@ -566,7 +566,7 @@
               </div>
               <div class="setting-row">
                 <label class="setting-label" for="setting-tuning-spots"
-                  >Grain tuning spots</label
+                  >Encoder tuning spots</label
                 >
                 <input
                   type="number"
@@ -575,7 +575,7 @@
                   min="1"
                   max="20"
                   placeholder="8"
-                  title="Short clips of the film the grain is tuned on before each encode. Each pass keeps three quarters and picks new ones for the rest."
+                  title="Short clips of the film the encoder is tuned on before each encode: half as many of the busiest places for the CRF search, all of them for the grain. Each grain pass keeps three quarters and picks new ones for the rest."
                 />
               </div>
               <div class="setting-row">
@@ -605,6 +605,18 @@
                   placeholder="10"
                   title="Tuning stops once the encode's grain is within this much of the film's, on average over the spots."
                 />
+              </div>
+              <h4>Encoder tuning</h4>
+              <p class="setting-desc">
+                Before each encode the encoder is tried on short clips of the
+                film; each trial steers the next CRF until the saving goal is
+                met without breaking a quality floor below.
+              </p>
+              <div id="tuning-fields"></div>
+              <div class="setting-row">
+                <button type="button" id="btn-tuning-reset">
+                  Reset to defaults
+                </button>
               </div>
             </div>
             <div class="setting-row">
