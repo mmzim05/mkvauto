@@ -13,7 +13,7 @@ func good() FilmResult {
 }
 
 func TestTheBaselineSurvivesASaveAndALoadWithItsReason(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "baseline.json")
+	path := filepath.Join(t.TempDir(), "testdata", "baseline.json")
 	if err := SaveBaseline(path, map[string]FilmResult{"Heat": good()}, "first baseline"); err != nil {
 		t.Fatal(err)
 	}
