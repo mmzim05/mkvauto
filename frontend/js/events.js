@@ -76,13 +76,14 @@ export function setupDriveEvents() {
 
   onEvent(
     'rip:progress',
-    ({ driveID, progress, currentTitle, totalTitles, titleName }) => {
+    ({ driveID, progress, currentTitle, totalTitles, titleName, extras }) => {
       const card = getDriveCard(driveID);
       card.state = 'ripping';
       card.progress = progress;
       card.currentTitle = currentTitle;
       card.totalTitles = totalTitles;
       card.titleName = titleName || card.titleName;
+      card.extras = Boolean(extras);
       renderDrives();
     }
   );

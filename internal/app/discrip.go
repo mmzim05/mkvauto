@@ -418,6 +418,7 @@ func (r *discRip) ripTitle(index int, title makemkv.Title, adopt *detach.Job) (s
 		"totalTitles":    len(r.titles),
 		"sourceFileName": title.SourceFileName,
 		"titleName":      title.Name,
+		"extras":         r.ripped > 0,
 	})
 	progressCh, ripLogCh := r.forwardRip(index, title)
 
@@ -488,6 +489,9 @@ func (r *discRip) offerRecovery(title makemkv.Title, unreadable *makemkv.ReadErr
 // closing them ends the forwarding.
 func (r *discRip) forwardRip(index int, title makemkv.Title) (chan float64, chan string) {
 	progressCh := make(chan float64, 10)
+	// The film is filed once the first title is ripped; later titles are
+	// its extras, and the film is already queued for encoding then.
+	extras := r.ripped > 0
 	go func() {
 		for progress := range progressCh {
 			r.emit("rip:progress", map[string]interface{}{
@@ -495,6 +499,7 @@ func (r *discRip) forwardRip(index int, title makemkv.Title) (chan float64, chan
 				"currentTitle": index + 1,
 				"totalTitles":  len(r.titles),
 				"titleName":    title.Name,
+				"extras":       extras,
 			})
 		}
 	}()

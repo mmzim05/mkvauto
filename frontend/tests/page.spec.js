@@ -138,3 +138,29 @@ test('a failed encode card reports about its own queue item', async ({
   await page.getByTitle('Report this problem').click();
   await expect(page.locator('#report-about')).toHaveText('About: item job1');
 });
+
+test('a drive ripping extras says so on its tab', async ({
+  page,
+  backend
+}) => {
+  await backend.start();
+  await backend.emit('disc:detected', { driveID: '/dev/sr1' });
+  await backend.emit('rip:progress', {
+    driveID: '/dev/sr1',
+    progress: 40,
+    currentTitle: 2,
+    totalTitles: 2,
+    titleName: 'Bonus',
+    extras: true
+  });
+  await expect(page.getByText('Ripping extras')).toBeVisible();
+  await backend.emit('rip:progress', {
+    driveID: '/dev/sr1',
+    progress: 10,
+    currentTitle: 1,
+    totalTitles: 2,
+    titleName: 'Film',
+    extras: false
+  });
+  await expect(page.getByText('Ripping extras')).toHaveCount(0);
+});

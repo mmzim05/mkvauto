@@ -33,6 +33,7 @@ export function resetDriveCard(driveID, note = '') {
     discType: '',
     movieTitle: '',
     titleName: '',
+    extras: false,
     artwork: '',
     paused: false,
     errorText: '',
@@ -92,7 +93,7 @@ export function driveCard(d) {
   const card = mediaCard({
     state: d.state,
     label: d.id,
-    badge,
+    badge: d.extras && showProgress && !d.paused ? 'Ripping extras' : badge,
     badgeClass,
     // The TMDB movie, once settled, replaces the disc label as the title.
     title:
@@ -101,6 +102,9 @@ export function driveCard(d) {
     lines: [
       d.movieTitle && d.discName ? 'Disc: ' + d.discName : '',
       showProgress && d.titleName ? 'Title: ' + d.titleName : '',
+      showProgress && d.extras
+        ? 'Extras: the film is filed and queued for encoding'
+        : '',
       d.statusText
     ],
     error: d.errorText,
