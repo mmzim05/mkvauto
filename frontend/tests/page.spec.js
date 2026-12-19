@@ -164,3 +164,21 @@ test('a drive ripping extras says so on its tab', async ({
   });
   await expect(page.getByText('Ripping extras')).toHaveCount(0);
 });
+
+test('F11 toggles the desktop window fullscreen', async ({ page, backend }) => {
+  await backend.start();
+  await page.evaluate(() => {
+    window.calls = [];
+    window.fullscreen = false;
+    window.runtime.WindowIsFullscreen = async () => window.fullscreen;
+    window.runtime.WindowFullscreen = () => window.calls.push('on');
+    window.runtime.WindowUnfullscreen = () => window.calls.push('off');
+  });
+  await page.keyboard.press('F11');
+  await expect.poll(() => page.evaluate(() => window.calls)).toEqual(['on']);
+  await page.evaluate(() => (window.fullscreen = true));
+  await page.keyboard.press('F11');
+  await expect
+    .poll(() => page.evaluate(() => window.calls))
+    .toEqual(['on', 'off']);
+});

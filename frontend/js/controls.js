@@ -49,7 +49,7 @@ import {
 } from './workers.js';
 
 // ---- Wiring UI controls ----
-// Reload and Escape keys.
+// Reload, fullscreen and Escape keys.
 export function setupPageKeys() {
   // F5 / Ctrl+R reload the page in the desktop window too, which picks up
   // page changes when the files come from MKVAUTO_WEB_DIR.
@@ -58,12 +58,28 @@ export function setupPageKeys() {
       e.preventDefault();
       location.reload();
     }
+    // The desktop window has no browser chrome of its own; a browser tab
+    // keeps its own F11.
+    if (e.key === 'F11' && window.runtime?.WindowIsFullscreen) {
+      e.preventDefault();
+      toggleFullscreen();
+    }
     if (e.key === 'Escape') {
       closeMovieSelection();
     }
   });
 
   // Title list uses pointerdown on each item directly — no delegation needed
+}
+// toggleFullscreen puts the desktop window into fullscreen, or back.
+async function toggleFullscreen() {
+  const { WindowIsFullscreen, WindowFullscreen, WindowUnfullscreen } =
+    window.runtime;
+  if (await WindowIsFullscreen()) {
+    WindowUnfullscreen();
+  } else {
+    WindowFullscreen();
+  }
 }
 // The header, the card icons and the log dialog.
 export function setupHeaderControls() {

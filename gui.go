@@ -48,15 +48,27 @@ func init() {
 // With a system tray, closing the window only hides it: rips and encodes
 // go on, and the tray icon opens the window again or quits. Starting
 // mkvauto again shows the running window instead of a second app.
+// maxWindowSize is larger than any monitor, so the size hint of the window
+// never limits it.
+const maxWindowSize = 16384
+
 func run(app *ui.API, assets fs.FS, addr string) error {
 	srv := web.NewServer(app, assets, "Start")
 	srv.Handle("GET /artwork/", ui.ArtworkHandler(app))
 	hasTray := trayAvailable()
 	var appCtx context.Context
 	return wails.Run(&options.App{
-		Title:             "mkvauto",
-		Width:             1280,
-		Height:            900,
+		Title:     "mkvauto",
+		Width:     1280,
+		Height:    900,
+		MinWidth:  800,
+		MinHeight: 600,
+		// Wails caps the window at the monitor's size as GDK reports it
+		// (1920x1080 on a 2560x1440 monitor at scale 1.25), which kept the
+		// window from tiling or going fullscreen at the real size. Any
+		// larger cap lifts that.
+		MaxWidth:          maxWindowSize,
+		MaxHeight:         maxWindowSize,
 		HideWindowOnClose: hasTray,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "io.github.mmzim.mkvauto",
