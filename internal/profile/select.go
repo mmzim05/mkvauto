@@ -50,6 +50,12 @@ type Settings struct {
 	// Spots are the places of the film the selector worked on (busiest
 	// places, grain spots); the quality check measures the same ones.
 	Spots []Spot `json:"spots,omitempty"`
+	// SizeEstimate is the size of the whole encode the trial clips predict
+	// (difficulty-weighted); PredictedBytes the same corrected by the
+	// error of earlier films of its category (calibration.go). The size
+	// of the finished encode is compared with SizeEstimate.
+	SizeEstimate   int64 `json:"size_estimate,omitempty"`
+	PredictedBytes int64 `json:"predicted_bytes,omitempty"`
 	// Crop is the black bars the encode cuts (zero: none).
 	Crop    Crop     `json:"crop,omitempty"`
 	Class   string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"

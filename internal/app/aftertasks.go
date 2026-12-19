@@ -87,6 +87,7 @@ func (a *App) encodeFinished(itemID string) {
 		if item.Extra {
 			a.extraFinished(item, finish)
 		} else if movie, ok := a.movieOfSource(item.SourcePath); ok {
+			a.recordSizeError(item, movie)
 			// The report runs first: it needs the raw and the encode here.
 			a.tasks.Add(movie.ID, taskReport)
 			// Sending takes the extras along, so it waits for their encodes.
@@ -95,6 +96,25 @@ func (a *App) encodeFinished(itemID string) {
 			}
 		}
 	}
+}
+
+// recordSizeError keeps how far the size the selector predicted was from the
+// size of the encode, per film category, so the next prediction is corrected.
+func (a *App) recordSizeError(item *encode.QueueItem, movie library.Movie) {
+	if item.Settings == nil || item.Settings.SizeEstimate <= 0 || movie.EncodedPath == "" {
+		return
+	}
+	info, err := os.Stat(movie.EncodedPath)
+	if err != nil {
+		return
+	}
+	if err := profile.RecordSize(item.Settings.Class, item.Settings.SizeEstimate, info.Size()); err != nil {
+		a.recordLog(logs.Errorf("", "Could not keep the size prediction error: %v", err))
+		return
+	}
+	a.recordLog(logs.Infof("", "%s: predicted %.2f GB, encoded %.2f GB (%+.1f%%)", movie.ID,
+		float64(item.Settings.PredictedBytes)/1e9, float64(info.Size())/1e9,
+		100*(float64(info.Size())/float64(item.Settings.PredictedBytes)-1)))
 }
 
 // extraFinished is encodeFinished for an extra: the last one of a movie

@@ -63,7 +63,11 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 	plan := loop{Start: start,
 		Lowest: start - detailMaxDrop, Highest: math.Min(start+detailMaxRise, detailCeiling),
 		Target: 1, Attempts: tuning.Attempts, MinGain: detailMinGain,
-		MinSaving: kneeSaving, Goal: int64(float64(rawTotal) * (1 - tuning.MinSaving))}
+		MinSaving: kneeSaving}
+	// Earlier films of this category came out this much bigger or smaller
+	// than their clips predicted: aim the goal at the corrected size.
+	factor, films := SizeFactor(settings.Class)
+	plan.Goal = int64(float64(rawTotal) * (1 - tuning.MinSaving) / factor)
 	avoided := applyLedger(&plan, settings)
 	best, trials, stop, err := search(ctx, plan, trial.measure)
 	if err != nil {
@@ -74,7 +78,25 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 	settings.Reasons = append(settings.Reasons,
 		trial.reason(start, best, trials, stop, rawTotal, tuning.MinSaving))
 	trial.noteFailures(settings, trials)
+	if best.Estimate > 0 {
+		settings.SizeEstimate = best.Estimate
+		settings.PredictedBytes = int64(float64(best.Estimate) * factor)
+		settings.Reasons = append(settings.Reasons, predictionReason(settings, rawTotal, factor, films))
+	}
 	return nil
+}
+
+// predictionReason says the size the encode is expected to have and how
+// sure that is.
+func predictionReason(settings *Settings, rawTotal int64, factor float64, films int) string {
+	text := fmt.Sprintf("expected size of the encode: %.1f GB (%.0f%% smaller than the raw), from the clips weighted by the share of the film each stands for (%s)",
+		float64(settings.PredictedBytes)/1e9, saving(rawTotal, settings.PredictedBytes),
+		difficultySummary(settings.Spots))
+	if films >= calibrationMin {
+		return text + fmt.Sprintf("; corrected by x%.2f, the median error of the last %d %s films",
+			factor, films, SizeCategory(settings.Class))
+	}
+	return text + "; not yet corrected (fewer than 3 earlier films of its category)"
 }
 
 // applyLedger narrows the search by what the ledger knows is bad for this
