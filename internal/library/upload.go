@@ -121,7 +121,9 @@ func (l *Library) FinishSend(plan UploadPlan) (removed bool, err error) {
 			return false, fmt.Errorf("remove sent %s: %w", rel, err)
 		}
 	}
-	os.RemoveAll(filepath.Join(dir, extrasDir)) // now empty
+	// Only when it is empty: an extra encoded since the plan was made
+	// stays (the send waits for the extras, so this is a safeguard).
+	os.Remove(filepath.Join(dir, extrasDir))
 	if movie.Path == "" {
 		if removed, err := l.removeSent(plan.Name); removed || err != nil {
 			return removed, err

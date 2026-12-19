@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +83,11 @@ type QueueItem struct {
 	// Stage is what a remote worker is doing: "downloading", "detecting",
 	// "encoding" or "uploading". Progress is the percentage within that stage.
 	Stage string `json:"stage,omitempty"`
+	// Extra marks the encode of one of a disc's other titles: Movie is the
+	// library folder of the film it belongs to, TitleName the extra's own
+	// name. Extras wait behind every film (byPriority).
+	Extra bool   `json:"extra,omitempty"`
+	Movie string `json:"movie,omitempty"`
 	// Held keeps a waiting item from being processed further: no worker
 	// detects its settings or encodes it until it is released.
 	Held bool `json:"held,omitempty"`
@@ -210,6 +216,92 @@ func (q *Queue) Relocate(oldSource, newSource, newDest, movieTitle,
 	return q.persistence.Save(q.items)
 }
 
+// byPriority is the items in the order they are handed out: the films in
+// their queue order, then the extras, so a film never waits for an extra.
+// The caller holds the lock.
+func (q *Queue) byPriority() []*QueueItem {
+	ordered := make([]*QueueItem, 0, len(q.items))
+	for _, extra := range []bool{false, true} {
+		for _, item := range q.items {
+			if item.Extra == extra {
+				ordered = append(ordered, item)
+			}
+		}
+	}
+	return ordered
+}
+
+// RelocateExtras points the queue items of the extras of movie oldMovie at
+// its renamed folder (oldDir to newDir in their raw and encode paths, and
+// the movie, its title and artwork). It refuses while one of them is
+// encoding, since HandBrake has its files open.
+func (q *Queue) RelocateExtras(oldMovie, newMovie, oldDir, newDir, movieTitle,
+	artwork string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.items {
+		if item.Extra && item.Movie == oldMovie && item.Status == StatusEncoding {
+			return fmt.Errorf("%s is encoding right now; try again when it is done",
+				item.TitleName)
+		}
+	}
+	for _, item := range q.items {
+		if !item.Extra || item.Movie != oldMovie {
+			continue
+		}
+		item.Movie = newMovie
+		item.SourcePath = newDir + strings.TrimPrefix(item.SourcePath, oldDir)
+		item.DestPath = newDir + strings.TrimPrefix(item.DestPath, oldDir)
+		item.MovieTitle = movieTitle
+		item.Artwork = artwork
+	}
+	return q.persistence.Save(q.items)
+}
+
+// ExtrasPending reports whether an extra of the movie is still to be
+// encoded: waiting, encoding or paused (failed and finished ones are not).
+func (q *Queue) ExtrasPending(movie string) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, item := range q.items {
+		if item.Extra && item.Movie == movie &&
+			item.Status != StatusComplete && item.Status != StatusFailed {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtraEncoding reports whether an extra of the movie is encoding.
+func (q *Queue) ExtraEncoding(movie string) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	for _, item := range q.items {
+		if item.Extra && item.Movie == movie && item.Status == StatusEncoding {
+			return true
+		}
+	}
+	return false
+}
+
+// RemoveExtras drops the queue items of the movie's extras, finished ones
+// too (their files go with the movie's folder). It refuses while one is
+// encoding.
+func (q *Queue) RemoveExtras(movie string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	kept := make([]*QueueItem, 0, len(q.items))
+	for _, item := range q.items {
+		if !item.Extra || item.Movie != movie {
+			kept = append(kept, item)
+		} else if item.Status == StatusEncoding {
+			return fmt.Errorf("%s is encoding right now; stop it first", item.TitleName)
+		}
+	}
+	q.items = kept
+	return q.persistence.Save(q.items)
+}
+
 // IsEncoding reports whether an item made from sourcePath is encoding.
 func (q *Queue) IsEncoding(sourcePath string) bool {
 	q.mu.RLock()
@@ -313,7 +405,7 @@ func (q *Queue) claim(id, worker, workerName string, lease time.Duration) *Queue
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	for _, item := range q.items {
+	for _, item := range q.byPriority() {
 		if item.Status != StatusQueued || item.Analyzing || item.Held ||
 			id != "" && item.ID != id {
 			continue
@@ -343,7 +435,7 @@ func (q *Queue) claim(id, worker, workerName string, lease time.Duration) *Queue
 func (q *Queue) ClaimAnalysis(worker, workerName string, lease time.Duration) *QueueItem {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, item := range q.items {
+	for _, item := range q.byPriority() {
 		if item.Status != StatusQueued || !item.Analyzing || item.Held ||
 			item.Worker != "" {
 			continue

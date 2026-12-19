@@ -7,7 +7,9 @@ import { appendLog } from './logs.js';
 import { go, state } from './state.js';
 import { renderNetworkCard } from './target.js';
 import {
+  extrasSummary,
   pruneProgressRates,
+  queueTitle,
   resolutionLabel,
   stageLabel,
   timeLeft
@@ -30,8 +32,7 @@ export const QUEUE_CARDS = {
 export function renderQueueCard(item) {
   const status = queueStatus(item);
   const [cardState, badge, badgeClass] = QUEUE_CARDS[status];
-  const title =
-    item.movie_title || item.title_name || item.disc_name || 'Unknown';
+  const title = queueTitle(item);
   const progress = item.progress || 0;
   const actions = [];
   if (status === 'encoding') {
@@ -209,6 +210,15 @@ export function renderRipCard(rip) {
   if (status === 'Encoded' && rip.path) {
     tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
   }
+  if (rip.extras?.length) {
+    tags.push({
+      text: rip.extras.length === 1 ? '1 extra' : `${rip.extras.length} extras`,
+      kind: 'extras',
+      title: rip.extras
+        .map(e => `${e.name}: ${e.encoded ? 'encoded' : 'not encoded yet'}`)
+        .join('\n')
+    });
+  }
   if (rip.recovery) {
     tags.push({
       text: 'Recovered',
@@ -254,6 +264,7 @@ export function renderRipCard(rip) {
     title: rip.movie_title || rip.id,
     lines: [
       status === 'Encoded' ? '' : status,
+      extrasSummary(rip.extras),
       rip.archived_to ? 'On the target drive' : '',
       rip.encoded_path && !rip.path ? 'Raw rip deleted' : ''
     ],

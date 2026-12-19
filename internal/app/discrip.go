@@ -524,6 +524,37 @@ func (r *discRip) findRipped(title makemkv.Title, file string, started time.Time
 	return findNewestMKVFile(r.staging, started)
 }
 
+// fileExtra files one of the disc's other titles as an extra of the movie
+// and queues its encode.
+func (r *discRip) fileExtra(movieName string, title makemkv.Title, ripped string) {
+	extra, err := r.app.lib().AddExtra(movieName, ripped, extraTitle(title, r.scan.DiscName))
+	r.ripped++
+	if err != nil {
+		r.fail(fmt.Sprintf("could not store %s: %v", title.OutputFileName, err))
+		return
+	}
+	r.log("Saved extra %s", extra.Raw)
+	movie, err := r.app.lib().Get(movieName)
+	if err != nil {
+		r.fail(fmt.Sprintf("could not queue the encode of %s: %v", extra.Name, err))
+		return
+	}
+	r.app.queueExtra(movie, extra, r.presetFile)
+	r.app.emit("rips:update", map[string]interface{}{})
+}
+
+// extraTitle is the name MakeMKV gives a title when it says something
+// about it: not the disc's own label, which every title carries, and not
+// a file name such as title_t01.
+func extraTitle(title makemkv.Title, discName string) string {
+	name := strings.TrimSpace(title.Name)
+	if name == "" || strings.EqualFold(name, discName) ||
+		strings.HasPrefix(strings.ToLower(name), "title") {
+		return ""
+	}
+	return name
+}
+
 // file stores a ripped title in the library: the first one is the movie,
 // further titles are its extras.
 func (r *discRip) file(title makemkv.Title, ripped string) {
@@ -533,13 +564,7 @@ func (r *discRip) file(title makemkv.Title, ripped string) {
 		name = library.LabelFolderName(r.scan.DiscName)
 	}
 	if r.ripped > 0 {
-		dest, err := r.app.lib().AddExtra(name, ripped)
-		if err != nil {
-			r.fail(fmt.Sprintf("could not store %s: %v", title.OutputFileName, err))
-		} else {
-			r.log("Saved extra %s", dest)
-		}
-		r.ripped++
+		r.fileExtra(name, title, ripped)
 		return
 	}
 	movie, err := r.app.lib().AddRaw(name, ripped, library.Info{

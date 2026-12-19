@@ -123,3 +123,20 @@ export async function copyText(text) {
 // The page runs on the computer running mkvauto: always in the desktop
 // window, and in a browser when the server says so (window.mkvautoLocal).
 export const onThisComputer = () => window.mkvautoLocal !== false;
+
+// queueTitle is the name a queue item goes by on its card: the movie, or
+// for an extra the movie and the extra's own name.
+export function queueTitle(item) {
+  const movie =
+    item.movie_title || item.title_name || item.disc_name || 'Unknown';
+  return item.extra && item.title_name
+    ? `${movie} \u00b7 ${item.title_name}`
+    : movie;
+}
+// extrasSummary says how many extras a movie has and how many are encoded;
+// '' when it has none.
+export function extrasSummary(extras = []) {
+  if (!extras.length) return '';
+  const done = extras.filter(e => e.encoded).length;
+  return `${extras.length} extra${extras.length === 1 ? '' : 's'}, ${done} encoded`;
+}

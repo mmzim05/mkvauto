@@ -10,7 +10,12 @@ import {
   workerOf
 } from './queue.js';
 import { go, state } from './state.js';
-import { discTypeLabel, escapeHTML, resolutionLabel } from './util.js';
+import {
+  discTypeLabel,
+  escapeHTML,
+  queueTitle,
+  resolutionLabel
+} from './util.js';
 import { renderWorkers } from './workers.js';
 
 // ---- The board: every drive, rip and encode in one place ----
@@ -100,7 +105,7 @@ export function boardEntries(withWorking = false) {
     entries.push({
       stage,
       held: !!item.held,
-      title: item.movie_title || item.title_name || item.disc_name || 'Unknown',
+      title: queueTitle(item),
       date: time(item.created_at),
       type: resolutionLabel(item.disc_type),
       disc: item.disc_name || '',

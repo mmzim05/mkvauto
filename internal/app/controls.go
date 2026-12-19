@@ -77,7 +77,7 @@ func (a *App) DeleteMovie(id string) error {
 	if err != nil {
 		return err
 	}
-	if a.queue.IsEncoding(movie.Path) {
+	if a.queue.IsEncoding(movie.Path) || a.queue.ExtraEncoding(movie.ID) {
 		return fmt.Errorf("%s is encoding right now; stop it first", movie.ID)
 	}
 	for _, item := range a.queue.GetAll() {
@@ -86,6 +86,9 @@ func (a *App) DeleteMovie(id string) error {
 				return err
 			}
 		}
+	}
+	if err := a.queue.RemoveExtras(movie.ID); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(a.lib().Dir(movie.ID)); err != nil {
 		return fmt.Errorf("delete %s: %w", movie.ID, err)

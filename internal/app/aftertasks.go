@@ -83,13 +83,28 @@ func (a *App) encodeFinished(itemID string) {
 		if item.ID != itemID {
 			continue
 		}
-		if movie, ok := a.movieOfSource(item.SourcePath); ok {
+		if item.Extra {
+			a.extraFinished(item, finish)
+		} else if movie, ok := a.movieOfSource(item.SourcePath); ok {
 			// The report runs first: it needs the raw and the encode here.
 			a.tasks.Add(movie.ID, taskReport)
-			if finish {
+			// Sending takes the extras along, so it waits for their encodes.
+			if finish && !a.queue.ExtrasPending(movie.ID) {
 				a.tasks.Add(movie.ID, taskFinish)
 			}
 		}
+	}
+}
+
+// extraFinished is encodeFinished for an extra: the last one of a movie
+// whose film is encoded already starts the finish the film's own encode
+// held back. An extra encoded before its film leaves it to the film.
+func (a *App) extraFinished(item *encode.QueueItem, finish bool) {
+	if !finish || a.queue.ExtrasPending(item.Movie) {
+		return
+	}
+	if movie, err := a.lib().Get(item.Movie); err == nil && movie.EncodedPath != "" {
+		a.tasks.Add(movie.ID, taskFinish)
 	}
 }
 
@@ -242,6 +257,10 @@ func (a *App) send(ctx context.Context, task *tasks.Task) error {
 	}
 	if movie.EncodedPath == "" {
 		return nil // already sent
+	}
+	if a.queue.ExtrasPending(movie.ID) {
+		return fmt.Errorf("the extras of %s are still to be encoded; send it "+
+			"when they are done", movie.ID)
 	}
 	// An upload an earlier session started is followed, not asked again.
 	if plan, ok := a.savedUpload(movie.ID); ok {

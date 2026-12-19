@@ -73,7 +73,7 @@ func (a *App) finishDetect(id, worker string, settings profile.Settings) error {
 // the file: its TMDB genres, whether it is a loose clip, and how its
 // subtitles are read.
 func (a *App) detectHints(item encode.QueueItem) profile.Hints {
-	hints := a.profileHints(a.tmdbIDForSource(item.SourcePath))
+	hints := a.profileHints(a.tmdbIDOf(item))
 	hints.Clip = item.Clip
 	tuning := a.cfg().HandBrake.Tuning
 	hints.Tuning = profile.Tuning{Spots: tuning.Spots, Passes: tuning.Passes,
@@ -97,6 +97,18 @@ func (a *App) profileHints(tmdbID int) profile.Hints {
 		hints.Genres = append(hints.Genres, g.Name)
 	}
 	return hints
+}
+
+// tmdbIDOf is the TMDB ID of the movie a queue item belongs to: its own
+// raw file's, or for an extra the film's.
+func (a *App) tmdbIDOf(item encode.QueueItem) int {
+	if item.Extra {
+		if movie, err := a.lib().Get(item.Movie); err == nil {
+			return movie.TMDBID
+		}
+		return 0
+	}
+	return a.tmdbIDForSource(item.SourcePath)
 }
 
 // tmdbIDForSource finds the TMDB ID of the library movie with this raw file.

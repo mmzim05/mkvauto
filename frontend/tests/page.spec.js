@@ -223,3 +223,37 @@ test('an updating worker waits, then shows its download and steps', async ({
   await page.evaluate(() => window.__emit('workers:update', {}));
   await expect(card.locator('.worker-update-steps')).toBeHidden();
 });
+
+test('an extra is named with its film and a movie shows its extras', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetQueueItems: [
+      {
+        id: 'q1',
+        status: 0,
+        extra: true,
+        movie: 'Heat (1995)',
+        movie_title: 'Heat (1995)',
+        title_name: 'Making of',
+        disc_type: 1,
+        source_path: '/lib/Heat/.raw-extras/Making of.mkv'
+      }
+    ],
+    GetRippedMovies: [
+      {
+        id: 'Heat (1995)',
+        movie_title: 'Heat (1995)',
+        path: '/lib/Heat/Heat - Raw.mkv',
+        disc_type: 1,
+        extras: [
+          { name: 'Making of', raw: '/r', encoded: '/e' },
+          { name: 'Extra 1', raw: '/r2' }
+        ]
+      }
+    ]
+  });
+  await expect(page.getByText('Heat (1995) · Making of')).toBeVisible();
+  await expect(page.getByText('2 extras', { exact: true })).toBeVisible();
+});

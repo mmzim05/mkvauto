@@ -3,7 +3,8 @@
 //
 //	<root>/Movies/<Name>/<Name> - Raw.mkv       the MakeMKV rip
 //	<root>/Movies/<Name>/<Name> - Encoded.mkv   the HandBrake encode
-//	<root>/Movies/<Name>/extras/...             other titles from the disc
+//	<root>/Movies/<Name>/extras/<Extra>.mkv     encoded other titles (Jellyfin's extras)
+//	<root>/Movies/<Name>/.raw-extras/<Extra>.mkv  their raw rips, hidden from Jellyfin
 //	<root>/Movies/<Name>/poster.jpg, backdrop.jpg, logo.png
 //	<root>/Movies/<Name>/.mkvauto.json          disc details (mkvauto's own)
 //
@@ -31,7 +32,12 @@ import (
 const (
 	moviesDir = "Movies"
 	extrasDir = "extras"
-	infoFile  = ".mkvauto.json"
+	// rawExtrasDir holds the raw rips of the extras. Jellyfin skips
+	// folders that start with a dot, and it shows a raw and an encoded copy
+	// of an extra as two extras (only the film's own "- Raw"/"- Encoded"
+	// pair is grouped as versions), so only the encodes are in extras/.
+	rawExtrasDir = ".raw-extras"
+	infoFile     = ".mkvauto.json"
 
 	rawLabel     = "Raw"
 	encodedLabel = "Encoded"
@@ -80,6 +86,17 @@ type Movie struct {
 	EncodedPath string `json:"encoded_path,omitempty"`
 	// Artwork is the folder name when a poster or backdrop is saved.
 	Artwork string `json:"artwork,omitempty"`
+	// Extras are the other titles ripped from the disc.
+	Extras []Extra `json:"extras,omitempty"`
+}
+
+// Extra is one other title of a disc. Raw is its rip in the hidden folder
+// ("" for an extra an earlier version kept in extras/ as it was ripped),
+// Encoded its encode in extras/ ("" until the encode is done).
+type Extra struct {
+	Name    string `json:"name"`
+	Raw     string `json:"raw,omitempty"`
+	Encoded string `json:"encoded,omitempty"`
 }
 
 // Library is the movie tree under a root directory (encoded_dir).
@@ -174,22 +191,96 @@ func (l *Library) AddRaw(name, src string, info Info,
 	return l.Get(name)
 }
 
-// AddExtra moves another title from the disc into the movie's extras.
-func (l *Library) AddExtra(name, src string) (string, error) {
+// AddExtra moves another title from the disc into the movie's hidden raw
+// extras, named after title (the disc's own name for it) or, when that
+// says nothing, "Extra N". The returned Extra names where its encode goes:
+// extras/<name>.mkv, which exists once the encode is done.
+func (l *Library) AddExtra(name, src, title string) (Extra, error) {
 	if err := validName(name); err != nil {
-		return "", err
+		return Extra{}, err
 	}
-	dir := filepath.Join(l.Dir(name), extrasDir)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", fmt.Errorf("create extras folder: %w", err)
+	dir := l.Dir(name)
+	for _, folder := range []string{rawExtrasDir, extrasDir} {
+		if err := os.MkdirAll(filepath.Join(dir, folder), 0755); err != nil {
+			return Extra{}, fmt.Errorf("create %s: %w", folder, err)
+		}
 	}
-	dest := filepath.Join(dir, filepath.Base(src))
-	for n := 2; exists(dest); n++ {
-		ext := filepath.Ext(src)
-		dest = filepath.Join(dir, fmt.Sprintf("%s %d%s",
-			strings.TrimSuffix(filepath.Base(src), ext), n, ext))
+	base := l.extraName(dir, title)
+	extra := Extra{Name: base,
+		Raw:     filepath.Join(dir, rawExtrasDir, base+filepath.Ext(src)),
+		Encoded: filepath.Join(dir, extrasDir, base+".mkv")}
+	if err := moveFile(src, extra.Raw); err != nil {
+		return Extra{}, err
 	}
-	return dest, moveFile(src, dest)
+	return extra, nil
+}
+
+// extraName is a file name for an extra that no extra of the movie in dir
+// has: title cleaned for a file name, else "Extra N", with a number added
+// when it is taken.
+func (l *Library) extraName(dir, title string) string {
+	taken := func(base string) bool {
+		for _, folder := range []string{rawExtrasDir, extrasDir} {
+			matches, _ := filepath.Glob(filepath.Join(dir, folder, globEscape(base)+".*"))
+			if len(matches) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	base := cleanName(title)
+	if base == "" {
+		base = "Extra"
+	}
+	if base != "Extra" && !taken(base) {
+		return base
+	}
+	// "Extra 1", "Extra 2"; a taken name goes on from its 2.
+	first := 1
+	if base != "Extra" {
+		first = 2
+	}
+	for n := first; ; n++ {
+		if candidate := fmt.Sprintf("%s %d", base, n); !taken(candidate) {
+			return candidate
+		}
+	}
+}
+
+// globEscape makes name match itself in filepath.Glob.
+func globEscape(name string) string {
+	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(name)
+}
+
+// extrasOf lists the extras of the movie folder dir: each raw rip with its
+// encode if there is one, then what extras/ holds beyond that.
+func extrasOf(dir string) []Extra {
+	var extras []Extra
+	known := map[string]bool{}
+	raws, _ := os.ReadDir(filepath.Join(dir, rawExtrasDir))
+	for _, entry := range raws {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		base := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		extra := Extra{Name: base, Raw: filepath.Join(dir, rawExtrasDir, entry.Name())}
+		encoded := filepath.Join(dir, extrasDir, base+".mkv")
+		if exists(encoded) {
+			extra.Encoded = encoded
+		}
+		known[base+".mkv"] = true
+		extras = append(extras, extra)
+	}
+	kept, _ := os.ReadDir(filepath.Join(dir, extrasDir))
+	for _, entry := range kept {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || known[entry.Name()] {
+			continue
+		}
+		extras = append(extras, Extra{
+			Name:    strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
+			Encoded: filepath.Join(dir, extrasDir, entry.Name())})
+	}
+	return extras
 }
 
 // Get reads the movie folder called name.
@@ -229,6 +320,7 @@ func (l *Library) Get(name string) (Movie, error) {
 	if movie.Path == "" && movie.EncodedPath == "" {
 		return Movie{}, fmt.Errorf("%s has no raw rip or encode", name)
 	}
+	movie.Extras = extrasOf(dir)
 	if movie.RippedAt.IsZero() {
 		file := movie.Path
 		if file == "" {

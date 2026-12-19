@@ -1492,6 +1492,10 @@ a {
 .card-tag.tag-encoded {
   background: #5fb3a1;
 }
+/* Extras: the disc's other titles, encoded as the film is. */
+.card-tag.tag-extras {
+  background: #6f8fd8;
+}
 /* Upload Queued / Uploading / Uploaded: waiting for, on its way to, or on,
    the target drive. */
 .card-tag.tag-uploading {

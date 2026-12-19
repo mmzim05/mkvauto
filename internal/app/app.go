@@ -427,6 +427,32 @@ func (a *App) lib() *library.Library {
 	return library.New(a.cfg().EncodedDir)
 }
 
+// removeLeftoversIn deletes the files of dir that match a pattern, except
+// the partial encode that is running.
+func (a *App) removeLeftoversIn(dir string, patterns []string, running string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		for _, pattern := range patterns {
+			if ok, _ := filepath.Match(pattern, entry.Name()); !ok {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			if running != "" && strings.HasPrefix(path, running) {
+				break
+			}
+			if err := os.RemoveAll(path); err != nil {
+				a.recordLog(logs.Errorf("", "Could not remove leftover %s: %v", path, err))
+			} else {
+				a.recordLog(logs.Infof("", "Removed leftover %s", path))
+			}
+			break
+		}
+	}
+}
+
 // removeLeftovers deletes what a killed session left in the movie
 // folders: partial encodes and inspection work folders. It runs at start,
 // before any encode or inspection.
@@ -449,26 +475,11 @@ func (a *App) removeLeftovers() {
 			continue
 		}
 		dir := filepath.Join(movies, folder.Name())
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			for _, pattern := range patterns {
-				if ok, _ := filepath.Match(pattern, entry.Name()); !ok {
-					continue
-				}
-				path := filepath.Join(dir, entry.Name())
-				if running != "" && strings.HasPrefix(path, running) {
-					break
-				}
-				if err := os.RemoveAll(path); err != nil {
-					a.recordLog(logs.Errorf("", "Could not remove leftover %s: %v", path, err))
-				} else {
-					a.recordLog(logs.Infof("", "Removed leftover %s", path))
-				}
-				break
-			}
+		// The extras are encoded in their own folders (extras/ holds the
+		// partial encodes, the hidden raw folder the inspection files).
+		for _, where := range []string{dir, filepath.Join(dir, "extras"),
+			filepath.Join(dir, ".raw-extras")} {
+			a.removeLeftoversIn(where, patterns, running)
 		}
 	}
 }

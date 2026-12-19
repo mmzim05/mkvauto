@@ -21,14 +21,31 @@ import (
 // queueEncode adds a movie's raw rip to the encode queue; the encode is
 // written next to it as "<name> - Encoded.mkv".
 func (a *App) queueEncode(movie library.Movie, presetFile string) {
+	a.enqueue(a.itemFor(movie, presetFile, movie.Path,
+		a.lib().EncodedPath(movie.ID), movie.TitleName))
+}
+
+// queueExtra queues the encode of one of the movie's extras: its raw rip
+// in the hidden folder, its encode in extras/, through the same settings
+// choice as the film. Extras wait behind every film (encode.Queue).
+func (a *App) queueExtra(movie library.Movie, extra library.Extra, presetFile string) {
+	item := a.itemFor(movie, presetFile, extra.Raw, extra.Encoded, extra.Name)
+	item.Extra, item.Movie = true, movie.ID
+	a.enqueue(item)
+}
+
+// itemFor is the queue item that encodes source into dest for a movie,
+// waiting for the profile selector when it picks the settings.
+func (a *App) itemFor(movie library.Movie, presetFile, source, dest,
+	title string) *encode.QueueItem {
 	auto := a.useAutoProfile(movie.DiscType, presetFile)
 	item := &encode.QueueItem{
 		ID:          uuid.New().String(),
-		SourcePath:  movie.Path,
-		DestPath:    a.lib().EncodedPath(movie.ID),
+		SourcePath:  source,
+		DestPath:    dest,
 		DiscType:    movie.DiscType,
 		DiscName:    movie.DiscName,
-		TitleName:   movie.TitleName,
+		TitleName:   title,
 		PresetFile:  presetFile,
 		PresetLabel: strings.TrimSuffix(presetFile, ".json"),
 		Status:      encode.StatusQueued,
@@ -41,7 +58,14 @@ func (a *App) queueEncode(movie library.Movie, presetFile string) {
 		// the movie has been inspected.
 		item.PresetFile, item.PresetLabel, item.Analyzing = "", "Auto", true
 	}
-	a.queue.Add(item)
+	return item
+}
+
+// enqueue adds an item and tells the page.
+func (a *App) enqueue(item *encode.QueueItem) {
+	if err := a.queue.Add(item); err != nil {
+		a.recordLog(logs.Errorf("", "Could not queue %s: %v", item.TitleName, err))
+	}
 	a.emit("queue:update", map[string]interface{}{})
 }
 
@@ -173,7 +197,7 @@ func (a *App) setRipMovie(id string, movieID int,
 	if err != nil {
 		return library.Movie{}, err
 	}
-	if a.queue.IsEncoding(current.Path) {
+	if a.queue.IsEncoding(current.Path) || a.queue.ExtraEncoding(current.ID) {
 		return library.Movie{}, fmt.Errorf(
 			"%s is encoding right now; try again when it is done", current.ID)
 	}
@@ -200,6 +224,11 @@ func (a *App) setRipMovie(id string, movieID int,
 	}
 	if err := a.queue.Relocate(current.Path, renamed.Path,
 		a.lib().EncodedPath(renamed.ID), meta.MovieTitle,
+		renamed.Artwork); err != nil {
+		return library.Movie{}, err
+	}
+	if err := a.queue.RelocateExtras(current.ID, renamed.ID,
+		a.lib().Dir(current.ID), a.lib().Dir(renamed.ID), meta.MovieTitle,
 		renamed.Artwork); err != nil {
 		return library.Movie{}, err
 	}

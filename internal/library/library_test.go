@@ -328,3 +328,72 @@ func TestSendOverExisting(t *testing.T) {
 		}
 	}
 }
+
+func TestExtrasKeepTheirRawHiddenAndTheirEncodeWhereJellyfinLooks(t *testing.T) {
+	root, staging := t.TempDir(), t.TempDir()
+	lib := New(root)
+	if _, err := lib.AddRaw("HEAT", writeTemp(t, staging, "title_t00.mkv"),
+		Info{DiscName: "HEAT"}, false); err != nil {
+		t.Fatal(err)
+	}
+	extra, err := lib.AddExtra("HEAT", writeTemp(t, staging, "title_t01.mkv"), "Making of")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := lib.Dir("HEAT")
+	if extra.Name != "Making of" ||
+		extra.Raw != filepath.Join(dir, ".raw-extras", "Making of.mkv") ||
+		extra.Encoded != filepath.Join(dir, "extras", "Making of.mkv") {
+		t.Fatalf("extra = %+v", extra)
+	}
+	if data, err := os.ReadFile(extra.Raw); err != nil || string(data) != "title_t01.mkv" {
+		t.Fatalf("raw extra %q, %v; want the ripped file moved there", data, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "extras")); len(entries) != 0 {
+		t.Fatalf("extras/ holds %d files before any encode; the raw must stay out of it", len(entries))
+	}
+
+	movie, err := lib.Get("HEAT")
+	if err != nil || len(movie.Extras) != 1 || movie.Extras[0].Encoded != "" ||
+		movie.Extras[0].Raw != extra.Raw {
+		t.Fatalf("movie extras %+v, %v; want one with no encode yet", movie.Extras, err)
+	}
+	writeTemp(t, filepath.Join(dir, "extras"), "Making of.mkv")
+	movie, _ = lib.Get("HEAT")
+	if movie.Extras[0].Encoded != extra.Encoded {
+		t.Fatalf("movie extras %+v; want the encode found once it exists", movie.Extras)
+	}
+}
+
+func TestExtrasWithNoNameOrATakenNameGetNumbers(t *testing.T) {
+	root, staging := t.TempDir(), t.TempDir()
+	lib := New(root)
+	lib.AddRaw("HEAT", writeTemp(t, staging, "title_t00.mkv"), Info{}, false)
+	var names []string
+	for _, title := range []string{"", "", "Bonus", "Bonus", "Bonus"} {
+		extra, err := lib.AddExtra("HEAT", writeTemp(t, staging, "t.mkv"), title)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, extra.Name)
+	}
+	if got := strings.Join(names, ","); got != "Extra 1,Extra 2,Bonus,Bonus 2,Bonus 3" {
+		t.Fatalf("names = %s", got)
+	}
+}
+
+func TestRenamingAMovieCarriesItsExtrasAlong(t *testing.T) {
+	root, staging := t.TempDir(), t.TempDir()
+	lib := New(root)
+	lib.AddRaw("HEAT", writeTemp(t, staging, "title_t00.mkv"), Info{}, false)
+	lib.AddExtra("HEAT", writeTemp(t, staging, "t.mkv"), "Making of")
+	writeTemp(t, filepath.Join(lib.Dir("HEAT"), "extras"), "Making of.mkv")
+	renamed, err := lib.Rename("HEAT", "Heat (1995) [tmdbid-949]", Info{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(renamed.Extras) != 1 || renamed.Extras[0].Encoded == "" ||
+		!strings.Contains(renamed.Extras[0].Raw, "Heat (1995)") {
+		t.Fatalf("extras after the rename = %+v", renamed.Extras)
+	}
+}
