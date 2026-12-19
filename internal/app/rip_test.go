@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +38,10 @@ type fakeRipper struct {
 	adopted *detach.Job
 	// scanHold blocks a scan until it is closed.
 	scanHold chan struct{}
+	// afterRips makes leave and hold apply only once that many titles have
+	// been ripped (0: from the first).
+	afterRips int
+	startOnce sync.Once
 }
 
 func (f *fakeRipper) ScanDisc(ctx context.Context, device string,
@@ -54,14 +59,18 @@ func (f *fakeRipper) RipTitle(ctx context.Context, req makemkv.RipRequest,
 	} else if err := f.startJob(req); err != nil {
 		return err
 	}
-	if f.started != nil {
-		close(f.started)
-	}
-	if f.hold != nil {
-		<-f.hold
-	}
-	if f.leave {
-		return makemkv.ErrDetached
+	if len(f.ripped) >= f.afterRips {
+		f.startOnce.Do(func() {
+			if f.started != nil {
+				close(f.started)
+			}
+		})
+		if f.hold != nil {
+			<-f.hold
+		}
+		if f.leave {
+			return makemkv.ErrDetached
+		}
 	}
 	if f.ripErr != nil {
 		return f.ripErr
@@ -80,7 +89,7 @@ func (f *fakeRipper) RipTitle(ctx context.Context, req makemkv.RipRequest,
 // has ended, with its exit code, so the next session can follow it.
 func (f *fakeRipper) startJob(req makemkv.RipRequest) error {
 	job := &detach.Job{PID: 999999, Log: req.Log, Exit: filepath.Join(f.exitDir, "rip.exit")}
-	if f.leave {
+	if f.leave && len(f.ripped) >= f.afterRips {
 		if err := os.WriteFile(job.Exit, []byte("0\n"), 0o644); err != nil {
 			return err
 		}

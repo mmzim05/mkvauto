@@ -396,3 +396,69 @@ test('a movie with no saved measurements offers to measure it', async ({
   await expect(page.getByText('Nothing is measured for this movie yet')).toBeVisible();
   await expect(page.locator('#modal-quality svg.chart')).toHaveCount(0);
 });
+
+const ripItem = extra => ({
+  id: 'q1',
+  status: 0,
+  analyzing: true,
+  movie_title: 'A Charlie Brown Christmas (1965)',
+  title_name: 'A Charlie Brown Christmas',
+  artwork: 'A Charlie Brown Christmas (1965) [tmdbid-13187]',
+  disc_type: 1,
+  source_path: '/lib/CB/CB - Raw.mkv',
+  ...extra
+});
+
+test('a title is one card: a ripping drive hides its queue item and its rip', async ({
+  page,
+  backend
+}) => {
+  await backend.start({
+    GetQueueItems: [ripItem()],
+    GetRippedMovies: [
+      {
+        id: 'A Charlie Brown Christmas (1965) [tmdbid-13187]',
+        movie_title: 'A Charlie Brown Christmas (1965)',
+        path: '/lib/CB/CB - Raw.mkv',
+        disc_type: 1
+      }
+    ]
+  });
+  const cards = page.locator('.drive-card');
+  await expect(cards).toHaveCount(1); // the queue's, before the drive shows it
+  await backend.emit('disc:detected', { driveID: '/dev/sr1' });
+  await backend.emit('scan:complete', {
+    driveID: '/dev/sr1',
+    discName: 'CHARLIE_BROWN_XMAS',
+    discType: 'Blu-ray'
+  });
+  await backend.emit('drive:movie', {
+    driveID: '/dev/sr1',
+    title: 'A Charlie Brown Christmas (1965)'
+  });
+  await backend.emit('drive:artwork', {
+    driveID: '/dev/sr1',
+    artwork: 'A Charlie Brown Christmas (1965) [tmdbid-13187]'
+  });
+  await backend.emit('rip:progress', {
+    driveID: '/dev/sr1',
+    progress: 40,
+    currentTitle: 2,
+    totalTitles: 2,
+    titleName: 'Making of',
+    extras: true
+  });
+  // One card for the title: the drive's.
+  await expect(page.getByText('Ripping extras')).toBeVisible();
+  await expect(
+    page.locator('.drive-card', { hasText: 'A Charlie Brown Christmas (1965)' })
+  ).toHaveCount(1);
+
+  // The disc is done: the card moves to the queue (the same title, one card).
+  await backend.emit('rip:complete', { driveID: '/dev/sr1' });
+  await expect(page.getByText('Ripping extras')).toHaveCount(0);
+  await expect(
+    page.locator('.drive-card', { hasText: 'A Charlie Brown Christmas (1965)' })
+  ).toHaveCount(1);
+  await expect(page.locator('.drive-card[data-kind="encode"]')).toHaveCount(1);
+});

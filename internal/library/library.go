@@ -88,6 +88,10 @@ type Movie struct {
 	Artwork string `json:"artwork,omitempty"`
 	// Extras are the other titles ripped from the disc.
 	Extras []Extra `json:"extras,omitempty"`
+	// Ripping is set (not stored) while the disc it came from is still
+	// being ripped: the title lives on the drive's card until the whole
+	// disc is done.
+	Ripping bool `json:"ripping,omitempty"`
 }
 
 // Extra is one other title of a disc. Raw is its rip in the hidden folder
@@ -208,11 +212,17 @@ func (l *Library) AddExtra(name, src, title string) (Extra, error) {
 	base := l.extraName(dir, title)
 	extra := Extra{Name: base,
 		Raw:     filepath.Join(dir, rawExtrasDir, base+filepath.Ext(src)),
-		Encoded: filepath.Join(dir, extrasDir, base+".mkv")}
+		Encoded: l.ExtraEncodedPath(name, base)}
 	if err := moveFile(src, extra.Raw); err != nil {
 		return Extra{}, err
 	}
 	return extra, nil
+}
+
+// ExtraEncodedPath is where the encode of the extra called extraName of
+// the movie called name goes.
+func (l *Library) ExtraEncodedPath(name, extraName string) string {
+	return filepath.Join(l.Dir(name), extrasDir, extraName+".mkv")
 }
 
 // extraName is a file name for an extra that no extra of the movie in dir

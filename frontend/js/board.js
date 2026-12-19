@@ -80,9 +80,18 @@ export const driveStage = d => (busyDrive(d) ? 'ripping' : 'drive');
 export function boardEntries(withWorking = false) {
   const entries = [];
   const time = iso => (iso ? new Date(iso).getTime() || 0 : 0);
+  // A title has one card: while its disc is being ripped it is the drive's
+  // (the backend queues nothing and flags the rip until the disc is done;
+  // this also holds when a list arrives late).
+  const onDrive = new Set(
+    Object.values(state.drives)
+      .filter(d => busyDrive(d) && d.artwork)
+      .map(d => d.artwork)
+  );
   const ripPaths = new Set(state.rips.map(r => r.path));
   const activeItem = {};
   state.queue.forEach((item, order) => {
+    if (onDrive.has(item.artwork)) return;
     const status = queueStatus(item);
     if (status === 'completed' && ripPaths.has(item.source_path)) return;
     if (status !== 'completed') activeItem[item.source_path] = item;
@@ -121,7 +130,7 @@ export function boardEntries(withWorking = false) {
   // worker's does (Kanban shows it in its column too).
   const sending = uploadingTask();
   state.rips.forEach(rip => {
-    if (activeItem[rip.path]) return;
+    if (activeItem[rip.path] || rip.ripping || onDrive.has(rip.id)) return;
     if (!withWorking && sending?.id === rip.id) return;
     entries.push({
       stage: rip.encoded_path || rip.archived_to ? 'encoded' : 'ripped',

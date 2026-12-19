@@ -486,7 +486,28 @@ func (a *App) removeLeftovers() {
 
 // GetRippedMovies lists the movie folders in the library (the Ripped list).
 func (a *App) GetRippedMovies() ([]library.Movie, error) {
-	return a.lib().Movies()
+	movies, err := a.lib().Movies()
+	if err != nil {
+		return nil, err
+	}
+	ripping := a.rippingFolders()
+	for i := range movies {
+		movies[i].Ripping = ripping[movies[i].ID]
+	}
+	return movies, nil
+}
+
+// rippingFolders are the movie folders of discs still being ripped.
+func (a *App) rippingFolders() map[string]bool {
+	a.driveRipsMu.Lock()
+	defer a.driveRipsMu.Unlock()
+	folders := map[string]bool{}
+	for _, rip := range a.driveRips {
+		if folder := rip.placedFolder(); folder != "" {
+			folders[folder] = true
+		}
+	}
+	return folders
 }
 
 // GetConfig is the live config: a snapshot that must not be changed.

@@ -173,7 +173,14 @@ func (r *discRip) ripAndFinish(from int, adopt *detach.Job) {
 			os.Remove(r.staging) // only removes it once it is empty
 		}
 	}()
-	if !r.ripTitles(from, adopt) {
+	ripped := r.ripTitles(from, adopt)
+	if !r.detached {
+		// The disc's rip is over (done, failed or cancelled): what it
+		// filed goes to the queue now, never while it is still ripping, so
+		// a title is on one card at a time.
+		r.queueFiled()
+	}
+	if !ripped {
 		return
 	}
 	if !r.cancelled.Load() && r.ctx.Err() == nil && r.ripped > 0 {
@@ -237,6 +244,32 @@ func (r *discRip) holdDrive() error {
 func (r *discRip) releaseDrive() {
 	r.drive.Unlock()
 	r.drive = nil
+}
+
+// queueFiled queues the encodes of what this disc filed: the film, then
+// its extras. It works from the library, not from memory, so a rip an
+// earlier session started and this one finished queues what both filed;
+// what is queued already is left alone.
+func (r *discRip) queueFiled() {
+	name := r.movie.placedFolder()
+	if name == "" {
+		return
+	}
+	movie, err := r.app.lib().Get(name)
+	if err != nil {
+		r.fail(fmt.Sprintf("could not queue the encode of %s: %v", name, err))
+		return
+	}
+	queue := r.app.queue
+	if movie.Path != "" && movie.EncodedPath == "" && !queue.HasSourcePath(movie.Path) {
+		r.app.queueEncode(movie, r.presetFile)
+	}
+	for _, extra := range movie.Extras {
+		if extra.Raw != "" && extra.Encoded == "" && !queue.HasSourcePath(extra.Raw) {
+			r.app.queueExtra(movie, extra, r.presetFile)
+		}
+	}
+	r.app.emit("rips:update", map[string]interface{}{})
 }
 
 // scanDisc reads the disc's titles. Scans run one at a time.
@@ -408,6 +441,7 @@ func (r *discRip) startLookup() func() {
 func (r *discRip) endMovie() {
 	r.app.writeRipLog(r.disc.Device, r.movie.placedFolder())
 	r.app.endDriveRip(r.disc.Device, r.movie)
+	r.app.emit("rips:update", map[string]interface{}{}) // not ripping any more
 }
 
 // identify waits for the movie and asks about an earlier rip of it.
@@ -587,8 +621,8 @@ func (r *discRip) findRipped(title makemkv.Title, file string, started time.Time
 	return findNewestMKVFile(r.staging, started)
 }
 
-// fileExtra files one of the disc's other titles as an extra of the movie
-// and queues its encode.
+// fileExtra files one of the disc's other titles as an extra of the movie;
+// its encode is queued with the film's once the disc is done (queueFiled).
 func (r *discRip) fileExtra(movieName string, title makemkv.Title, ripped string) {
 	extra, err := r.app.lib().AddExtra(movieName, ripped, extraTitle(title, r.scan.DiscName))
 	r.ripped++
@@ -597,12 +631,6 @@ func (r *discRip) fileExtra(movieName string, title makemkv.Title, ripped string
 		return
 	}
 	r.log("Saved extra %s", extra.Raw)
-	movie, err := r.app.lib().Get(movieName)
-	if err != nil {
-		r.fail(fmt.Sprintf("could not queue the encode of %s: %v", extra.Name, err))
-		return
-	}
-	r.app.queueExtra(movie, extra, r.presetFile)
 	r.app.emit("rips:update", map[string]interface{}{})
 }
 
@@ -648,7 +676,6 @@ func (r *discRip) file(title makemkv.Title, ripped string) {
 	r.movie.setPlaced(movie.ID)
 	r.log("Saved %s", movie.Path)
 	r.app.emit("rips:update", map[string]interface{}{})
-	r.app.queueEncode(movie, r.presetFile)
 }
 
 // playlistOf is the Blu-ray playlist file of a title (00800.mpls); a DVD

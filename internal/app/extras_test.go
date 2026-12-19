@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/encode"
+	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 )
 
@@ -47,8 +50,13 @@ func TestADiscsOtherTitlesAreQueuedAsExtrasBehindTheFilm(t *testing.T) {
 	if len(items) != 3 || items[0].Extra {
 		t.Fatalf("queue %+v; want the film first and its two extras", items)
 	}
-	extra := items[1]
-	if !extra.Extra || extra.Movie != movies[0].ID || extra.TitleName != "Making of" ||
+	var extra *encode.QueueItem
+	for _, item := range items[1:] {
+		if item.TitleName == "Making of" {
+			extra = item
+		}
+	}
+	if extra == nil || !extra.Extra || extra.Movie != movies[0].ID || extra.TitleName != "Making of" ||
 		extra.SourcePath != filepath.Join(raw, "Making of.mkv") ||
 		extra.DestPath != filepath.Join(dir, "extras", "Making of.mkv") ||
 		!extra.Analyzing {
@@ -169,4 +177,76 @@ func TestLeftoversOfAnExtraAreRemovedAtStart(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".raw-extras", "Making of.mkv")); err != nil {
 		t.Errorf("the raw extra was touched: %v", err)
 	}
+}
+
+func TestNothingIsQueuedWhileTheDiscStillRipsAndTheTitleIsOnOneCard(t *testing.T) {
+	fake := &fakeRipper{scan: christmas(), exitDir: t.TempDir(), afterRips: 1,
+		hold: make(chan struct{}), started: make(chan struct{})}
+	a, _ := ripAppIn(t, t.TempDir(), fake)
+	wait := startRip(a)
+	<-fake.started // the film is filed, an extra is ripping
+
+	movies, err := a.GetRippedMovies()
+	if err != nil || len(movies) != 1 || !movies[0].Ripping {
+		t.Fatalf("movies %+v, %v; want the film listed as still ripping", movies, err)
+	}
+	if items := a.queue.GetAll(); len(items) != 0 {
+		t.Fatalf("queue %+v while the disc rips; want nothing", items)
+	}
+
+	close(fake.hold)
+	wait()
+	movies, _ = a.GetRippedMovies()
+	if len(movies) != 1 || movies[0].Ripping {
+		t.Fatalf("movies %+v; want the film no longer ripping", movies)
+	}
+	items := a.queue.GetAll()
+	if len(items) != 3 || items[0].Extra {
+		t.Fatalf("queue %+v; want the film, then its two extras, once the disc is done", items)
+	}
+}
+
+func TestADiscCancelledOrWithAFailedExtraStillQueuesWhatItFiled(t *testing.T) {
+	fake := &fakeRipper{scan: christmas()}
+	a, _ := ripApp(t, fake)
+	// The first title rips; the extras then fail.
+	a.ripper = &failAfterFirst{fakeRipper: fake}
+	rip(t, a)
+	items := a.queue.GetAll()
+	if len(items) != 1 || items[0].Extra {
+		t.Fatalf("queue %+v; want the film, whose extras failed", items)
+	}
+}
+
+// failAfterFirst rips the first title and fails the others.
+type failAfterFirst struct{ *fakeRipper }
+
+func (f *failAfterFirst) RipTitle(ctx context.Context, req makemkv.RipRequest,
+	progress chan<- float64, logCh chan<- string) error {
+	if len(f.ripped) >= 1 {
+		return errors.New("makemkvcon mkv failed")
+	}
+	return f.fakeRipper.RipTitle(ctx, req, progress, logCh)
+}
+
+func TestARipTheNextSessionFinishesQueuesWhatBothFiled(t *testing.T) {
+	dir := t.TempDir()
+	// The first session files the film, then leaves during an extra.
+	first := &fakeRipper{scan: christmas(), leave: true, exitDir: dir, afterRips: 1}
+	a, _ := ripAppIn(t, dir, first)
+	startRip(a)()
+	if items := a.queue.GetAll(); len(items) != 0 {
+		t.Fatalf("queue %+v after the first session; want nothing: the disc is not done", items)
+	}
+
+	second := &fakeRipper{scan: christmas(), exitDir: dir}
+	b, _ := ripAppIn(t, dir, second)
+	b.adoptRips(context.Background(), make(chan logs.Entry, 200))
+	waitFor(t, "the adopted disc to queue its titles", func() bool {
+		return len(b.queue.GetAll()) == 3
+	})
+	if items := b.queue.GetAll(); items[0].Extra {
+		t.Fatalf("queue %+v; want the film first", items)
+	}
+	waitFor(t, "the drive to be free", func() bool { return !b.drivesBusy() })
 }

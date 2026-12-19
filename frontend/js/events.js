@@ -90,27 +90,10 @@ export function setupDriveEvents() {
   );
 
   onEvent('rip:complete', ({ driveID }) => {
-    const card = getDriveCard(driveID);
-    card.state = 'complete';
-    card.progress = 100;
-    card.statusText = 'Rip complete!';
+    // The title moves from the drive's card to the queue's: the drive
+    // keeps only a note, so the movie is on one card.
+    resetDriveCard(driveID, 'Rip complete!');
     renderDrives();
-    // Reset after 5 seconds
-    setTimeout(() => {
-      if (state.drives[driveID]) {
-        const c = state.drives[driveID];
-        c.state = 'waiting';
-        c.discName = '';
-        c.discType = '';
-        c.titleName = '';
-        c.paused = false;
-        c.artwork = '';
-        c.movieTitle = '';
-        c.statusText = '';
-        c.progress = 0;
-        renderDrives();
-      }
-    }, 5000);
   });
 
   onEvent('error', ({ driveID, error }) => {

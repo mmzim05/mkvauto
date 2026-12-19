@@ -29,7 +29,8 @@ func (a *App) queueEncode(movie library.Movie, presetFile string) {
 // in the hidden folder, its encode in extras/, through the same settings
 // choice as the film. Extras wait behind every film (encode.Queue).
 func (a *App) queueExtra(movie library.Movie, extra library.Extra, presetFile string) {
-	item := a.itemFor(movie, presetFile, extra.Raw, extra.Encoded, extra.Name)
+	item := a.itemFor(movie, presetFile, extra.Raw,
+		a.lib().ExtraEncodedPath(movie.ID, extra.Name), extra.Name)
 	item.Extra, item.Movie = true, movie.ID
 	a.enqueue(item)
 }

@@ -38,6 +38,9 @@ type ripState struct {
 	Overwrite  bool
 	PresetFile string
 	Ripped     int
+	// Placed is the library folder the disc's first title was filed in
+	// ("" before that); the encodes are queued from it once the disc is done.
+	Placed string
 	// The movie the disc was identified as (movieMatch).
 	Folder, MovieTitle string
 	TMDBID             int
@@ -90,7 +93,8 @@ func (r *discRip) state(index int) ripState {
 		Device: r.disc.Device, DiscName: r.scan.DiscName,
 		DiscType: r.disc.DiscType, Titles: r.titles, Index: index,
 		RawFolder: r.rawFolder, Staging: r.staging, Overwrite: r.overwrite,
-		PresetFile: r.presetFile, Ripped: r.ripped, Folder: match.folder,
+		PresetFile: r.presetFile, Ripped: r.ripped, Placed: r.movie.placedFolder(),
+		Folder:     match.folder,
 		MovieTitle: match.title, TMDBID: match.tmdbID,
 	}
 }
@@ -275,6 +279,9 @@ func (a *App) resumedRip(ctx context.Context, state ripState, logCh chan<- logs.
 	rip.movie = a.startDriveRip(state.Device, func() {})
 	rip.movie.lookupDone(movieMatch{title: state.MovieTitle,
 		folder: state.Folder, tmdbID: state.TMDBID})
+	if state.Placed != "" {
+		rip.movie.setPlaced(state.Placed)
+	}
 	return rip
 }
 
