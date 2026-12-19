@@ -16,7 +16,7 @@ func TestTheReasonListsEveryTrialTheThresholdsAndWhyItStopped(t *testing.T) {
 		}}
 	trials := []Trial{{X: 23, Loss: 0.4, Size: 4e6, Estimate: 40e9}, {X: 29, Loss: 1.6, Size: 2e6, Estimate: 21e9}}
 	got := trial.reason(23, trials[0], trials, stopBracketed, 100e9, 0.7)
-	for _, want := range []string{"4 busiest places", "VMAF mean >= 96", "softness <= 10%", "CRF 23: detail loss 0.4%, softness 2.0%",
+	for _, want := range []string{"4 places of the film, easy to hard", "VMAF mean >= 96", "softness <= 10%", "CRF 23: detail loss 0.4%, softness 2.0%",
 		"(passes)", "CRF 29: detail loss 3.1%", "(fails detail loss)", "saving 60%, below the 70% goal, because of detail loss", "60% smaller than the raw", "chose CRF 23"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("reason lacks %q:\n%s", want, got)

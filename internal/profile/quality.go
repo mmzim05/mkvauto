@@ -31,6 +31,9 @@ const BucketSeconds = 30
 type Spot struct {
 	At   float64 `json:"at"`
 	Kind string  `json:"kind"`
+	// Weight is the share of the film (0 to 1) a trial clip stands for;
+	// Kind is then its difficulty: easy, typical or hard.
+	Weight float64 `json:"weight,omitempty"`
 }
 
 // Quality is what the check of an encode against its raw found, saved as

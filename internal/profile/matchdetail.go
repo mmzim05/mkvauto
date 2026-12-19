@@ -7,7 +7,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +29,7 @@ import (
 // Measured on Taken (1.3% lost at CRF 26) and Robin Hood (2.5%); a film
 // that loses more at its CRF, and gains from a lower one, gets it lowered.
 const (
-	detailCandidates = 16
+	detailCandidates = 24
 	detailPreset     = "6"
 	detailMaxDrop    = 8.0
 	// detailMaxRise is how far above the film's base CRF the search may go
@@ -144,15 +143,16 @@ func prepareTrial(ctx context.Context, handbrake, path string, analysis *Analysi
 		return nil, 0, nil, errors.Join(err, cleanup())
 	}
 	progress("Finding the busiest places", 0)
-	spots, err := busiestSpots(ctx, path, analysis.Duration, max((tuning.Spots+1)/2, 2))
+	spots, err := difficultySpots(ctx, path, analysis.Duration, max((tuning.Spots+1)/2, 3))
 	if err != nil || len(spots) == 0 {
 		return nil, 0, nil, errors.Join(err, cleanup())
 	}
-	for _, at := range spots {
-		settings.Spots = append(settings.Spots, Spot{At: at, Kind: "busy"})
+	for _, s := range spots {
+		settings.Spots = append(settings.Spots, Spot{At: s.At, Kind: s.Kind, Weight: s.Weight})
 	}
 	trial := &detailTrial{handbrake: handbrake, dir: dir, settings: settings,
 		progress: progress, thresholds: tuning.Thresholds, attempts: tuning.Attempts}
+	trial.spots = spots
 	if err := trial.cut(ctx, path, spots); err != nil {
 		return fail(err)
 	}
@@ -221,6 +221,7 @@ type detailTrial struct {
 	settings   *Settings
 	progress   Step
 	clips      []string
+	spots      []weightedSpot // one per clip: its difficulty and weight
 	tries      int
 	attempts   int
 	thresholds Thresholds
@@ -237,8 +238,9 @@ type detailTrial struct {
 }
 
 // cut cuts a lossless clip at each of the places.
-func (trial *detailTrial) cut(ctx context.Context, path string, spots []float64) error {
-	for index, at := range spots {
+func (trial *detailTrial) cut(ctx context.Context, path string, spots []weightedSpot) error {
+	for index, spot := range spots {
+		at := spot.At
 		trial.progress(fmt.Sprintf("Cutting detail spot %d of %d", index+1, len(spots)),
 			0.1*float64(index)/float64(len(spots)))
 		clip := filepath.Join(trial.dir, fmt.Sprintf("detail-%d.mkv", index))
@@ -276,8 +278,16 @@ func (trial *detailTrial) sourceBaselines(ctx context.Context) error {
 // thresholds: the trial's loss is the Score, 1 being at the limit.
 func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, error) {
 	var detail, soft, cambi float64
-	var frames []float64
+	var frames, allFrames []float64
+	var hard int
+	for _, spot := range trial.spots {
+		if spot.Kind == difficultyHard {
+			hard++
+		}
+	}
+	sizes := make([]int64, len(trial.clips))
 	var size int64
+	var meanSum, weightSum float64
 	for index, clip := range trial.clips {
 		trial.progress(fmt.Sprintf("Encoder tuning: trying CRF %g on spot %d of %d",
 			quality, index+1, len(trial.clips)),
@@ -296,19 +306,29 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 			edges, err = edgeEnergy(ctx, out)
 		}
 		if info, statErr := os.Stat(out); statErr == nil {
+			sizes[index] = info.Size()
 			size += info.Size()
 		}
 		os.Remove(out)
 		if err != nil {
 			return Trial{}, err
 		}
-		detail += value / float64(len(trial.clips))
-		soft += softness(trial.sourceEdges[index], edges) / float64(len(trial.clips))
-		frames = append(frames, scored.vmaf...)
+		weight := trial.weight(index)
+		clipMean, _ := meanAndLow(scored.vmaf)
+		meanSum += weight * clipMean
+		weightSum += weight
+		allFrames = append(allFrames, scored.vmaf...)
+		// The floors against blur are judged on the hard clips.
+		if trial.isHard(index) {
+			detail += value / float64(hard)
+			soft += softness(trial.sourceEdges[index], edges) / float64(hard)
+			frames = append(frames, scored.vmaf...)
+		}
 		cambi = math.Max(cambi, scored.cambi)
 	}
 	trial.tries++
-	mean, low := meanAndLow(frames)
+	_, low := meanAndLow(frames)
+	mean := meanSum / weightSum
 	m := Measures{Detail: detail, VMAF: mean, Low: low, Cambi: cambi,
 		SourceCambi: trial.sourceCambi, Softness: soft}
 	if trial.scores == nil {
@@ -316,21 +336,46 @@ func (trial *detailTrial) measure(ctx context.Context, quality float64) (Trial, 
 	}
 	trial.scores[quality] = m
 	return Trial{X: quality, Loss: trial.thresholds.Score(m), Size: size,
-		Estimate: trial.estimate(size)}, nil
+		Estimate: trial.estimate(sizes)}, nil
 }
 
 // kneeSaving is the share of size a step up must save per CRF to be worth
 // it: below it a climb has stopped paying.
 const kneeSaving = 0.02
 
+// weight is the share of the film clip index stands for; clips with no
+// difficulty (a trial built without spots) count equally.
+func (trial *detailTrial) weight(index int) float64 {
+	if index < len(trial.spots) && trial.spots[index].Weight > 0 {
+		return trial.spots[index].Weight
+	}
+	return 1 / float64(len(trial.clips))
+}
+
+// isHard says a clip's floors are judged: the hard ones, or every clip when
+// none is marked.
+func (trial *detailTrial) isHard(index int) bool {
+	for _, spot := range trial.spots {
+		if spot.Kind == difficultyHard {
+			return index < len(trial.spots) && trial.spots[index].Kind == difficultyHard
+		}
+	}
+	return true
+}
+
 // estimate is the size of the whole encode from the clips' sizes: their
-// bytes a second times the film's length, plus what is copied.
-func (trial *detailTrial) estimate(clipBytes int64) int64 {
-	seconds := float64(len(trial.clips) * grainMatchSeconds)
-	if seconds <= 0 || trial.duration <= 0 {
+// bytes a second weighted by the share of the film each stands for, times
+// the film's length, plus what is copied.
+func (trial *detailTrial) estimate(sizes []int64) int64 {
+	weights := make([]float64, len(sizes))
+	for i := range weights {
+		weights[i] = trial.weight(i)
+	}
+	video := weightedSize(sizes, weights, grainMatchSeconds, trial.duration)
+	if video == 0 {
 		return 0
 	}
-	return int64(float64(clipBytes)/seconds*trial.duration) + trial.nonVideo
+	return video + trial.nonVideo
 }
 
 // rawSizes reads the raw file's size and how much of it is not its video,
@@ -390,7 +435,7 @@ func (trial *detailTrial) reason(start float64, best Trial, trials []Trial, stop
 			saving(rawTotal, best.Estimate), 100*goal,
 			trial.limiting(trials, best))
 	}
-	return fmt.Sprintf("encoder tuning of the CRF on the film's %d busiest places (%s; goal: %.0f%% smaller than the raw): started at CRF %g; %s; chose %s, about %.1f GB for the film (%.0f%% smaller than the raw): %s",
+	return fmt.Sprintf("encoder tuning of the CRF on %d places of the film, easy to hard (%s; floors judged on the hard ones; goal: %.0f%% smaller than the raw): started at CRF %g; %s; chose %s, about %.1f GB for the film (%.0f%% smaller than the raw): %s",
 		len(trial.clips), trial.thresholds.describe(), 100*goal, start,
 		strings.Join(lines, "; "), chosen, float64(best.Estimate)/1e9,
 		saving(rawTotal, best.Estimate), why)
@@ -438,13 +483,11 @@ func detailEncode(ctx context.Context, handbrake, clip, out string,
 	return nil
 }
 
-// busiestSpots are the places of a film of duration seconds with the most
-// fine detail: a frame at each of detailCandidates places is judged by the
-// source's own detail energy, and the best detailSpots at least a twentieth
-// of the film apart are kept (count of them), in film order.
-func busiestSpots(ctx context.Context, path string, duration float64, count int) ([]float64, error) {
-	type spot struct{ at, detail float64 }
-	var spots []spot
+// difficultySpots are the clips to cut: a frame at each of
+// detailCandidates places is scored by the source's own detail energy and
+// chooseByDifficulty picks count places across the film's difficulty.
+func difficultySpots(ctx context.Context, path string, duration float64, count int) ([]weightedSpot, error) {
+	var samples []candidate
 	for index := range detailCandidates {
 		at := duration * (0.05 + 0.9*(float64(index)+0.5)/detailCandidates)
 		reader, err := openFrames(ctx, path, at, 0.5, 1)
@@ -461,29 +504,12 @@ func busiestSpots(ctx context.Context, path string, duration float64, count int)
 		}
 		_, detail := detailFrame(frame, frame, reader.width, reader.height)
 		reader.fail(errors.New("one frame is enough"))
-		spots = append(spots, spot{at, detail})
+		samples = append(samples, candidate{at, detail})
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 	}
-	sort.Slice(spots, func(i, j int) bool { return spots[i].detail > spots[j].detail })
-	var kept []float64
-	for _, s := range spots {
-		apart := true
-		for _, k := range kept {
-			if abs(s.at-k) < duration/20 {
-				apart = false
-			}
-		}
-		if apart && s.detail > 0 {
-			kept = append(kept, s.at)
-		}
-		if len(kept) == count {
-			break
-		}
-	}
-	sort.Float64s(kept)
-	return kept, nil
+	return chooseByDifficulty(samples, duration, count), nil
 }
 
 func abs(x float64) float64 {
