@@ -2,6 +2,7 @@ package profile
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,7 @@ func TestTheBaselineSurvivesASaveAndALoadWithItsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := LoadBaseline(path)
-	if err != nil || b == nil || b.Reason != "first baseline" || b.Films["Heat"] != good() {
+	if err != nil || b == nil || b.Reason != "first baseline" || !reflect.DeepEqual(b.Films["Heat"], good()) {
 		t.Fatalf("baseline = %+v, %v", b, err)
 	}
 	if none, err := LoadBaseline(filepath.Join(t.TempDir(), "none.json")); none != nil || err != nil {

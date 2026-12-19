@@ -218,6 +218,29 @@ function sizeBars(q) {
 const block = (title, chart, key = '') =>
   `<section class="chart-block"><h4>${escapeHTML(title)}</h4>${key}${chart}</section>`;
 
+// VERDICTS are what the owner can say about a section they looked at.
+export const VERDICTS = [
+  ['fine', 'Fine'],
+  ['little-soft', 'A little soft'],
+  ['soft', 'Soft'],
+  ['banding', 'Banding'],
+  ['other', 'Other']
+];
+
+// verdictButtons are the choices under a section's picture; the one chosen
+// is pressed, and pressing it again takes it back.
+export function verdictButtons(s) {
+  return (
+    `<div class="verdicts" role="group" aria-label="Your verdict on ${clock(s.at + s.seconds / 2)}" data-at="${s.at}">` +
+    VERDICTS.map(
+      ([key, label]) =>
+        `<button type="button" class="verdict-btn${s.verdict === key ? ' active' : ''}" ` +
+        `data-verdict="${key}" aria-pressed="${s.verdict === key}">${label}</button>`
+    ).join('') +
+    '</div>'
+  );
+}
+
 // thumbnails are the pictures of the worst sections: raw left, encode right.
 export function thumbnails(q, folder) {
   const shown = (q.sections || [])
@@ -232,7 +255,8 @@ export function thumbnails(q, folder) {
         s =>
           `<figure><img loading="lazy" decoding="async" alt="Raw and encode at ${clock(s.at + s.seconds / 2)}" ` +
           `src="${artworkURL(folder, s.thumb)}">` +
-          `<figcaption>${clock(s.at + s.seconds / 2)} · VMAF ${s.vmaf.toFixed(1)}</figcaption></figure>`
+          `<figcaption>${clock(s.at + s.seconds / 2)} · VMAF ${s.vmaf.toFixed(1)}</figcaption>` +
+          `${verdictButtons(s)}</figure>`
       )
       .join('') +
     '</div></section>'
@@ -283,7 +307,84 @@ export function render(id, q) {
     `${(q.sections || []).length} short sections, not the whole film.</p>` +
     charts(q) +
     thumbnails(q, id) +
-    sectionTable(q);
+    sectionTable(q) +
+    '<section class="chart-block" id="quality-calibration"></section>';
+  showCalibration();
+}
+
+// The calibration the owner turned down, until their verdicts change.
+const rejected = { key: '' };
+
+// calibrationKey changes whenever a verdict is added or changed.
+const calibrationKey = c =>
+  [c.films, c.fine, c.soft, c.banding, c.other].join(',');
+
+// suggestions are the rows the owner can accept: measures the loop has a
+// setting for, best separating first.
+export function suggestions(c, config = {}) {
+  const current = {
+    tuningVMAFMean: config.tuningVMAFMean || 96,
+    tuningVMAFLow: config.tuningVMAFLow || 92
+  };
+  return (c.measures || []).map(m => ({
+    ...m,
+    value: Math.round(m.threshold * 2) / 2,
+    current: m.setting ? current[m.setting] : null
+  }));
+}
+
+// calibrationHTML compares the owner's verdicts with the numbers.
+export function calibrationHTML(c, config) {
+  const counts =
+    `${c.films} film${c.films === 1 ? '' : 's'}: ${c.fine} fine, ${c.soft} soft or a little soft, ` +
+    `${c.banding} banding, ${c.other} other`;
+  if (!c.enough) {
+    return (
+      '<h4>Your verdicts against the numbers</h4>' +
+      `<p class="setting-desc">${escapeHTML(counts)}. Judge at least 3 fine and 3 soft ` +
+      'sections (here or on other movies) and the numbers that tell them apart are suggested.</p>'
+    );
+  }
+  const rows = suggestions(c, config)
+    .map(
+      m =>
+        `<tr><td>${escapeHTML(m.name)}</td><td>${m.threshold.toFixed(2)}</td>` +
+        `<td>${(100 * m.accuracy).toFixed(0)}%</td>` +
+        `<td>${m.soft_max.toFixed(2)} / ${m.fine_min.toFixed(2)}</td>` +
+        `<td>${m.setting ? `now ${m.current}` : 'no setting yet'}</td>` +
+        `<td>${
+          m.setting
+            ? `<button type="button" class="accept-calibration" data-setting="${m.setting}" data-value="${m.value}">Use ${m.value}</button>`
+            : ''
+        }</td></tr>`
+    )
+    .join('');
+  return (
+    '<h4>Your verdicts against the numbers</h4>' +
+    `<p class="setting-desc">${escapeHTML(counts)}. A section at or above the threshold is fine, below it soft; ` +
+    'the best separating measure is first. Accepting a VMAF threshold makes it the setting for the next encodes.</p>' +
+    '<table class="quality-table"><thead><tr><th>Measure</th><th>Threshold</th><th>Sorted right</th>' +
+    '<th>Highest soft / lowest fine</th><th>Setting</th><th></th></tr></thead>' +
+    `<tbody>${rows}</tbody></table>` +
+    '<button type="button" id="btn-reject-calibration">Not now</button>'
+  );
+}
+
+// showCalibration fills the calibration block once the verdicts are read.
+async function showCalibration() {
+  const host = byID('quality-calibration');
+  if (!host) return;
+  try {
+    const c = await go()?.GetCalibration();
+    if (!c || c.films === 0 || calibrationKey(c) === rejected.key) {
+      host.innerHTML = '';
+      return;
+    }
+    host.innerHTML = calibrationHTML(c, await go()?.GetConfig());
+    host.dataset.key = calibrationKey(c);
+  } catch (e) {
+    console.error('calibration:', e);
+  }
 }
 
 // openQuality shows the dialog for a ripped movie.
@@ -310,6 +411,44 @@ export async function refreshQuality() {
 
 export function setupQuality() {
   byID('btn-close-quality').addEventListener('click', hideModal);
+  byID('quality-body').addEventListener('click', async event => {
+    const verdict = event.target.closest('.verdict-btn');
+    if (verdict) {
+      const at = Number(verdict.parentElement.dataset.at);
+      const clear = verdict.classList.contains('active');
+      try {
+        await go()?.SetSectionVerdict(
+          open.id,
+          at,
+          clear ? '' : verdict.dataset.verdict
+        );
+        await refreshQuality();
+      } catch (e) {
+        byID('quality-note').textContent = String(e);
+      }
+      return;
+    }
+    const accept = event.target.closest('.accept-calibration');
+    if (accept) {
+      try {
+        await go()?.AcceptCalibration(
+          accept.dataset.setting,
+          Number(accept.dataset.value)
+        );
+        byID('quality-note').textContent =
+          `Saved: ${accept.dataset.setting} is now ${accept.dataset.value}. ` +
+          'The next encodes are tuned to it.';
+        showCalibration();
+      } catch (e) {
+        byID('quality-note').textContent = String(e);
+      }
+      return;
+    }
+    if (event.target.closest('#btn-reject-calibration')) {
+      rejected.key = byID('quality-calibration').dataset.key || '';
+      byID('quality-calibration').innerHTML = '';
+    }
+  });
   byID('btn-measure-quality').addEventListener('click', async () => {
     try {
       await go()?.MeasureQuality(open.id);

@@ -56,6 +56,7 @@ func MeasureQuality(ctx context.Context, raw, encoded, dir string,
 	if quality.Encoded, err = mediaSize(ctx, encoded); err != nil {
 		return nil, err
 	}
+	carryVerdicts(quality, previous)
 	step(float64(len(spots)+1) / float64(len(spots)+2))
 	if err := saveThumbs(ctx, raw, encoded, dir, crop, quality); err != nil {
 		return nil, err

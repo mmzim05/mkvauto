@@ -409,6 +409,17 @@ func WriteLocalLimits(configPath string, threads int, adaptive bool) error {
 	return v.WriteConfig()
 }
 
+// WriteTuningThreshold saves one threshold of the encoder tuning
+// (handbrake.tuning.<key>, such as vmaf_mean).
+func WriteTuningThreshold(configPath, key string, value float64) error {
+	v, err := configForWrite(configPath)
+	if err != nil {
+		return err
+	}
+	v.Set("handbrake.tuning."+key, value)
+	return v.WriteConfig()
+}
+
 // WriteAllSettings persists all editable settings to the YAML config file using Viper.
 // Existing keys not managed here (e.g. mounts, preset assignments) are preserved.
 func WriteAllSettings(configPath string, s AllSettings) error {

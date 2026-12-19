@@ -378,6 +378,68 @@ test('the quality dialog draws the numbers and the charts of a film', async ({
   expect(await backend.calls('MeasureQuality')).toEqual([['Heat (1995) [tmdbid-949]']]);
 });
 
+test('the owner judges a worst section and the calibration compares the verdicts with the numbers', async ({
+  page,
+  backend
+}) => {
+  const quality = qualityFixture();
+  quality.sections[3].verdict = 'soft';
+  await backend.start({
+    GetRippedMovies: [
+      {
+        id: 'Heat (1995) [tmdbid-949]',
+        movie_title: 'Heat (1995)',
+        path: '/lib/Heat/Heat - Raw.mkv',
+        encoded_path: '/lib/Heat/Heat - Encoded.mkv',
+        disc_type: 1
+      }
+    ],
+    GetQuality: quality,
+    GetCalibration: {
+      films: 2, fine: 4, soft: 3, banding: 1, other: 0, enough: true,
+      measures: [
+        { name: 'VMAF mean', setting: 'tuningVMAFMean', threshold: 94.25, accuracy: 1, fine_min: 95.5, soft_max: 93 },
+        { name: 'XPSNR', threshold: 41.2, accuracy: 0.83, fine_min: 41.5, soft_max: 41.9 }
+      ]
+    },
+    GetConfig: { rawDir: '/raw', encodedDir: '/lib' }
+  });
+  await page.getByTitle('Quality: the encode against the raw').click();
+  const dialog = page.locator('#modal-quality');
+  const group = dialog.locator('.verdicts');
+  await expect(group.locator('button')).toHaveText(['Fine', 'A little soft', 'Soft', 'Banding', 'Other']);
+  // The saved verdict is pressed.
+  await expect(group.getByRole('button', { name: 'Soft', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await group.getByRole('button', { name: 'Fine' }).click();
+  expect(await backend.calls('SetSectionVerdict')).toEqual([['Heat (1995) [tmdbid-949]', 1920, 'fine']]);
+  // Pressing the verdict that is set takes it back.
+  await group.getByRole('button', { name: 'Soft', exact: true }).click();
+  expect((await backend.calls('SetSectionVerdict')).at(-1)).toEqual(['Heat (1995) [tmdbid-949]', 1920, '']);
+
+  const calibration = dialog.locator('#quality-calibration');
+  await expect(calibration.getByText('2 films: 4 fine, 3 soft or a little soft, 1 banding, 0 other')).toBeVisible();
+  await expect(calibration.locator('tbody tr')).toHaveCount(2);
+  await expect(calibration.getByText('now 96')).toBeVisible();
+  await expect(calibration.getByText('no setting yet')).toBeVisible();
+  await calibration.getByRole('button', { name: 'Use 94.5' }).click();
+  expect(await backend.calls('AcceptCalibration')).toEqual([['tuningVMAFMean', 94.5]]);
+
+  await calibration.getByRole('button', { name: 'Not now' }).click();
+  await expect(calibration.locator('table')).toHaveCount(0);
+});
+
+test('with too few verdicts the calibration says how many are needed', async ({ page, backend }) => {
+  await backend.start({
+    GetRippedMovies: [{ id: 'Heat (1995) [tmdbid-949]', movie_title: 'Heat (1995)',
+      path: '/lib/Heat/Heat - Raw.mkv', encoded_path: '/lib/Heat/Heat - Encoded.mkv', disc_type: 1 }],
+    GetQuality: qualityFixture(),
+    GetCalibration: { films: 1, fine: 1, soft: 0, banding: 0, other: 0, enough: false, measures: [] }
+  });
+  await page.getByTitle('Quality: the encode against the raw').click();
+  await expect(page.locator('#quality-calibration').getByText('Judge at least 3 fine and 3 soft')).toBeVisible();
+});
+
 test('a movie with no saved measurements offers to measure it', async ({
   page,
   backend

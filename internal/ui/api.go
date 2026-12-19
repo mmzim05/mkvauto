@@ -317,6 +317,21 @@ func (w *API) GetQuality(id string) (*profile.Quality, error) {
 	return w.backend.GetQuality(id)
 }
 
+// SetSectionVerdict saves what the owner saw in a section of an encode.
+func (w *API) SetSectionVerdict(id string, at float64, verdict string) error {
+	return w.backend.SetSectionVerdict(id, at, verdict)
+}
+
+// GetCalibration compares the owner's verdicts with the measures.
+func (w *API) GetCalibration() (profile.Calibration, error) {
+	return w.backend.GetCalibration()
+}
+
+// AcceptCalibration makes a suggested threshold the setting.
+func (w *API) AcceptCalibration(setting string, value float64) error {
+	return w.backend.AcceptCalibration(setting, value)
+}
+
 // MeasureQuality checks a movie's encode against its raw again.
 func (w *API) MeasureQuality(id string) error {
 	return w.backend.MeasureQuality(id)

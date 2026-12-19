@@ -113,3 +113,20 @@ func TestAPresetAssignmentIsSavedForItsDiscType(t *testing.T) {
 		t.Fatal("saved a preset for an unknown disc type")
 	}
 }
+
+func TestATuningThresholdIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("encoded_dir: /lib\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteTuningThreshold(path, "vmaf_mean", 94.5); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.HandBrake.Tuning.VMAFMean != 94.5 || loaded.EncodedDir != "/lib" {
+		t.Errorf("loaded %+v", loaded.HandBrake.Tuning)
+	}
+}

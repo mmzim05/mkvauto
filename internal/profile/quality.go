@@ -95,6 +95,10 @@ type Section struct {
 	RawCoarse     float64 `json:"raw_coarse,omitempty"`
 	EncodedCoarse float64 `json:"encoded_coarse,omitempty"`
 
+	// Verdict is what the owner saw in the section (verdict.go), "" until
+	// they say.
+	Verdict string `json:"verdict,omitempty"`
+
 	// Thumb is the picture of the section in QualityThumbs, kept for the
 	// worst few.
 	Thumb string `json:"thumb,omitempty"`

@@ -32,6 +32,9 @@ type FilmResult struct {
 	// GrainKept is the encode's fine grain as a share of the raw's (1 = same).
 	GrainKept float64 `json:"grain_kept"`
 	Trials    int     `json:"trials"`
+	// Verdicts count what the owner said about the film's sections
+	// (verdict.go): fine, little-soft, soft, banding, other.
+	Verdicts map[string]int `json:"verdicts,omitempty"`
 }
 
 // Baseline is the saved results.
@@ -128,6 +131,12 @@ func ResultOf(s *Settings, q *Quality) FilmResult {
 	var vmaf, detail, grain float64
 	var nDetail, nGrain int
 	for _, sec := range q.Sections {
+		if sec.Verdict != "" {
+			if r.Verdicts == nil {
+				r.Verdicts = map[string]int{}
+			}
+			r.Verdicts[sec.Verdict]++
+		}
 		vmaf += sec.VMAF
 		r.VMAFLow = min(r.VMAFLow, sec.VMAFMin)
 		if sec.HasDetail {
