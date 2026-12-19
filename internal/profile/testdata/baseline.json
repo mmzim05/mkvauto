@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "updated": "2026-12-19",
+  "reason": "first baseline: five test clips, difficulty sampling, XPSNR, time budget (#107)",
+  "films": {
+    "A Charlie Brown Christmas (1965) [tmdbid-13187]": {
+      "class": "HD, animation, heavy grain",
+      "crf": 27,
+      "options": "enable-variance-boost=1:variance-boost-strength=2:film-grain=4:film-grain-denoise=0",
+      "grain_table": false,
+      "size_percent": 51.92677957040626,
+      "vmaf": 96.24811174999999,
+      "vmaf_low": 91.892629,
+      "detail_avg": 0.9833386276041665,
+      "detail_worst": 0.9781198749999995,
+      "grain_kept": 0.03281832526720765,
+      "trials": 3,
+      "outcome": {
+        "features": {
+          "grain_fine": 7.1659,
+          "grain_coarse": 11.98435,
+          "luma": 0.44571953405062464,
+          "dark": 0,
+          "height": 1080,
+          "fps": 23.976,
+          "animated": true
+        },
+        "base_crf": 23,
+        "crf": 27,
+        "trials": 3
+      }
+    },
+    "Home Alone 2 - Lost in New York (1992) [tmdbid-772]": {
+      "class": "HD, live action, heavy grain",
+      "crf": 28,
+      "options": "enable-variance-boost=1:variance-boost-strength=2:film-grain=5:film-grain-denoise=0",
+      "grain_table": false,
+      "size_percent": 80.08922880180157,
+      "vmaf": 95.83143575,
+      "vmaf_low": 86.473643,
+      "detail_avg": 0.9841858359375001,
+      "detail_worst": 0.9805900833333331,
+      "grain_kept": 0.775593916567552,
+      "trials": 3,
+      "outcome": {
+        "features": {
+          "grain_fine": 8.071933333333334,
+          "grain_coarse": 11.778433333333332,
+          "luma": 0.22237632561611723,
+          "dark": 0.3333333333333333,
+          "height": 1080,
+          "fps": 23.976,
+          "animated": false
+        },
+        "base_crf": 23,
+        "crf": 28,
+        "trials": 3
+      }
+    },
+    "Robin Hood - Prince of Thieves (1991) [tmdbid-8367]": {
+      "class": "HD, live action, heavy grain",
+      "crf": 23,
+      "options": "enable-variance-boost=1:variance-boost-strength=2:film-grain=4:film-grain-denoise=0",
+      "grain_table": false,
+      "size_percent": 49.59197620647439,
+      "vmaf": 98.31124600000001,
+      "vmaf_low": 89.798794,
+      "detail_avg": 0.9919100859374999,
+      "detail_worst": 0.9885553229166666,
+      "grain_kept": 0.787116858237548,
+      "trials": 1,
+      "outcome": {
+        "features": {
+          "grain_fine": 4.530166666666666,
+          "grain_coarse": 7.248266666666666,
+          "luma": 0.24897296935193167,
+          "dark": 0.08333333333333333,
+          "height": 1080,
+          "fps": 23.976,
+          "animated": false
+        },
+        "base_crf": 23,
+        "crf": 23,
+        "trials": 1
+      }
+    },
+    "Taken (2008) [tmdbid-8681]": {
+      "class": "HD, live action, heavy grain, dark",
+      "crf": 29,
+      "options": "enable-variance-boost=1:variance-boost-strength=3:variance-octile=4:film-grain=9:film-grain-denoise=0",
+      "grain_table": false,
+      "size_percent": 40.724645940514215,
+      "vmaf": 96.136486,
+      "vmaf_low": 89.896547,
+      "detail_avg": 0.9790364218750003,
+      "detail_worst": 0.9713177083333334,
+      "grain_kept": 0.9171986006351331,
+      "trials": 5,
+      "outcome": {
+        "features": {
+          "grain_fine": 8.607316666666666,
+          "grain_coarse": 7.866016666666666,
+          "luma": 0.18321264851535288,
+          "dark": 0.5833333333333334,
+          "height": 1080,
+          "fps": 23.976,
+          "animated": false
+        },
+        "base_crf": 21,
+        "crf": 29,
+        "trials": 5
+      }
+    },
+    "The Grinch (2018) [tmdbid-360920]": {
+      "class": "HD, animation, light grain",
+      "crf": 22,
+      "options": "enable-variance-boost=1:variance-boost-strength=2:film-grain=2:film-grain-denoise=0",
+      "grain_table": false,
+      "size_percent": 8.852517746791229,
+      "vmaf": 92.169595,
+      "vmaf_low": 79.776804,
+      "detail_avg": 0.9947425572916666,
+      "detail_worst": 0.9929907187499997,
+      "grain_kept": 0.7708333333333334,
+      "trials": 2,
+      "outcome": {
+        "features": {
+          "grain_fine": 1.647333333333333,
+          "grain_coarse": 1.647333333333333,
+          "luma": 0.3289381963117242,
+          "dark": 0.08333333333333333,
+          "height": 1080,
+          "fps": 23.976,
+          "animated": true
+        },
+        "base_crf": 24,
+        "crf": 22,
+        "trials": 2
+      }
+    }
+  }
+}

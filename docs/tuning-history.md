@@ -136,3 +136,35 @@ per 2 CRF on Robin Hood and tracks VMAF mean; it is reported, not yet a floor (#
 Not done: the encode time of each tool and the Robin Hood soft-versus-clean frame
 comparison with XPSNR (needs the owner's verdicts, #111).
 Issue #108, #105, #110.
+
+## 2026-12-19: first baseline, five test clips (#107, #109, #114)
+
+Changed: nothing in the selector; `internal/profile/testdata/baseline.json` and
+`internal/profile/warmstart.json` written by `clips tune --update` (difficulty
+sampling #109, XPSNR #110, time budget #115). Binary built from the checkout, preset 4
+final encodes, cores 0-7, nice 19; 681 to 1387 s per clip.
+
+| film | CRF (rules start) | trials | encode vs clip | VMAF mean / 1% low | detail avg |
+|---|---|---|---|---|---|
+| Charlie Brown | 27 (23) | 3 | 52% | 96.2 / 91.9 | 0.983 |
+| Home Alone 2 | 28 (23) | 3 | 80% | 95.8 / 86.5 | 0.984 |
+| Robin Hood | 23 (23) | 1 | 50% | 98.3 / 89.8 | 0.992 |
+| Taken | 29 (21) | 5 | 41% | 96.1 / 89.9 | 0.979 |
+| The Grinch | 22 (24) | 2 | 9% | 92.2 / 79.8 | 0.995 |
+
+Findings:
+- The clips' time stamps start a frame late and jump at every join, so the first run's
+  final report paired neighbouring frames (VMAF 30 to 66 on a clean encode). `clips tune`
+  now encodes and measures an evenly stamped FFV1 copy of the clip. Trial scores were never
+  affected (they compare clips with clips).
+- The Grinch ends below the VMAF mean floor (92.2 against 96) and the 1% low floor: the
+  detail loss floor binds at every CRF (see the 2026-12-19 ab-av1 entry), so the loop stops
+  at its lowest bound. The baseline records this as it is; the floor or the measure needs
+  review for this film (verdicts, #111).
+- Robin Hood took 1 trial and Taken 5: the rules' start is near the answer for the first and
+  far (8 CRF) for the second; this is what the warm start (#114) is for.
+- Warm start: with 3 live action and 2 animation films the table has fewer than 3 films of a
+  kind once one is left out, so `clips warm` shows every film cold and the error equal (3.8
+  CRF mean for the rules' start). The prediction starts working with 4 or more films of a kind;
+  until then nothing changes. Trials against a cold start cannot be measured yet.
+Issue #107, #109, #114.

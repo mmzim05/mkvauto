@@ -1,1 +1,75 @@
-{"version":1,"films":{}}
+{
+  "version": 1,
+  "films": {
+    "A Charlie Brown Christmas (1965) [tmdbid-13187]": {
+      "features": {
+        "grain_fine": 7.1659,
+        "grain_coarse": 11.98435,
+        "luma": 0.44571953405062464,
+        "dark": 0,
+        "height": 1080,
+        "fps": 23.976,
+        "animated": true
+      },
+      "base_crf": 23,
+      "crf": 27,
+      "trials": 3
+    },
+    "Home Alone 2 - Lost in New York (1992) [tmdbid-772]": {
+      "features": {
+        "grain_fine": 8.071933333333334,
+        "grain_coarse": 11.778433333333332,
+        "luma": 0.22237632561611723,
+        "dark": 0.3333333333333333,
+        "height": 1080,
+        "fps": 23.976,
+        "animated": false
+      },
+      "base_crf": 23,
+      "crf": 28,
+      "trials": 3
+    },
+    "Robin Hood - Prince of Thieves (1991) [tmdbid-8367]": {
+      "features": {
+        "grain_fine": 4.530166666666666,
+        "grain_coarse": 7.248266666666666,
+        "luma": 0.24897296935193167,
+        "dark": 0.08333333333333333,
+        "height": 1080,
+        "fps": 23.976,
+        "animated": false
+      },
+      "base_crf": 23,
+      "crf": 23,
+      "trials": 1
+    },
+    "Taken (2008) [tmdbid-8681]": {
+      "features": {
+        "grain_fine": 8.607316666666666,
+        "grain_coarse": 7.866016666666666,
+        "luma": 0.18321264851535288,
+        "dark": 0.5833333333333334,
+        "height": 1080,
+        "fps": 23.976,
+        "animated": false
+      },
+      "base_crf": 21,
+      "crf": 29,
+      "trials": 5
+    },
+    "The Grinch (2018) [tmdbid-360920]": {
+      "features": {
+        "grain_fine": 1.647333333333333,
+        "grain_coarse": 1.647333333333333,
+        "luma": 0.3289381963117242,
+        "dark": 0.08333333333333333,
+        "height": 1080,
+        "fps": 23.976,
+        "animated": true
+      },
+      "base_crf": 24,
+      "crf": 22,
+      "trials": 2
+    }
+  }
+}
