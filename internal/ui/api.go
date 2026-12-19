@@ -587,6 +587,8 @@ func (w *API) GetConfig() ConfigInfo {
 		TuningDetailLoss:     cfg.HandBrake.Tuning.DetailLoss,
 		TuningSoftness:       cfg.HandBrake.Tuning.Softness,
 		TuningMinSaving:      cfg.HandBrake.Tuning.MinSaving,
+		TuningCapHours:       cfg.HandBrake.Tuning.CapHours,
+		TuningTargetHours:    cfg.HandBrake.Tuning.TargetHours,
 	}
 }
 
@@ -629,6 +631,13 @@ func tuningError(s config.AllSettings) error {
 	}
 	if s.TuningMinSaving < 0 || s.TuningMinSaving > 0.5 {
 		return fmt.Errorf("encoder tuning: the minimum saving %g is not between 0 and 0.5", s.TuningMinSaving)
+	}
+	if s.TuningCapHours < 0 || s.TuningCapHours > 24 || s.TuningTargetHours < 0 || s.TuningTargetHours > 24 {
+		return fmt.Errorf("encoder tuning: the time budget (cap %g h, target %g h) is not between 0 and 24 hours",
+			s.TuningCapHours, s.TuningTargetHours)
+	}
+	if s.TuningCapHours > 0 && s.TuningTargetHours > s.TuningCapHours {
+		return fmt.Errorf("encoder tuning: the target %g h is longer than the cap %g h", s.TuningTargetHours, s.TuningCapHours)
 	}
 	return nil
 }

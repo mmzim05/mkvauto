@@ -19,6 +19,11 @@ type Tuning struct {
 	// (0.35 = 35%): the loop raises the CRF until its estimate reaches it
 	// or a floor stops it; a film that saves more already keeps its CRF.
 	MinSaving float64 `json:"min_saving,omitempty"`
+	// CapHours is the longest a film may take to encode (default 6) and
+	// TargetHours what it should take at most (default 4): the tuning takes
+	// the slowest preset that fits (budget.go).
+	CapHours    float64 `json:"cap_hours,omitempty"`
+	TargetHours float64 `json:"target_hours,omitempty"`
 }
 
 // Tuning defaults, also the Settings dialog's. Measured on Flyboys (46

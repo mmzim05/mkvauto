@@ -168,6 +168,9 @@ type TuningConfig struct {
 	DetailLoss  float64 `mapstructure:"detail_loss"`
 	Softness    float64 `mapstructure:"softness"`
 	MinSaving   float64 `mapstructure:"min_saving"`
+	// Time budget per film in hours (internal/profile/budget.go).
+	CapHours    float64 `mapstructure:"cap_hours"`
+	TargetHours float64 `mapstructure:"target_hours"`
 }
 
 type HandBrakeProfile struct {
@@ -359,6 +362,9 @@ type AllSettings struct {
 	TuningDetailLoss  float64 `json:"tuningDetailLoss"`
 	TuningSoftness    float64 `json:"tuningSoftness"`
 	TuningMinSaving   float64 `json:"tuningMinSaving"`
+	// The time budget of a film: the hard cap and the soft target, in hours.
+	TuningCapHours    float64 `json:"tuningCapHours"`
+	TuningTargetHours float64 `json:"tuningTargetHours"`
 }
 
 // WriteTarget saves the network storage settings (archive.*).
@@ -448,6 +454,8 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("handbrake.tuning.detail_loss", s.TuningDetailLoss)
 	v.Set("handbrake.tuning.softness", s.TuningSoftness)
 	v.Set("handbrake.tuning.min_saving", s.TuningMinSaving)
+	v.Set("handbrake.tuning.cap_hours", s.TuningCapHours)
+	v.Set("handbrake.tuning.target_hours", s.TuningTargetHours)
 
 	return v.WriteConfig()
 }

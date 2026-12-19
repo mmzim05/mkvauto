@@ -61,6 +61,8 @@ type ConfigInfo struct {
 	TuningDetailLoss  float64 `json:"tuningDetailLoss"`
 	TuningSoftness    float64 `json:"tuningSoftness"`
 	TuningMinSaving   float64 `json:"tuningMinSaving"`
+	TuningCapHours    float64 `json:"tuningCapHours"`
+	TuningTargetHours float64 `json:"tuningTargetHours"`
 
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`

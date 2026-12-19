@@ -269,6 +269,16 @@ export const TUNING_FIELDS = [
     hint: 'How much smaller than the raw rip the encode should be. A higher goal makes smaller files and pushes the quality down until a floor below stops it; films that save more already keep what they have.'
   },
   {
+    key: 'tuningCapHours', label: 'Longest encode', unit: 'h',
+    scale: 1, def: 6, min: 1, max: 24, step: 0.5,
+    hint: 'No film may take longer than this to encode. The tuning times a short trial and takes a faster encoder preset when the projected time would pass it, and says so when even the fastest does.'
+  },
+  {
+    key: 'tuningTargetHours', label: 'Target encode time', unit: 'h',
+    scale: 1, def: 4, min: 1, max: 24, step: 0.5,
+    hint: 'What an encode should take at most. The slowest encoder preset (the best compression) that fits is taken; films that cannot fit it fall back to the longest encode above.'
+  },
+  {
     key: 'tuningAttempts', label: 'Encoder tuning attempts', unit: '',
     scale: 1, def: 6, min: 1, max: 20, step: 1,
     hint: 'Most trial encodes the CRF search may spend. More attempts find the best CRF more exactly and take longer.'

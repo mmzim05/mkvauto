@@ -54,8 +54,11 @@ type Settings struct {
 	// (difficulty-weighted); PredictedBytes the same corrected by the
 	// error of earlier films of its category (calibration.go). The size
 	// of the finished encode is compared with SizeEstimate.
-	SizeEstimate   int64 `json:"size_estimate,omitempty"`
-	PredictedBytes int64 `json:"predicted_bytes,omitempty"`
+	SizeEstimate int64 `json:"size_estimate,omitempty"`
+	// ProjectedSeconds is the time the encode should take on the worker that
+	// tuned it (budget.go).
+	ProjectedSeconds int64 `json:"projected_seconds,omitempty"`
+	PredictedBytes   int64 `json:"predicted_bytes,omitempty"`
 	// Crop is the black bars the encode cuts (zero: none).
 	Crop    Crop     `json:"crop,omitempty"`
 	Class   string   `json:"class"`   // short label, e.g. "4K HDR10, film, grainy"

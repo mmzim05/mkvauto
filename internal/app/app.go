@@ -569,7 +569,8 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 			Attempts: s.TuningAttempts, VMAFMean: s.TuningVMAFMean,
 			VMAFLow: s.TuningVMAFLow, CambiMargin: s.TuningCambiMargin,
 			DetailLoss: s.TuningDetailLoss, Softness: s.TuningSoftness,
-			MinSaving: s.TuningMinSaving}
+			MinSaving: s.TuningMinSaving,
+			CapHours:  s.TuningCapHours, TargetHours: s.TuningTargetHours}
 	})
 	profile.SetClipsDir(s.ClipsDir)
 	a.notifier = notify.NewMulti(

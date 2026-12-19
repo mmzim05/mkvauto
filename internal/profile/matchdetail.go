@@ -78,6 +78,7 @@ func MatchDetail(ctx context.Context, handbrake, path string, analysis *Analysis
 	settings.Reasons = append(settings.Reasons,
 		trial.reason(start, best, trials, stop, rawTotal, tuning.MinSaving))
 	trial.noteFailures(settings, trials)
+	trial.fitBudget(ctx, tuning, analysis, settings)
 	if best.Estimate > 0 {
 		settings.SizeEstimate = best.Estimate
 		settings.PredictedBytes = int64(float64(best.Estimate) * factor)
@@ -495,9 +496,17 @@ func saving(raw, estimate int64) float64 {
 // handling, uncropped so it lines up with the clip.
 func detailEncode(ctx context.Context, handbrake, clip, out string,
 	settings *Settings, quality float64) error {
+	return detailEncodeWith(ctx, handbrake, clip, out, settings, quality, detailPreset)
+}
+
+// detailEncodeWith is detailEncode at an encoder preset, with extra
+// HandBrake arguments.
+func detailEncodeWith(ctx context.Context, handbrake, clip, out string,
+	settings *Settings, quality float64, preset string, extra ...string) error {
 	args := []string{"-i", clip, "-o", out, "--crop-mode", "none",
 		"-f", "av_mkv", "-e", settings.Encoder, "-q", fmt.Sprintf("%g", quality),
-		"--encoder-preset", detailPreset, "--vfr", "-a", "none", "-s", "none"}
+		"--encoder-preset", preset, "--vfr", "-a", "none", "-s", "none"}
+	args = append(args, extra...)
 	if options := withoutGrainOptions(settings.Options); options != "" {
 		args = append(args, "--encopts", options)
 	}

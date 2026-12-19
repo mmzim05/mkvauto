@@ -79,6 +79,7 @@ func (a *App) detectHints(item encode.QueueItem) profile.Hints {
 	hints.Tuning = profile.Tuning{Spots: tuning.Spots, Passes: tuning.Passes,
 		Tolerance: tuning.Tolerance, Attempts: tuning.Attempts,
 		MinSaving: tuning.MinSaving,
+		CapHours:  tuning.CapHours, TargetHours: tuning.TargetHours,
 		Thresholds: profile.Thresholds{VMAFMean: tuning.VMAFMean,
 			VMAFLow: tuning.VMAFLow, CambiMargin: tuning.CambiMargin,
 			DetailLoss: tuning.DetailLoss, Softness: tuning.Softness}}
