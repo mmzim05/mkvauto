@@ -113,7 +113,7 @@ func MatchGrain(ctx context.Context, handbrake, path string, analysis *Analysis,
 	tuning Tuning, settings *Settings, progress Step) (err error) {
 	tuning = tuning.withDefaults()
 	if analysis.Clip || len(analysis.GrainClips) == 0 ||
-		analysis.Grain.Fine < grainMatchMin {
+		analysis.Grain.Fine < grainMatchMin || analysis.CompressionNoise {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, grainMatchTimeout)
@@ -783,9 +783,7 @@ func (trial *grainTrial) encode(ctx context.Context, clip, out,
 	if options != "" {
 		args = append(args, "--encopts", options)
 	}
-	if trial.settings.Deinterlace {
-		args = append(args, "--comb-detect", "--decomb")
-	}
+	args = append(args, trial.settings.combArgs()...)
 	if _, err := run(ctx, grainMatchTimeout, trial.handbrake, args...); err != nil {
 		return 0, fmt.Errorf("trial encode: %w", err)
 	}

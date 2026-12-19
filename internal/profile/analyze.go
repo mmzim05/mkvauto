@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,15 @@ const (
 	HDR10       = "hdr10"
 	HLG         = "hlg"
 	DolbyVision = "dolby-vision"
+)
+
+// combedShare is the share of sampled frames idet must find combed for the
+// picture to count as interlaced or telecined; telecineRepeatedShare the share
+// that repeats a field for it to be telecine (3:2 pulldown repeats a field
+// in one frame in five).
+const (
+	combedShare           = 0.3
+	telecineRepeatedShare = 0.1
 )
 
 // Grain levels, from the measured high-frequency noise in flat areas.
@@ -51,9 +61,17 @@ type Analysis struct {
 	Crop       Crop   `json:"crop,omitempty"`
 	CropReason string `json:"crop_reason,omitempty"`
 
-	// Interlaced is true when the sampled frames show combing.
-	Interlaced bool   `json:"interlaced"`
-	Range      string `json:"range"` // sdr, hdr10, hlg or dolby-vision
+	// Interlaced is true when the sampled frames show combing that is the
+	// picture's own (video shot interlaced); Telecined when the combing
+	// comes from 3:2 pulldown, film at 24 pictures a second put in 30
+	// (idet sees a field repeated in about one frame in five): that is
+	// undone, not deinterlaced.
+	Interlaced bool `json:"interlaced"`
+	Telecined  bool `json:"telecined,omitempty"`
+	// CompressionNoise: an MPEG-2 source whose blocking (Grain.Blocking)
+	// shows that the noise in its flat areas is compression noise.
+	CompressionNoise bool   `json:"compression_noise,omitempty"`
+	Range            string `json:"range"` // sdr, hdr10, hlg or dolby-vision
 
 	// Animated comes from TMDB's genres; without them it is not guessed.
 	Animated bool `json:"animated"`
@@ -158,7 +176,9 @@ type grainClipAt struct {
 // samples are the measurements of the places sampled across the film.
 type samples struct {
 	lumas, fines, coarses []float64
+	blockings             []float64
 	combed, combTotal     float64
+	repeated              float64
 	clips                 []grainClipAt
 }
 
@@ -178,6 +198,7 @@ func measureSamples(ctx context.Context, path string, a *Analysis, share float64
 			continue
 		}
 		found.lumas = append(found.lumas, s.luma)
+		found.blockings = append(found.blockings, s.grain.Blocking)
 		if s.grain.Blocks > 0 {
 			found.fines = append(found.fines, s.grain.Fine)
 			found.coarses = append(found.coarses, s.grain.Coarse)
@@ -185,6 +206,7 @@ func measureSamples(ctx context.Context, path string, a *Analysis, share float64
 		}
 		found.combed += s.combed
 		found.combTotal += s.frame
+		found.repeated += s.repeated
 	}
 	if len(found.lumas) == 0 {
 		return nil, errors.New("could not measure any part of the movie")
@@ -204,18 +226,26 @@ func (found *samples) summarize(a *Analysis) {
 	}
 	a.Dark = float64(dark) / float64(len(found.lumas))
 	a.Grain = Grain{Fine: median(found.fines), Coarse: median(found.coarses),
-		Blocks: len(found.fines)}
+		Blocks: len(found.fines), Blocking: median(found.blockings)}
 	clips := found.clips
 	sort.SliceStable(clips, func(i, j int) bool { return clips[i].blocks > clips[j].blocks })
 	for _, clip := range clips {
 		a.GrainClips = append(a.GrainClips, clip.at)
 	}
-	a.Interlaced = found.combTotal > 0 && found.combed/found.combTotal > 0.3
+	combed := found.combTotal > 0 && found.combed/found.combTotal > combedShare
+	a.Telecined = combed && found.repeated/found.combTotal >= telecineRepeatedShare
+	a.Interlaced = combed && !a.Telecined
 }
 
 // classify fills the fields derived from the measurements and hints.
 func classify(a *Analysis, hints Hints) {
 	a.GrainLevel = grainLevel(a.Grain.Fine)
+	// MPEG-2 blocking: the noise measured in the flat areas is the codec's,
+	// not the film's, so there is no grain to keep or to synthesise.
+	if a.Codec == "mpeg2video" && a.Grain.Blocking >= mpeg2BlockMin {
+		a.CompressionNoise = true
+		a.GrainLevel = GrainNone
+	}
 	a.Clip = hints.Clip
 	for _, g := range hints.Genres {
 		if strings.EqualFold(g, "Animation") {
@@ -342,6 +372,7 @@ type sample struct {
 	luma          float64
 	grain         Grain
 	combed, frame float64
+	repeated      float64
 }
 
 // measure decodes sampleSeconds of video at the given offset at 2 frames a
@@ -356,38 +387,55 @@ func measure(ctx context.Context, path string, at float64, a *Analysis) (sample,
 	}
 	// Combing: idet counts frames by type; its totals are in the log, so
 	// read them separately (cheap, short).
-	combed, frames := combStats(ctx, path, at)
-	return sample{luma: luma, grain: g, combed: combed, frame: frames}, nil
+	combed, frames, repeated := combStats(ctx, path, at)
+	return sample{luma: luma, grain: g, combed: combed, frame: frames, repeated: repeated}, nil
 }
 
-// combStats runs idet over the sample and returns interlaced and total
-// frame counts.
-func combStats(ctx context.Context, path string, at float64) (combed, frames float64) {
+// combStats runs idet over the sample and returns the interlaced, total
+// and repeated-field frame counts.
+func combStats(ctx context.Context, path string, at float64) (combed, frames, repeated float64) {
 	cmd := command(ctx, "ffmpeg", "-hide_banner", "-ss",
 		strconv.FormatFloat(at, 'f', 2, 64), "-t", strconv.Itoa(sampleSeconds),
 		"-i", path, "-an", "-sn", "-dn", "-vf", "idet", "-f", "null", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if cmd.Run() != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
-	for _, line := range strings.Split(stderr.String(), "\n") {
-		if !strings.Contains(line, "Multi frame detection:") {
-			continue
-		}
-		var tff, bff, prog float64
-		for _, field := range strings.Fields(line) {
-			if v, ok := strings.CutPrefix(field, "TFF:"); ok {
-				tff, _ = strconv.ParseFloat(v, 64)
-			} else if v, ok := strings.CutPrefix(field, "BFF:"); ok {
-				bff, _ = strconv.ParseFloat(v, 64)
-			} else if v, ok := strings.CutPrefix(field, "Progressive:"); ok {
-				prog, _ = strconv.ParseFloat(v, 64)
+	return parseIdet(stderr.String())
+}
+
+// parseIdet reads idet's summary: the frames it found interlaced, all
+// frames, and those that repeat a field (the mark of telecine). ffmpeg
+// prints the summary once per filter instance, an empty one first; the
+// one with the most frames counts.
+func parseIdet(log string) (combed, frames, repeated float64) {
+	var latestRepeated float64
+	for _, line := range strings.Split(log, "\n") {
+		switch {
+		case strings.Contains(line, "Repeated Fields:"):
+			r := idetCounts(line)
+			latestRepeated = r["Top"] + r["Bottom"]
+		case strings.Contains(line, "Multi frame detection:"):
+			m := idetCounts(line)
+			if total := m["TFF"] + m["BFF"] + m["Progressive"]; total > frames {
+				combed, frames, repeated = m["TFF"]+m["BFF"], total, latestRepeated
 			}
 		}
-		return tff + bff, tff + bff + prog
 	}
-	return 0, 0
+	return combed, frames, repeated
+}
+
+// idetCount is one "Name: 123" of idet's summary; ffmpeg pads the number
+// with spaces.
+var idetCount = regexp.MustCompile(`(\w+):\s*(\d+)`)
+
+func idetCounts(line string) map[string]float64 {
+	counts := map[string]float64{}
+	for _, m := range idetCount.FindAllStringSubmatch(line, -1) {
+		counts[m[1]], _ = strconv.ParseFloat(m[2], 64)
+	}
+	return counts
 }
 
 func run(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {

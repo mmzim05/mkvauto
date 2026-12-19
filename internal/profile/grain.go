@@ -40,16 +40,20 @@ type Grain struct {
 	Fine   float64 `json:"fine"`
 	Coarse float64 `json:"coarse"`
 	Blocks int     `json:"blocks"` // blocks the medians are taken over
+	// Blocking is the picture's MPEG-2 style blockiness (mpeg2.go), 1 = none.
+	Blocking float64 `json:"blocking,omitempty"`
 }
 
 type grainMeter struct {
 	fine, coarse []float64
 	luma         float64 // sum of frame means
 	frames       int
+	blocking     blocking
 }
 
 // add measures one frame of 10-bit luma.
 func (meter *grainMeter) add(frame []uint16, width, height int) {
+	meter.blocking.add(frame, width, height)
 	blocksWide, blocksHigh := (width-2)/grainBlock, (height-2)/grainBlock
 	if blocksWide < 1 || blocksHigh < 1 {
 		return
@@ -92,7 +96,8 @@ func (meter *grainMeter) add(frame []uint16, width, height int) {
 }
 
 func (meter *grainMeter) result() Grain {
-	return Grain{Fine: median(meter.fine), Coarse: median(meter.coarse), Blocks: len(meter.fine)}
+	return Grain{Fine: median(meter.fine), Coarse: median(meter.coarse),
+		Blocks: len(meter.fine), Blocking: meter.blocking.ratio()}
 }
 
 // meanLuma is the mean brightness of the measured frames as a share of the

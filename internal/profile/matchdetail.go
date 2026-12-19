@@ -589,9 +589,7 @@ func detailEncodeWith(ctx context.Context, handbrake, clip, out string,
 	if options := withoutGrainOptions(settings.Options); options != "" {
 		args = append(args, "--encopts", options)
 	}
-	if settings.Deinterlace {
-		args = append(args, "--comb-detect", "--decomb")
-	}
+	args = append(args, settings.combArgs()...)
 	if _, err := run(ctx, grainMatchTimeout, handbrake, args...); err != nil {
 		return fmt.Errorf("trial encode: %w", err)
 	}

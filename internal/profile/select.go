@@ -18,8 +18,12 @@ type Settings struct {
 	EncoderPreset string  `json:"encoder_preset"` // SVT-AV1 preset, 0 slowest
 	Options       string  `json:"options"`        // encoder options, colon separated
 	Deinterlace   bool    `json:"deinterlace"`
-	MaxWidth      int     `json:"max_width,omitempty"` // never upscale; 0 = source size
-	MaxHeight     int     `json:"max_height,omitempty"`
+	// Telecine: film put in 30 pictures a second by 3:2 pulldown; the
+	// encode takes the pulldown out (HandBrake's detelecine) instead of
+	// deinterlacing, which would blend the film's pictures.
+	Telecine  bool `json:"telecine,omitempty"`
+	MaxWidth  int  `json:"max_width,omitempty"` // never upscale; 0 = source size
+	MaxHeight int  `json:"max_height,omitempty"`
 	// AudioLanguage is the film's own spoken language; its audio is kept
 	// even when the config limits audio to other languages.
 	AudioLanguage string `json:"audio_language,omitempty"`
@@ -136,6 +140,10 @@ func Select(a *Analysis) Settings {
 		sel.s.Deinterlace = true
 		sel.why("interlaced picture: deinterlace")
 	}
+	if a.Telecined {
+		sel.s.Telecine = true
+		sel.why("telecined film (3:2 pulldown: combing with a field repeated in about one frame in five): the pulldown is taken out, not deinterlaced")
+	}
 	sel.colour()
 	sel.s.Crop = a.Crop
 	if a.CropReason != "" {
@@ -166,6 +174,9 @@ func (sel *selection) pictureSize() {
 	sel.why("%s picture (%dx%d): base quality CRF %.0f", sel.size, a.Width, a.Height, sel.s.Quality)
 	// Never upscale: the encode keeps the source's size.
 	sel.s.MaxWidth, sel.s.MaxHeight = a.Width, a.Height
+	if sel.size == "SD" {
+		sel.why("SD source: kept at %dx%d with its pixel aspect (anamorphic display size), never upscaled", a.Width, a.Height)
+	}
 }
 
 // brightness spends more bits on dark footage, which shows banding and
@@ -193,6 +204,11 @@ func (sel *selection) grain() {
 	a := sel.a
 	if a.Animated {
 		sel.why("animation: quality is not relaxed, flat gradients band easily")
+	}
+	if a.CompressionNoise {
+		sel.why("MPEG-2 blocking (edge steps %.2f times those inside blocks): the noise measured in flat areas (%.1f fine) is compression noise, not film grain; no grain synthesis",
+			a.Grain.Blocking, a.Grain.Fine)
+		return
 	}
 	switch a.GrainLevel {
 	case GrainHeavy:
@@ -301,7 +317,24 @@ func className(a *Analysis, size string) string {
 	if a.Interlaced {
 		parts = append(parts, "interlaced")
 	}
+	if a.Telecined {
+		parts = append(parts, "telecined")
+	}
 	return strings.Join(parts, ", ")
+}
+
+// combArgs are the filters that undo what the source's fields do to the
+// picture: the pulldown of a telecined film, then the combing that is left
+// (or all of an interlaced one's).
+func (s Settings) combArgs() []string {
+	var args []string
+	if s.Telecine {
+		args = append(args, "--detelecine")
+	}
+	if s.Telecine || s.Deinterlace {
+		args = append(args, "--comb-detect", "--decomb")
+	}
+	return args
 }
 
 // Args returns the HandBrakeCLI arguments for these settings. Audio and
@@ -328,9 +361,7 @@ func (s Settings) Args(audioLangs, subtitleLangs, textFiles []string) []string {
 		args = append(args, "--maxWidth", fmt.Sprint(s.MaxWidth),
 			"--maxHeight", fmt.Sprint(s.MaxHeight))
 	}
-	if s.Deinterlace {
-		args = append(args, "--comb-detect", "--decomb")
-	}
+	args = append(args, s.combArgs()...)
 	args = append(args, "--all-audio", "--aencoder", "copy",
 		"--audio-fallback", "eac3")
 	if len(audioLangs) > 0 {
