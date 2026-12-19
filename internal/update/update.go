@@ -185,21 +185,49 @@ func Install(ctx context.Context, version, webDir string) error {
 				return fmt.Errorf("stage the new page: %w", err)
 			}
 			return nil
-		})
+		}, nil)
 }
 
 // InstallWorker puts the worker build of version over the running binary,
 // wherever it is installed (in the Docker image, /usr/local/bin). The
-// caller starts it in place of itself.
-func InstallWorker(ctx context.Context, version string) error {
-	return replaceBinary(ctx, workerAsset(version), version, nil)
+// caller starts it in place of itself. report hears the steps (may be nil).
+func InstallWorker(ctx context.Context, version string, report func(Progress)) error {
+	return replaceBinary(ctx, workerAsset(version), version, nil, report)
+}
+
+// Stage names a step of installing a release.
+type Stage string
+
+// The steps of an install, in order; a worker adds Restarting once it
+// starts the new binary.
+const (
+	Downloading Stage = "downloading"
+	Checking    Stage = "checking"
+	Installing  Stage = "installing"
+	Restarting  Stage = "restarting"
+)
+
+// Progress says how an install is going: its step and, while downloading,
+// how many bytes of Total (0 when unknown) are in.
+type Progress struct {
+	Stage Stage `json:"stage"`
+	Done  int64 `json:"done,omitempty"`
+	Total int64 `json:"total,omitempty"`
+}
+
+// tell reports progress when somebody listens.
+func tell(report func(Progress), p Progress) {
+	if report != nil {
+		report(p)
+	}
 }
 
 // replaceBinary downloads the release file name of version next to the
 // running binary and renames its binary over it. stage, when set, first
 // puts the rest of the release in place; it gets the unpacked folder.
+// report, when set, hears each step and the download's bytes.
 func replaceBinary(ctx context.Context, name, version string,
-	stage func(extracted string) error) (err error) {
+	stage func(extracted string) error, report func(Progress)) (err error) {
 	exe, err := executable()
 	if err != nil {
 		return err
@@ -212,10 +240,11 @@ func replaceBinary(ctx context.Context, name, version string,
 
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
-	extracted, err := fetch(ctx, name, version, work)
+	extracted, err := fetch(ctx, name, version, work, report)
 	if err != nil {
 		return err
 	}
+	tell(report, Progress{Stage: Installing})
 	if stage != nil {
 		if err := stage(extracted); err != nil {
 			return err
@@ -230,12 +259,13 @@ func replaceBinary(ctx context.Context, name, version string,
 // fetch downloads the release file name of version into work, checks its
 // SHA-256, unpacks it and makes sure its binary starts and reports
 // version. It returns the folder it unpacked into.
-func fetch(ctx context.Context, name, version, work string) (string, error) {
+func fetch(ctx context.Context, name, version, work string, report func(Progress)) (string, error) {
 	base := repoURL + "/releases/download/v" + version + "/" + name
 	archive := filepath.Join(work, name)
-	if err := download(ctx, base, archive); err != nil {
+	if err := download(ctx, base, archive, report); err != nil {
 		return "", err
 	}
+	tell(report, Progress{Stage: Checking})
 	if err := checkSum(ctx, base+".sha256", archive); err != nil {
 		return "", err
 	}
@@ -277,7 +307,7 @@ func ApplyStaged(webDirs []string) error {
 }
 
 // download saves url to path.
-func download(ctx context.Context, url, path string) error {
+func download(ctx context.Context, url, path string, report func(Progress)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -294,17 +324,40 @@ func download(ctx context.Context, url, path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(file, resp.Body); err != nil {
+	progress := &countingWriter{report: report, total: resp.ContentLength}
+	if _, err := io.Copy(io.MultiWriter(file, progress), resp.Body); err != nil {
 		file.Close()
 		return fmt.Errorf("download %s: %w", filepath.Base(path), err)
 	}
 	return file.Close()
 }
 
+// countingWriter reports the bytes written to it as a download's
+// progress, at most every progressEvery and once more at the end.
+type countingWriter struct {
+	report func(Progress)
+	total  int64
+	done   int64
+	last   time.Time
+}
+
+// progressEvery is the pause between two reports of a download.
+const progressEvery = time.Second
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.done += int64(len(p))
+	if w.report != nil && (w.last.IsZero() || time.Since(w.last) >= progressEvery ||
+		w.done == w.total) {
+		w.last = time.Now()
+		w.report(Progress{Stage: Downloading, Done: w.done, Total: max(w.total, 0)})
+	}
+	return len(p), nil
+}
+
 // checkSum compares path with the SHA-256 the release publishes at url.
 func checkSum(ctx context.Context, url, path string) error {
 	sumFile := path + ".sha256"
-	if err := download(ctx, url, sumFile); err != nil {
+	if err := download(ctx, url, sumFile, nil); err != nil {
 		return err
 	}
 	text, err := os.ReadFile(sumFile)

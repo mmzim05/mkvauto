@@ -14,6 +14,7 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/profile"
+	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/wire"
 )
 
@@ -83,6 +84,28 @@ func (h *Hub) handleProfile(w http.ResponseWriter, r *http.Request, worker *Work
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleUpdateProgress takes the step a worker's update is at, which its
+// card shows. A step that is not one of an install is refused.
+func (h *Hub) handleUpdateProgress(w http.ResponseWriter, r *http.Request, worker *Worker) {
+	var p update.Progress
+	if err := readJSON(r, &p); err != nil || !validStage(p.Stage) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	h.reg.noteUpdate(worker.ID, p)
+	h.Emit("workers:update", map[string]interface{}{})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// validStage reports a step an install goes through.
+func validStage(stage update.Stage) bool {
+	switch stage {
+	case update.Downloading, update.Checking, update.Installing, update.Restarting:
+		return true
+	}
+	return false
 }
 
 func (h *Hub) handleClaim(w http.ResponseWriter, r *http.Request, worker *Worker) {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mmzim/mkvauto/internal/proc"
+	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/wire"
 )
 
@@ -175,4 +176,28 @@ func TestADownloadTheServerRefusesIsNotRetried(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("%d requests; want one, not retries", len(*calls))
 	}
+}
+
+func TestTheWorkerTellsTheServerItsUpdateSteps(t *testing.T) {
+	var got update.Progress
+	var path, auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth = r.URL.Path, r.Header.Get("Authorization")
+		json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	w := &Worker{client: http.DefaultClient, state: state{Token: "t"},
+		opts: Options{Server: srv.URL}}
+	w.tellUpdate(update.Progress{Stage: update.Downloading, Done: 10, Total: 20})
+	if path != "/worker/update" || auth != "Bearer t" ||
+		got.Stage != update.Downloading || got.Done != 10 || got.Total != 20 {
+		t.Fatalf("server heard %s %q %+v", path, auth, got)
+	}
+}
+
+func TestAnUpdateReportThatCannotBeSentDoesNotStopTheUpdate(t *testing.T) {
+	w := &Worker{client: http.DefaultClient, state: state{Token: "t"},
+		opts: Options{Server: "http://127.0.0.1:1"}}
+	w.tellUpdate(update.Progress{Stage: update.Installing}) // must return
 }

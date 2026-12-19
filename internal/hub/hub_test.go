@@ -610,6 +610,65 @@ func TestWorkerIsAskedToUpdateBetweenJobs(t *testing.T) {
 	}
 }
 
+func TestAnUpdatingWorkerShowsItsStepUntilItClaimsAgain(t *testing.T) {
+	a, srv, item := clusterApp(t)
+	id, token := joinRaw(t, a, srv)
+	a.Queue.Release(item.ID, id)
+	post := func(path, body string) int {
+		req, _ := http.NewRequest("POST", srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	card := func() Info {
+		for _, w := range a.Workers() {
+			if w.ID == id {
+				return w
+			}
+		}
+		t.Fatalf("no worker %s", id)
+		return Info{}
+	}
+	if err := a.UpdateVersion(id); err != nil {
+		t.Fatal(err)
+	}
+	if w := card(); !w.Updating || w.UpdateProgress != nil {
+		t.Fatalf("card %+v; want updating with no step yet (waiting for its job)", w)
+	}
+
+	if code := post("/worker/update", `{"stage":"downloading","done":512,"total":2048}`); code != 204 {
+		t.Fatalf("progress answered %d", code)
+	}
+	w := card()
+	if w.UpdateProgress == nil || w.UpdateProgress.Stage != update.Downloading ||
+		w.UpdateProgress.Done != 512 || w.UpdateProgress.Total != 2048 {
+		t.Fatalf("card %+v; want the download at 512 of 2048", w.UpdateProgress)
+	}
+	if code := post("/worker/update", `{"stage":"rm -rf"}`); code != 400 {
+		t.Errorf("an unknown step answered %d, want 400", code)
+	}
+	if card().UpdateProgress.Stage != update.Downloading {
+		t.Error("a refused report changed the step")
+	}
+
+	// The restarted worker claims again: the step is gone.
+	req, _ := http.NewRequest("POST", srv.URL+"/worker/claim", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Mkvauto-Version", update.Version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if w := card(); w.Updating || w.UpdateProgress != nil {
+		t.Fatalf("card %+v; want the update over and no step", w)
+	}
+}
+
 func TestWorkerStatsShowOnItsCard(t *testing.T) {
 	a, srv, _ := clusterApp(t)
 	id, token := joinRaw(t, a, srv)

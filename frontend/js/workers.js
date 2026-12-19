@@ -70,6 +70,7 @@ export function createWorkerCard(w) {
     <div class="worker-status"></div>
     <div class="worker-stats" aria-label="How busy this machine is"></div>
     <button type="button" class="worker-update" hidden></button>
+    <div class="worker-update-steps" hidden></div>
     <label class="worker-auto"
       title="${AUTO_ENCODE_HINT}">
       <input type="checkbox" class="ws-auto"> Auto encode</label>
@@ -84,6 +85,7 @@ export function createWorkerCard(w) {
     inAuto: el.querySelector('.ws-auto'),
     pause: el.querySelector('.worker-pause'),
     update: el.querySelector('.worker-update'),
+    updateSteps: el.querySelector('.worker-update-steps'),
     error: el.querySelector('.worker-error')
   };
   const entry = { el, ref };
@@ -134,6 +136,7 @@ export function createWorkerCard(w) {
 // than this app an update to the app's version. It updates between jobs:
 // a running job finishes first.
 export function renderWorkerUpdate(ref, w) {
+  renderUpdateSteps(ref, w);
   const target = updateState.current ? ` to v${updateState.current}` : '';
   const runs = w.version ? `It runs v${w.version}.` : 'Its version is unknown.';
   ref.update.hidden = !!w.local || !w.outdated;
@@ -148,6 +151,38 @@ export function renderWorkerUpdate(ref, w) {
     : w.update_error
       ? `${runs} ${w.update_error}`
       : `${runs} It updates between jobs and restarts itself.`;
+}
+// UPDATE_STEPS says what an updating worker's step is.
+const UPDATE_STEPS = {
+  downloading: 'Downloading',
+  checking: 'Checking the download',
+  installing: 'Installing',
+  restarting: 'Restarting'
+};
+// updateStep is the line and bar of an update that is under way: waiting
+// for the worker's job to end until it reports a step of its own.
+export function updateStep(progress) {
+  if (!progress) return { text: 'Waiting for its job to end', percent: 0 };
+  const text = UPDATE_STEPS[progress.stage] || progress.stage;
+  if (progress.stage === 'downloading' && progress.total) {
+    return {
+      text: `${text} ${formatBytes(progress.done || 0)} of ${formatBytes(progress.total)}`,
+      percent: (100 * (progress.done || 0)) / progress.total
+    };
+  }
+  return { text, percent: progress.stage === 'downloading' ? 0 : 100 };
+}
+// renderUpdateSteps shows the step of a running update on the card, and
+// nothing otherwise (a failed update keeps the error on its button).
+function renderUpdateSteps(ref, w) {
+  const show = !w.local && !!w.updating;
+  ref.updateSteps.hidden = !show;
+  if (!show) {
+    morphChildren(ref.updateSteps, []);
+    return;
+  }
+  const step = updateStep(w.update_progress);
+  morphChildren(ref.updateSteps, [usageBar('Update', step.text, step.percent)]);
 }
 // saveWorker saves changes to a worker's settings, keeping the rest as
 // they are; an error shows in errorEl.

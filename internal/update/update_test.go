@@ -5,10 +5,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -114,5 +118,81 @@ func TestApplyStagedSwapsInTheNewPage(t *testing.T) {
 		if _, err := os.Stat(leftover); err == nil {
 			t.Errorf("%s left behind", leftover)
 		}
+	}
+}
+
+// releaseServer serves a release archive holding a stand-in binary that
+// reports version, and its SHA-256, at the paths of a GitHub release.
+func releaseServer(t *testing.T, version string, padding int) {
+	t.Helper()
+	script := "#!/bin/sh\necho 'mkvauto " + version + "'\n# " +
+		string(bytes.Repeat([]byte("x"), padding)) + "\n"
+	archive := archiveOf(t, map[string]string{"mkvauto": script})
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	name := workerAsset(version)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/download/v" + version + "/" + name:
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			// In pieces, so the download has steps to report.
+			for start := 0; start < len(data); start += 1024 {
+				w.Write(data[start:min(start+1024, len(data))])
+			}
+		case "/releases/download/v" + version + "/" + name + ".sha256":
+			fmt.Fprintf(w, "%x  %s\n", sum, name)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	repoURL = srv.URL
+	t.Cleanup(func() { repoURL = Repo })
+}
+
+func TestFetchReportsTheDownloadThenTheChecks(t *testing.T) {
+	releaseServer(t, "9.9.9", 20000)
+	var steps []Progress
+	_, err := fetch(context.Background(), workerAsset("9.9.9"), "9.9.9", t.TempDir(),
+		func(p Progress) { steps = append(steps, p) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) < 2 || steps[0].Stage != Downloading || steps[0].Total == 0 {
+		t.Fatalf("steps %+v; want the download first, with its total", steps)
+	}
+	last := steps[len(steps)-1]
+	if last.Stage != Checking {
+		t.Fatalf("last step %+v; want checking", last)
+	}
+	end := steps[len(steps)-2]
+	if end.Stage != Downloading || end.Done != end.Total {
+		t.Fatalf("end of the download %+v; want all bytes in", end)
+	}
+}
+
+func TestFetchOfAWrongChecksumReportsNoInstall(t *testing.T) {
+	releaseServer(t, "9.9.9", 10)
+	old := repoURL
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if filepath.Ext(r.URL.Path) == ".sha256" {
+			fmt.Fprint(w, "deadbeef  x\n")
+			return
+		}
+		resp, err := http.Get(old + r.URL.Path)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		defer resp.Body.Close()
+		io.Copy(w, resp.Body)
+	}))
+	defer bad.Close()
+	repoURL = bad.URL
+	if _, err := fetch(context.Background(), workerAsset("9.9.9"), "9.9.9", t.TempDir(), nil); err == nil {
+		t.Fatal("a release whose checksum does not match was accepted")
 	}
 }

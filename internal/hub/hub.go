@@ -139,6 +139,12 @@ func (h *Hub) remoteInfo(w Worker, job string) Info {
 	if online {
 		stats = h.reg.statsOf(w.ID)
 	}
+	var progress *update.Progress
+	if w.UpdateTo != "" {
+		if p, ok := h.reg.updateOf(w.ID); ok {
+			progress = &p
+		}
+	}
 	return Info{
 		ID: w.ID, Name: w.Name, LastSeen: w.LastSeen,
 		Online: online, Stats: stats,
@@ -148,6 +154,7 @@ func (h *Hub) remoteInfo(w Worker, job string) Info {
 		EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
 		Version: w.Version, Outdated: w.Version != update.Version,
 		Updating: w.UpdateTo != "", UpdateError: w.UpdateError,
+		UpdateProgress: progress,
 	}
 }
 
@@ -177,6 +184,7 @@ func clip(text string, n int) string {
 // update it was asked for went. It returns the version the worker should
 // update to now ("" for none).
 func (h *Hub) noteVersion(r *http.Request, worker *Worker) string {
+	h.reg.clearUpdate(worker.ID)
 	version := clip(r.Header.Get("X-Mkvauto-Version"), 32)
 	failed := clip(r.Header.Get("X-Mkvauto-Update-Error"), 300)
 	if version == worker.Version && failed == "" &&

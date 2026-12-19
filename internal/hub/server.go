@@ -31,6 +31,7 @@ func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /worker/join", h.handleJoin)
 	mux.HandleFunc("POST /worker/claim", h.withWorker(h.handleClaim))
+	mux.HandleFunc("POST /worker/update", h.withWorker(h.handleUpdateProgress))
 	mux.HandleFunc("GET /worker/jobs/{id}/source", h.withWorker(h.handleSource))
 	mux.HandleFunc("GET /worker/jobs/{id}/preset", h.withWorker(h.handlePreset))
 	mux.HandleFunc("POST /worker/jobs/{id}/heartbeat", h.withWorker(h.handleHeartbeat))

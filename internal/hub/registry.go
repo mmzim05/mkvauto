@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/sysstats"
+	"github.com/mmzim/mkvauto/internal/update"
 )
 
 const (
@@ -93,6 +94,29 @@ func (c *registry) statsOf(id string) *sysstats.Stats {
 	return c.stats[id]
 }
 
+// noteUpdate keeps the step a worker's update is at.
+func (c *registry) noteUpdate(id string, p update.Progress) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.updates[id] = p
+}
+
+// updateOf is how far worker id's update is; ok is false when it reported
+// none.
+func (c *registry) updateOf(id string) (p update.Progress, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok = c.updates[id]
+	return p, ok
+}
+
+// clearUpdate forgets the step: a worker that claims is not updating.
+func (c *registry) clearUpdate(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.updates, id)
+}
+
 // workerColors are the default outline colours, one per worker in turn.
 var workerColors = []string{"#4fc3f7", "#81c784", "#ffb74d", "#ba68c8",
 	"#f06292", "#ffd54f", "#4db6ac", "#a1887f"}
@@ -113,11 +137,14 @@ type registry struct {
 	// reported (X-Mkvauto-Stats). Kept in memory only: it changes every
 	// few seconds and means nothing after a restart.
 	stats map[string]*sysstats.Stats
+	// updates is how far each updating worker is (POST /worker/update);
+	// memory only, and dropped at the worker's next claim.
+	updates map[string]update.Progress
 }
 
 func newRegistry(path string) *registry {
 	return &registry{path: path, codes: map[string]time.Time{},
-		stats: map[string]*sysstats.Stats{}}
+		stats: map[string]*sysstats.Stats{}, updates: map[string]update.Progress{}}
 }
 
 func (c *registry) load() error {

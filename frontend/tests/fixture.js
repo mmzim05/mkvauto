@@ -31,6 +31,7 @@ const test = base.extend({
           ({ defaults, answers }) => {
             const merged = { ...defaults, ...answers };
             window.__calls = [];
+            window.__answers = merged;
             const handlers = {};
             window.__emit = (name, payload) =>
               (handlers[name] || []).forEach(fn => fn(payload));
@@ -56,6 +57,9 @@ const test = base.extend({
         await page.goto('/index.html');
         await page.locator('#app, main').first().waitFor();
       },
+      // set changes what a method answers from now on.
+      set: (method, value) =>
+        page.evaluate(([m, v]) => (window.__answers[m] = v), [method, value]),
       emit: (name, payload) =>
         page.evaluate(([n, p]) => window.__emit(n, p), [name, payload]),
       calls: method =>

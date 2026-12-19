@@ -182,3 +182,44 @@ test('F11 toggles the desktop window fullscreen', async ({ page, backend }) => {
     .poll(() => page.evaluate(() => window.calls))
     .toEqual(['on', 'off']);
 });
+
+const worker = extra => ({
+  id: 'w1',
+  name: 'shire',
+  online: true,
+  enabled: true,
+  auto_encode: true,
+  version: '0.2.0',
+  outdated: true,
+  ...extra
+});
+
+test('an updating worker waits, then shows its download and steps', async ({
+  page,
+  backend
+}) => {
+  await backend.start({ GetWorkers: [worker({ updating: true })] });
+  const card = page.locator('.worker-card, #workers-list > *').first();
+  await expect(card.getByText('Waiting for its job to end')).toBeVisible();
+
+  await backend.set('GetWorkers', [
+    worker({
+      updating: true,
+      update_progress: { stage: 'downloading', done: 5000000, total: 20000000 }
+    })
+  ]);
+  await page.evaluate(() => window.__emit('workers:update', {}));
+  await expect(card.getByText(/Downloading 5\.0 MB of 20 MB/)).toBeVisible();
+  const fill = card.locator('.worker-update-steps .progress-bar-fill');
+  await expect(fill).toHaveAttribute('style', /width:25\.0%/);
+
+  await backend.set('GetWorkers', [
+    worker({ updating: true, update_progress: { stage: 'restarting' } })
+  ]);
+  await page.evaluate(() => window.__emit('workers:update', {}));
+  await expect(card.getByText('Restarting')).toBeVisible();
+
+  await backend.set('GetWorkers', [worker({ outdated: false })]);
+  await page.evaluate(() => window.__emit('workers:update', {}));
+  await expect(card.locator('.worker-update-steps')).toBeHidden();
+});

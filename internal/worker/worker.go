@@ -335,14 +335,36 @@ func (w *Worker) releaseLeftover() {
 // only when that fails. It runs between jobs, so no work is cut short.
 func (w *Worker) update(ctx context.Context, version string) error {
 	log.Printf("updating to mkvauto %s", version)
-	if err := update.InstallWorker(ctx, version); err != nil {
+	if err := update.InstallWorker(ctx, version, w.tellUpdate); err != nil {
 		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	w.tellUpdate(update.Progress{Stage: update.Restarting})
 	return syscall.Exec(exe, os.Args, os.Environ())
+}
+
+// tellUpdate tells the server the step the update is at, for the worker's
+// card. It never holds the update up: a report that does not get through
+// within a few seconds is dropped.
+func (w *Worker) tellUpdate(p update.Progress) {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		w.opts.Server+"/worker/update", bytes.NewReader(data))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+w.state.Token)
+	if resp, err := w.client.Do(req); err == nil {
+		resp.Body.Close()
+	}
 }
 
 // setStats adds how busy this machine is (X-Mkvauto-Stats), which the

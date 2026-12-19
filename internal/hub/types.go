@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/sysstats"
+	"github.com/mmzim/mkvauto/internal/update"
 )
 
 // Settings are what the window can change about a worker.
@@ -46,6 +47,9 @@ type Info struct {
 	Outdated    bool   `json:"outdated,omitempty"`
 	Updating    bool   `json:"updating,omitempty"`
 	UpdateError string `json:"update_error,omitempty"`
+	// UpdateProgress is the step its update is at once it has started
+	// (nil while it still finishes its job).
+	UpdateProgress *update.Progress `json:"update_progress,omitempty"`
 	// Stats is how busy a remote worker's machine is, while it is online.
 	// The page reads this machine's own from GetSystemStats.
 	Stats *sysstats.Stats `json:"stats,omitempty"`
