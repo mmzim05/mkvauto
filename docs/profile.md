@@ -49,3 +49,10 @@ whole film at 8 fps, 128x72 gray (brightness and structure only), and writes int
 - **Free space:** a clip cut stops with an error when the disk would fall under `PassMinFree` (50 GB).
 - Home Alone 2 (2 h): 203 s wall on 8 cores at idle priority, 398 scenes in 126 groups (79 of them one
   scene), shortest 4.0 s, median 10 s, longest 293 s.
+
+### Setup checks for the denoise tuning (#125)
+
+`pythonCheck` needs a python that imports `cv2` and `numpy` (the flow meter, `internal/profile/denoise.go`); it
+is `MKVAUTO_PYTHON` when set (a virtual environment's python), else `python3` on the PATH. A miss fails the
+check and says the film is not denoised. `cvvdpCheck` (torch and ColorVideoVDP) is `Optional`: it shows in the
+list but `setup.Failing` leaves it out; until it judges, the tuning uses the flow-aligned detail measure alone.

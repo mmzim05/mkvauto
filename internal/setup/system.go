@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/tools"
 )
 
@@ -26,6 +28,8 @@ type Check struct {
 	Fix string `json:"fix,omitempty"`
 	// CanFix means FixCheck(ID) can do it with a desktop password prompt.
 	CanFix bool `json:"can_fix"`
+	// Optional means a failure only costs a nicety: Failing leaves it out.
+	Optional bool `json:"optional,omitempty"`
 }
 
 // CheckOptions say what to check: the configured programs and drives.
@@ -59,6 +63,8 @@ func RunChecks(opts CheckOptions) []Check {
 		programCheck("handbrake", "HandBrake", opts.HandBrake, distro, canFix),
 		ffmpegCheck(distro, canFix),
 		grav1synthCheck(),
+		pythonCheck(),
+		cvvdpCheck(),
 		tesseractCheck(distro, canFix),
 		recoveryToolCheck("ddrescue", "ddrescue", "ddrescue", distro, canFix),
 		recoveryToolCheck("7zip", "7-Zip", "7z", distro, canFix),
@@ -71,7 +77,7 @@ func RunChecks(opts CheckOptions) []Check {
 func Failing(checks []Check) []Check {
 	var bad []Check
 	for _, c := range checks {
-		if !c.OK {
+		if !c.OK && !c.Optional {
 			bad = append(bad, c)
 		}
 	}
@@ -442,4 +448,47 @@ func (d distroInfo) installHint(id string) string {
 		return "sudo " + strings.Join(cmd, " ")
 	}
 	return "install " + id + " with your package manager"
+}
+
+// pythonCheck covers the python the denoise tuning measures with (optical
+// flow needs opencv). Without it the denoise search cannot run, so the
+// film is not denoised.
+func pythonCheck() Check {
+	c := Check{ID: "python", Name: "Python with opencv and numpy (denoise tuning)"}
+	py := profile.PythonCommand()
+	path, err := exec.LookPath(py)
+	if err != nil {
+		c.Detail = py + " not found: the denoise tuning cannot run, the film is not denoised"
+		c.Fix = "install python3, then pip install opencv-python-headless numpy (in a virtual environment: set MKVAUTO_PYTHON to its python)"
+		return c
+	}
+	lacking, err := profile.PythonLacks(context.Background(), path, "cv2", "numpy")
+	if err != nil || len(lacking) > 0 {
+		c.Detail = path + " cannot import " + strings.Join(lacking, ", ") + ": the denoise tuning cannot run, the film is not denoised"
+		c.Fix = "pip install opencv-python-headless numpy (in a virtual environment: set MKVAUTO_PYTHON to its python)"
+		return c
+	}
+	c.OK, c.Detail = true, path
+	return c
+}
+
+// cvvdpCheck covers ColorVideoVDP (and torch under it), the planned judge
+// of visible detail loss. Optional: until it is in use the tuning judges
+// with the flow-aligned detail measure alone.
+func cvvdpCheck() Check {
+	c := Check{ID: "cvvdp", Name: "ColorVideoVDP with torch (optional, judges visible detail loss)", Optional: true}
+	py, err := exec.LookPath(profile.PythonCommand())
+	if err != nil {
+		c.Detail = "python not found; the tuning uses the flow-aligned detail measure alone"
+		c.Fix = "pip install torch torchvision git+https://github.com/gfxdisp/ColorVideoVDP (module cvvdp is pycvvdp)"
+		return c
+	}
+	lacking, err := profile.PythonLacks(context.Background(), py, "torch", "pycvvdp")
+	if err != nil || len(lacking) > 0 {
+		c.Detail = "cannot import " + strings.Join(lacking, ", ") + "; the tuning uses the flow-aligned detail measure alone"
+		c.Fix = "pip install torch torchvision git+https://github.com/gfxdisp/ColorVideoVDP"
+		return c
+	}
+	c.OK, c.Detail = true, py
+	return c
 }

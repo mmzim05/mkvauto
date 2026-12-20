@@ -3,12 +3,15 @@ package profile
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Phase 2 of the encoder tuning (#121, #125): per group of scenes, the
@@ -332,9 +335,35 @@ func (m PythonMeter) Check(ctx context.Context) error {
 
 func (m PythonMeter) python() string {
 	if m.Python == "" {
-		return "python3"
+		return PythonCommand()
 	}
 	return m.Python
+}
+
+// PythonCommand is the interpreter the tuning scripts run with:
+// MKVAUTO_PYTHON when set (a virtual environment's python, say), else
+// python3 from the PATH.
+func PythonCommand() string {
+	if p := os.Getenv("MKVAUTO_PYTHON"); p != "" {
+		return p
+	}
+	return "python3"
+}
+
+// PythonLacks lists the modules python cannot import (nil: all there). An
+// error means python itself could not run.
+func PythonLacks(ctx context.Context, python string, modules ...string) ([]string, error) {
+	var lacking []string
+	for _, m := range modules {
+		if _, err := run(ctx, 30*time.Second, python, "-I", "-c", "import "+m); err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				return nil, err
+			}
+			lacking = append(lacking, m)
+		}
+	}
+	return lacking, nil
 }
 
 // Measure implements NoiseMeter.

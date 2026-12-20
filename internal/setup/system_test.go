@@ -147,3 +147,44 @@ func TestFfmpegWithoutLibvmafFailsTheCheck(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+// fakePython is a python that imports every module the first argument after
+// -c names unless the module is listed in missing.
+func fakePython(t *testing.T, missing string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "python")
+	script := "#!/bin/sh\ncase \"$*\" in *\"import " + missing + "\"*) exit 1;; esac\nexit 0\n"
+	if missing == "" {
+		script = "#!/bin/sh\nexit 0\n"
+	}
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestPythonWithoutOpencvFailsTheCheckAndTorchIsOnlyOptional(t *testing.T) {
+	t.Setenv("MKVAUTO_PYTHON", fakePython(t, "cv2"))
+	py := pythonCheck()
+	if py.OK || !strings.Contains(py.Detail, "cv2") || py.Fix == "" {
+		t.Fatalf("python check %+v", py)
+	}
+	t.Setenv("MKVAUTO_PYTHON", fakePython(t, "torch"))
+	if c := pythonCheck(); !c.OK {
+		t.Fatalf("python with opencv should pass: %+v", c)
+	}
+	cv := cvvdpCheck()
+	if cv.OK || !cv.Optional || !strings.Contains(cv.Detail, "torch") {
+		t.Fatalf("cvvdp check %+v", cv)
+	}
+	if got := Failing([]Check{cv}); len(got) != 0 {
+		t.Errorf("an optional check failing is not a failure: %v", got)
+	}
+}
+
+func TestNoPythonIsSaidPlainly(t *testing.T) {
+	t.Setenv("MKVAUTO_PYTHON", "/nonexistent/python")
+	if c := pythonCheck(); c.OK || !strings.Contains(c.Detail, "not found") {
+		t.Fatalf("%+v", c)
+	}
+}
