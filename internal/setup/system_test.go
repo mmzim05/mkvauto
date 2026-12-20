@@ -132,3 +132,18 @@ func TestDefaultConfigLoads(t *testing.T) {
 		t.Errorf("dirs = %q, %q", cfg.RawDir, cfg.EncodedDir)
 	}
 }
+
+func TestFfmpegWithoutLibvmafFailsTheCheck(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncat <<'EOF2'\n T.C scale V->V Scale the input video size.\n ... xpsnr N->V Calculate the XPSNR.\nEOF2\n"
+	for _, name := range []string{"ffmpeg", "ffprobe"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	c := ffmpegCheck(distroInfo{}, false)
+	if c.OK || !strings.Contains(c.Detail, "libvmaf") || strings.Contains(c.Detail, "xpsnr") {
+		t.Errorf("%+v", c)
+	}
+}

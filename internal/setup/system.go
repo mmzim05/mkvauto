@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+
+	"github.com/mmzim/mkvauto/internal/tools"
 )
 
 // Check is one requirement of the machine that mkvauto needs: a program,
@@ -56,6 +58,7 @@ func RunChecks(opts CheckOptions) []Check {
 		programCheck("makemkv", "MakeMKV", opts.MakeMKV, distro, false),
 		programCheck("handbrake", "HandBrake", opts.HandBrake, distro, canFix),
 		ffmpegCheck(distro, canFix),
+		grav1synthCheck(),
 		tesseractCheck(distro, canFix),
 		recoveryToolCheck("ddrescue", "ddrescue", "ddrescue", distro, canFix),
 		recoveryToolCheck("7zip", "7-Zip", "7z", distro, canFix),
@@ -92,12 +95,50 @@ func ffmpegCheck(d distroInfo, canFix bool) Check {
 	_, errFF := exec.LookPath("ffmpeg")
 	_, errProbe := exec.LookPath("ffprobe")
 	if errFF == nil && errProbe == nil {
-		c.OK, c.Detail = true, "found"
+		if missing := missingFilters(); len(missing) > 0 {
+			// Without libvmaf the encoder tuning scores nothing and keeps the
+			// rules' CRF (Home Alone 2 came out at 30 GB of 22 GB, #119).
+			c.Detail = "this ffmpeg has no " + strings.Join(missing, " and ") +
+				" filter: the encoder tuning cannot score its trial encodes and keeps the rules' CRF"
+			c.Fix = "put an ffmpeg build with libvmaf and xpsnr first on PATH (the service's PATH too)"
+			return c
+		}
+		c.OK, c.Detail = true, "found, with libvmaf and xpsnr"
 		return c
 	}
 	c.Detail = "ffmpeg and ffprobe are needed to inspect movies"
 	c.Fix = d.installHint("ffmpeg")
 	c.CanFix = canFix && d.packageCommand("ffmpeg") != nil
+	return c
+}
+
+// missingFilters lists the ffmpeg filters the encoder tuning scores with
+// that this ffmpeg lacks.
+func missingFilters() []string {
+	out, err := exec.Command("ffmpeg", "-hide_banner", "-filters").Output()
+	if err != nil {
+		return nil // not our business here: the program check says it
+	}
+	var missing []string
+	for _, name := range []string{"libvmaf", "xpsnr"} {
+		if !regexp.MustCompile(`(?m)^\s*\S+\s+` + name + `\s`).Match(out) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// grav1synthCheck covers the program that writes the film's grain table.
+// Without it the encoder keeps the real grain or synthesises its own, which
+// costs bits (Home Alone 2, #119).
+func grav1synthCheck() Check {
+	c := Check{ID: "grav1synth", Name: "grav1synth (writes the film's grain table)"}
+	if path, err := tools.Grav1synth(); err == nil {
+		c.OK, c.Detail = true, path
+		return c
+	}
+	c.Detail = "not found: no grain table, so the encoder keeps the real grain or its own (larger files)"
+	c.Fix = "go generate ./internal/tools (builds it, needs cargo, clang, ffmpeg headers), or put a grav1synth on PATH"
 	return c
 }
 

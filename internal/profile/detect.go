@@ -75,7 +75,8 @@ func Detect(ctx context.Context, handbrake, path string, hints Hints,
 	if err := MatchDetail(ctx, handbrake, path, analysis, &settings,
 		hints.Tuning, detailStep); err != nil {
 		settings.Reasons = append(settings.Reasons,
-			"detail matching failed ("+err.Error()+"); the base quality is kept")
+			"WARNING: encoder tuning did not run ("+err.Error()+"): the CRF is only the rules' estimate, "+
+				"never measured, and may be far too low for a grainy film")
 	}
 	grainFrom := analyzeShare + detailShareOfBar
 	grainStep := func(text string, done float64) {
@@ -84,7 +85,7 @@ func Detect(ctx context.Context, handbrake, path string, hints Hints,
 	if err := MatchGrain(ctx, handbrake, path, analysis, hints.Tuning, &settings,
 		grainStep); err != nil {
 		settings.Reasons = append(settings.Reasons,
-			"grain matching failed ("+err.Error()+"); the estimated grain synthesis is kept")
+			"WARNING: grain matching did not run ("+err.Error()+"): the estimated grain synthesis is kept")
 	}
 	return settings
 }
