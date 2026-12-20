@@ -239,3 +239,40 @@ func MergeScores(fns ...ScoreFunc) ScoreFunc {
 		return all, nil
 	}
 }
+
+// AdaptiveSweep is Sweep in two rounds: the coarse CRFs first, then single
+// steps around the CRF each preset picked from them (the knee and the points
+// either side of it), so no preset sits on the sweep's last point just for
+// lack of data. Points already measured are not encoded again.
+func (r SweepRunner) AdaptiveSweep(ctx context.Context, group int, clips []string, base EncodeParams,
+	coarse []float64, metrics []Metric, minCRF, maxCRF float64) (GroupSweep, error) {
+	sw, err := r.Sweep(ctx, group, clips, base, coarse)
+	if err != nil {
+		return sw, err
+	}
+	have := map[float64]bool{}
+	for _, p := range sw.Points {
+		have[p.CRF] = true
+	}
+	var extra []float64
+	for _, ps := range PresetSlope {
+		c, err := ChooseCRF(sw, metrics, ps.Slope, int(minCRF))
+		if err != nil {
+			continue // no metric fits: the plan says so later
+		}
+		for d := -1.0; d <= 1; d++ {
+			x := float64(c.CRF) + d
+			if x >= minCRF && x <= maxCRF && !have[x] {
+				have[x] = true
+				extra = append(extra, x)
+			}
+		}
+	}
+	more, err := r.Sweep(ctx, group, clips, base, extra)
+	if err != nil {
+		return sw, err
+	}
+	sw.Points = append(sw.Points, more.Points...)
+	sort.Slice(sw.Points, func(i, j int) bool { return sw.Points[i].CRF < sw.Points[j].CRF })
+	return sw, nil
+}

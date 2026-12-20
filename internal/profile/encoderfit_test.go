@@ -2,6 +2,7 @@ package profile
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"testing"
@@ -168,5 +169,55 @@ func TestSweepOnARealClip(t *testing.T) {
 	}
 	for _, p := range sw.Points {
 		t.Logf("crf %.0f: %.0f B/s, %.2f s/s, %v", p.CRF, p.BytesPerSecond, p.Seconds, p.Scores)
+	}
+}
+
+func TestAdaptiveSweepAddsPointsAroundEachPresetsCRFAndNoRepeats(t *testing.T) {
+	r := fakeRunner(t)
+	var seen []float64
+	enc := r.Encode
+	r.Encode = func(ctx context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
+		seen = append(seen, p.CRF)
+		return enc(ctx, clip, p, out)
+	}
+	// scores that bend so each preset has a knee inside the range
+	r.Score = func(_ context.Context, ref, dist string) (map[string]float64, error) {
+		st, _ := os.Stat(dist)
+		_ = st
+		return map[string]float64{"vmaf_mean": 90}, nil
+	}
+	// use the synthetic curve through a custom encoder instead: score by size
+	r.Encode = func(ctx context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
+		seen = append(seen, p.CRF)
+		return EncodeResult{Bytes: int64(1e6 * math.Exp(-0.1*(p.CRF-18))), Wall: time.Second, Seconds: 1},
+			os.WriteFile(out, []byte(g(p.CRF)), 0o644)
+	}
+	r.Score = func(_ context.Context, ref, dist string) (map[string]float64, error) {
+		b, _ := os.ReadFile(dist)
+		var crf float64
+		fmt.Sscan(string(b), &crf)
+		d := crf - 18
+		return map[string]float64{"vmaf_mean": 99 - 0.03*d*d}, nil
+	}
+	m := []Metric{{Name: "vmaf_mean", Weight: 1}}
+	sw, err := r.AdaptiveSweep(context.Background(), 1, []string{"a"}, EncodeParams{Preset: 6},
+		[]float64{18, 22, 26, 30, 34, 38, 42, 46}, m, 18, 46)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sw.Points) <= 8 {
+		t.Fatalf("no refinement points: %d", len(sw.Points))
+	}
+	count := map[float64]int{}
+	for _, c := range seen {
+		count[c]++
+		if count[c] > 1 {
+			t.Errorf("CRF %v encoded twice", c)
+		}
+	}
+	for i := 1; i < len(sw.Points); i++ {
+		if sw.Points[i].CRF <= sw.Points[i-1].CRF {
+			t.Fatal("points must be sorted by CRF")
+		}
 	}
 }

@@ -463,7 +463,7 @@ type RealOptions struct {
 	Denoise   DenoiseOptions
 	Grain     GrainOptions
 	Preset    int       // SVT-AV1 preset of the sweeps (default 8)
-	CRFs      []float64 // the sweep's CRFs (default 20 to 44 in steps of 4)
+	CRFs      []float64 // the coarse sweep's CRFs (default 18 to 46 in steps of 4)
 	Score     ScoreFunc // nil: VMAFScore
 	Ask       func(ctx context.Context, plans []PresetPlan) (string, error)
 	Progress  func(step string)
@@ -482,7 +482,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		o.Preset = 8
 	}
 	if len(o.CRFs) == 0 {
-		o.CRFs = []float64{20, 24, 28, 32, 36, 40, 44}
+		o.CRFs = []float64{18, 22, 26, 30, 34, 38, 42, 46}
 	}
 	if o.Score == nil {
 		o.Score = VMAFScore
@@ -542,7 +542,11 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		Sweep: func(ctx context.Context, group int, clips []string) (GroupSweep, error) {
 			r := SweepRunner{Score: o.Score, WorkDir: work(dir, fmt.Sprintf("sweep-%d", group))}
 			defer os.RemoveAll(r.WorkDir)
-			return r.Sweep(ctx, group, clips, EncodeParams{Preset: o.Preset}, o.CRFs)
+			lo, hi := o.CRFs[0], o.CRFs[0]
+			for _, c := range o.CRFs {
+				lo, hi = min(lo, c), max(hi, c)
+			}
+			return r.AdaptiveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset}, o.CRFs, DefaultMetrics, lo, hi)
 		},
 		Grain: func(ctx context.Context, raw, den string) (SceneGrain, error) {
 			opt := grain("grain")
