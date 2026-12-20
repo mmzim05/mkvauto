@@ -345,3 +345,15 @@ because every variant recomputes the clip's optical flow (about 20 s at 1080p). 
 - **Open:** flow cached once per clip (speed); the criterion limit; strength maps on more films; AI
   denoisers; whole-film timing (all need gandalf).
 Issue #125.
+
+## 2026-12-20 Grain on a lossless AV1 carrier, first real run (#127)
+
+Test: Taken, 2 s cut at 20 s (raw), the same cut denoised by nlmeans 3 (FFV1). Both encoded as 10-bit AV1 with
+SVT-AV1 `lossless=1` through ffmpeg libsvtav1 (4 s each at preset 8, files 50 MB and 34 MB), grav1synth `diff` of
+the two gave a table (13 s), `grav1synth apply` into the denoised carrier took under 1 s and the result is AV1.
+`TuneSceneGrain` (rough 8 strengths, fine 5 steps, brightness shaping): **strength x0.83, loss 0.25, 90% of the
+source's grain**, 36 s in all on cores 0-7 at idle priority. Settles: SVT-AV1 lossless together with a grain table
+and grav1synth apply works, and the decoder path judges it. Not settled: by-eye check of the restored grain; the
+end-to-end check that the final lossy encode does not shift the grain; whether a lossy carrier would give the same
+strength (the setting exists, not compared); more films.
+Issue #127.

@@ -76,3 +76,15 @@ parameter names as SvtAv1EncApp, `EncodeParams.Extra`); `VMAFScore` gives VMAF m
 - **Screening** (`SweepRunner.Screen`): each value of each parameter against the default at one CRF; ranked by
   `Gain`, the size saved plus the quality change valued at the default's own curve.
 - PROVISIONAL, all to be set by the testing step (#123): the floors, the slope factors, `MaxStep`, the weights.
+
+## Grain pass (phase 4, #121, #127)
+
+`internal/profile/grainpass.go`. Per clip (a scene, or a group's leader): raw clip and its denoised clip are encoded
+as AV1 carriers (`GrainOptions.Lossless`: SVT-AV1 `lossless=1`; off: a lossy carrier at `CarrierCRF`), grav1synth
+`diff` writes the table between the two, the table is written into copies of the denoised carrier at x0.3 to x1.4
+(8 strengths, rough), then steps around the best (fine), each copy decoded and judged with `compareGrain` against
+the raw clip. The table is then shaped by brightness (`bandFactors`) and kept only if it fits better.
+`CheckGrainMembers` tries a group's table and strength on each other clip (a member fails above 1.25 times its own
+best loss); `SmoothScales` limits the jump between neighbouring scenes (x1.5); `JoinGrainTables` joins per-scene
+tables into one for the film. Carrier, compare, apply and table steps are replaceable, so tests use fakes. The
+"run parallel with phase 3" setting belongs to the orchestration (#128), not to this file.
