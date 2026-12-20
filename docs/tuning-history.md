@@ -255,9 +255,8 @@ steps of the other filters are in the raw file.)
   settings, though by eye hqdn3d 8:6:10:10 and nlmeans 4 are visibly stronger; only Robin Hood (a soft,
   dark film) shows a clear rise (hqdn3d 8:6:10:10: .144). The flow-aligned reference and ColorVideoVDP
   (decided on #121) are needed, as planned.
-- Speed (8 s of 1080p, one job): hqdn3d, atadenoise, vaguedenoiser are real time or faster; fftdnoiz
-  and nlmeans are slower than real time; nlmeans was the slowest by a wide margin. The half-film-length
-  speed limit needs timing on the whole film before nlmeans is chosen.
+- Speed was not timed in this run (six jobs ran side by side). nlmeans and fftdnoiz are expected to be the
+  slow ones; the half-film-length speed limit needs a timing on a whole film before either is chosen.
 - Not done: bm3d, SVT-AV1 and grav1synth denoise, AI denoisers, the strength scale (share of noise
   removed), optical flow, ColorVideoVDP. Nothing is chosen from this table.
 Issue #119, #123.
