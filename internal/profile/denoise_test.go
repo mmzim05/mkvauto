@@ -1,0 +1,154 @@
+package profile
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeMeter reads the filter a fake denoise wrote into the "clip" and
+// answers from a model: sigma s removes 1-exp(-s/3) of the noise and a
+// share s/12 of the detail.
+type fakeMeter struct{ noise, detail float64 }
+
+func (f fakeMeter) Measure(_ context.Context, ref string, tests []string) (NoiseDetail, []NoiseDetail, error) {
+	base := NoiseDetail{Noise: f.noise, Detail: f.detail, Coverage: 1}
+	var out []NoiseDetail
+	for _, t := range tests {
+		b, err := os.ReadFile(t)
+		if err != nil {
+			return base, nil, err
+		}
+		s := 0.0
+		if i := strings.Index(string(b), "sigma="); i >= 0 {
+			s = atof(string(b)[i+6:])
+		}
+		out = append(out, NoiseDetail{Noise: f.noise * math.Exp(-s/3), Detail: f.detail * (1 - s/12), Coverage: 1})
+	}
+	return base, out, nil
+}
+
+func atof(s string) float64 {
+	var v float64
+	for i := len(s); i > 0; i-- {
+		if _, err := fmt.Sscan(s[:i], &v); err == nil {
+			return v
+		}
+	}
+	return 0
+}
+
+func fakeOptions(t *testing.T, m NoiseMeter) DenoiseOptions {
+	return DenoiseOptions{
+		Meter:   m,
+		WorkDir: t.TempDir(),
+		Denoisers: []Denoiser{{Name: "fft", Max: 12,
+			Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
+			Map:    StrengthMap{{0, 0}, {3, 0.63}, {12, 0.98}}}},
+		Denoise: func(_ context.Context, _, out, filter string) error {
+			return os.WriteFile(out, []byte(filter), 0o644)
+		},
+	}
+}
+
+func TestStrengthMapGoesBothWays(t *testing.T) {
+	m := StrengthMap{{0, 0}, {2, 0.5}, {4, 0.9}}
+	if got := m.Share(3); math.Abs(got-0.7) > 1e-9 {
+		t.Errorf("share at 3: %v", got)
+	}
+	if got := m.SettingFor(0.7); math.Abs(got-3) > 1e-9 {
+		t.Errorf("setting for .7: %v", got)
+	}
+	if m.Share(10) != 0.9 || m.SettingFor(2) != 4 {
+		t.Error("beyond the measured range the end point holds")
+	}
+}
+
+func TestTuneDenoiseFindsTheStrongestSettingThatKeepsTheDetail(t *testing.T) {
+	// detail kept = 1 - s/12 >= .85 up to s = 1.8
+	choice, err := TuneDenoise(context.Background(), "clip.mkv", fakeOptions(t, fakeMeter{noise: 10, detail: 4}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choice.Denoiser != "fft" || choice.Setting > 1.8+1e-9 || choice.Setting < 1.5 {
+		t.Fatalf("choice %+v", choice)
+	}
+	if choice.Detail < DefaultDetailKept {
+		t.Errorf("detail kept %v is under the criterion", choice.Detail)
+	}
+}
+
+func TestAClipWhoseNoiseCannotBeRemovedInPeaceIsLeftAlone(t *testing.T) {
+	opt := fakeOptions(t, fakeMeter{noise: 10, detail: 4})
+	opt.Criterion = func(ref, test NoiseDetail) bool { return false }
+	choice, err := TuneDenoise(context.Background(), "clip.mkv", opt)
+	if err != nil || choice.Denoiser != "" || choice.Reason == "" {
+		t.Fatalf("%+v %v", choice, err)
+	}
+}
+
+func TestCheckMembersReturnsTheClipsThatFail(t *testing.T) {
+	opt := fakeOptions(t, fakeMeter{noise: 10, detail: 4})
+	calls := 0
+	opt.Criterion = func(ref, test NoiseDetail) bool { calls++; return calls != 2 }
+	failed, err := CheckMembers(context.Background(), DenoiseChoice{Denoiser: "fft", Setting: 1}, []string{"a", "b", "c"}, opt)
+	if err != nil || len(failed) != 1 || failed[0] != "b" {
+		t.Fatalf("%v %v", failed, err)
+	}
+}
+
+func TestParseMeasure(t *testing.T) {
+	ref, out, err := parseMeasure("r\t2.5\t1.5\t0.9\nt\t1.0\t1.4\t0.9\n", 1)
+	if err != nil || ref.Noise != 2.5 || out[0].Detail != 1.4 {
+		t.Fatalf("%+v %+v %v", ref, out, err)
+	}
+	if _, _, err := parseMeasure("r\t1\t1\t1\n", 1); err == nil {
+		t.Error("a missing line is an error")
+	}
+}
+
+func TestPipeChunkFeedsTheEncoderWithoutAFile(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.mkv")
+	if b, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+		"testsrc=s=160x90:r=24:d=3", "-c:v", "libx264", src).CombinedOutput(); err != nil {
+		t.Skipf("no test film: %v %s", err, b)
+	}
+	out := filepath.Join(dir, "out.y4m")
+	if err := PipeChunk(context.Background(), src, 1, 2, "hqdn3d=2:1.5:3:3", []string{"sh", "-c", "cat > " + out}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(out)
+	if err != nil || st.Size() < 24*160*90 {
+		t.Fatalf("piped output %v %v", st, err)
+	}
+	if err := PipeChunk(context.Background(), src, 1, 2, "", []string{"false"}); err == nil {
+		t.Error("an encoder that fails is an error")
+	}
+}
+
+// MKVAUTO_TEST_CLIP is a clip to tune on for real (with MKVAUTO_TEST_PYTHON,
+// a Python that has opencv and numpy); ffmpeg and ffprobe come from the PATH.
+func TestTuneDenoiseOnARealClip(t *testing.T) {
+	clip := os.Getenv("MKVAUTO_TEST_CLIP")
+	if clip == "" {
+		t.Skip("MKVAUTO_TEST_CLIP not set")
+	}
+	meter := PythonMeter{Python: os.Getenv("MKVAUTO_TEST_PYTHON")}
+	if err := meter.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	choice, err := TuneDenoise(context.Background(), clip, DenoiseOptions{Meter: meter, WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%+v", choice)
+}
