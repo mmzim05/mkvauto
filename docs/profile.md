@@ -29,3 +29,23 @@ Moved out of CLAUDE.md. Each paragraph is one design constraint.
 
 
 **Setup checks for tuning** (#119): the ffmpeg check fails when this ffmpeg has no `libvmaf` or `xpsnr` filter, and a `grav1synth` check fails when the program is neither embedded nor on the PATH. A real encode of Home Alone 2 ran without both: no trial was scored, so the rules' CRF 21 stood, and with no grain table the encoder kept the real grain (30 GB from a 22 GB raw). A failed `MatchDetail` or `MatchGrain` now adds a reason that starts with `WARNING: ... did not run`.
+
+## Scene pass (phase 1 of the encoder tuning, #121, #124)
+
+`profile.PassScenes` (`internal/profile/scenepass.go`, `mkvauto scenes FILE DIR [nofiles]`) reads the
+whole film at 8 fps, 128x72 gray (brightness and structure only), and writes into DIR `scenes.json`,
+`groups.json` and `clips/scene-NNNN.mkv`, one 4 s FFV1 clip per scene.
+
+- **Shots:** a cut is a step of the 16-bin brightness histogram over 0.2 and over 3 times the median
+  step 8 samples each side. Fades and dissolves: none (`detectFades` is a marked stub; the by-eye
+  test of two rules is in `docs/tuning-history.md`, the open question on #95).
+- **Scenes:** a shot joins the scene before it when its fingerprint is under 0.25 from the scene's running
+  average. Fingerprint: histogram, dark/mid/bright share, edge density, flat share, motion, contrast.
+  A scene under 4 s joins the neighbour (before or after) it looks most like, shortest first, so every
+  second of the film is in exactly one scene of at least 4 s. No maximum.
+- **Groups:** scenes in time order join the first group whose first scene is under 0.15 away. `MemberCheck`
+  (nil accepts) lets a later measurement refuse a member; the scene then starts a group.
+- **Clip:** the 4 s window (starts one second apart) closest to the scene's fingerprint.
+- **Free space:** a clip cut stops with an error when the disk would fall under `PassMinFree` (50 GB).
+- Home Alone 2 (2 h): 203 s wall on 8 cores at idle priority, 398 scenes in 126 groups (79 of them one
+  scene), shortest 4.0 s, median 10 s, longest 293 s.
