@@ -283,3 +283,44 @@ three points around each candidate).
   other four films have the same counts pattern (cuts 20 to 49 per 2.6 min; black runs and dissolve
   candidates are few) but were not checked by eye. Two new Blu-rays are not yet filed.
 Issue #123, #124.
+
+## 2026-12-20 Flow-aligned noise and detail measure on the denoise variants (#123)
+
+Method (prototype, not in the repo yet): Home Alone 2 and Taken, two 2 s lossless cuts each (24 fps,
+1080p, taken at 20 s and 70 s of the test clips), ten denoise variants per cut (hqdn3d 2:1.5:3:3,
+4:3:6:6, 8:6:10:10; fftdnoiz sigma 2, 4, 8; nlmeans s 1, 2, 4; atadenoise default). Optical flow
+(OpenCV DIS, medium) between neighbouring frames comes from the source only, so every variant is aligned
+the same way. Pixels kept: forward-backward flow error under 1 px and flow under 16 px (fast motion
+dropped). Fine-detail band = frame minus a Gaussian of sigma 1. **Noise** = what two aligned frames do
+not share, mean((A-B)^2)/2. **Consistent detail** = what they do share, mean(A*B) (uncorrelated noise
+cancels). Reported: noise removed = 1 - noise(variant)/noise(source); detail kept =
+detail(variant)/detail(source).
+
+| variant | HA2 20 s | HA2 70 s | Taken 20 s | Taken 70 s |
+|---|---|---|---|---|
+| hqdn3d 2:1.5:3:3 | .10 / .99 | .11 / .99 | .24 / .97 | .05 / .97 |
+| hqdn3d 4:3:6:6 | .36 / .94 | .36 / .97 | .49 / .94 | .23 / .89 |
+| hqdn3d 8:6:10:10 | .71 / .83 | .64 / .89 | .66 / .90 | .58 / .78 |
+| fftdnoiz 2 | .50 / .86 | .50 / .89 | .73 / .86 | .46 / .83 |
+| fftdnoiz 4 | .65 / .78 | .63 / .84 | .76 / .82 | .67 / .74 |
+| fftdnoiz 8 | .78 / .68 | .74 / .78 | .76 / .77 | .85 / .63 |
+| nlmeans 1 | .00 / 1.00 | .02 / 1.00 | .47 / .96 | .02 / .98 |
+| nlmeans 2 | .48 / .86 | .40 / .95 | .77 / .91 | .12 / .95 |
+| nlmeans 4 | .96 / .70 | .82 / .82 | .86 / .83 | .91 / .73 |
+| atadenoise | .02 / 1.00 | .03 / 1.00 | .08 / .98 | .02 / .97 |
+
+(noise removed / detail kept; share of pixels kept by the flow mask: 0.52 on Home Alone 2, 0.84 and
+0.45 on the two Taken cuts.)
+
+- **The measure grades denoise.** Inside each family noise removed rises and detail kept falls with the
+  setting, in all four cuts; the old detail measure stayed under 0.01 on the same files. Strength steps
+  are visible as numbers (hqdn3d 4:3:6:6 about a third of the noise, nlmeans 4 about nine tenths).
+- **Settings do not line up across families.** nlmeans s=1 removes none, s=2 about half, s=4 most
+  of it; the jump is steep. Per-denoiser strength maps (the 0 to 100 scale) are needed, as planned.
+- **Not settled:** (a) agreement with ColorVideoVDP (the second criterion): torch and cvvdp 0.5.8 are
+  installed on gandalf and a 2 s 1080p pair takes about 4 s, but gandalf was ordered free for the owner,
+  so the check waits. (b) Size at CRF 28 does not follow noise removed alone: on Home Alone 2 nlmeans 2
+  gave the smaller encode (40% of none) but removed less noise than fftdnoiz 4 (54%); spatial smoothing
+  of fine texture also shrinks the file. Noise removed is a visibility criterion, not a size predictor.
+  (c) A cut with a low mask share (0.45 to 0.52) is graded on the pixels that stay in the mask only.
+Issue #123.
