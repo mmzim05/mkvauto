@@ -260,3 +260,26 @@ steps of the other filters are in the raw file.)
 - Not done: bm3d, SVT-AV1 and grav1synth denoise, AI denoisers, the strength scale (share of noise
   removed), optical flow, ColorVideoVDP. Nothing is chosen from this table.
 Issue #119, #123.
+
+## 2026-12-20 Scene pass: fades and dissolves on Home Alone 2 (#123, #124)
+
+Question: does the scene pass need its own rule for fades and dissolves, beyond the histogram cut
+detector? Data: the 8 fps fingerprint of the whole film (2 h), checked by eye on the raw (stills at
+three points around each candidate).
+
+- **Black-level rule (mean brightness under 20 for 2 samples or more) is wrong.** 302 runs, 203 of
+  them 3 s or shorter. Six random short runs by eye: all dark moments inside a scene, none a fade
+  between scenes. A stricter level (under 4) gives 16 runs, 9 of them 3 s or shorter; six by eye: dark
+  beats inside a scene or a cut through a dark frame, plus the end credits. No real fade to black among
+  them.
+- **Dissolve rule (histogram distance over 0.75 s above 0.35 with no single step a cut)** gives 77
+  candidates. Six by eye: one real dissolve (radar to plane), five fast camera moves or pans inside a
+  scene. Precision about 1 in 6 on this sample; recall not measured.
+- **Settled:** no fade or dissolve rule goes into the default scene pass. The cut detector plus the
+  running-average merge already find the boundaries that matter, and a rule that fires on dark scenes
+  and pans would split scenes that belong together. A dissolve rule would need the motion feature to
+  exclude camera moves; it is not worth building until a film shows scenes the merge cannot separate.
+- **Not settled:** recall of the cut detector for real dissolves (no ground truth). Test clips of the
+  other four films have the same counts pattern (cuts 20 to 49 per 2.6 min; black runs and dissolve
+  candidates are few) but were not checked by eye. Two new Blu-rays are not yet filed.
+Issue #123, #124.
