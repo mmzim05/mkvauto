@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func fakeDeps(denoiseFails ...int) TuneDeps {
@@ -117,5 +119,57 @@ func TestAFailingPhaseStopsTheRunAndSaysWhich(t *testing.T) {
 	_, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced", ParallelWithEncoder: true}, deps)
 	if err == nil || !strings.Contains(err.Error(), "grain group") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// MKVAUTO_TEST_FILM: a short film (a minute or less) to take through the
+// whole real run: scene pass, denoise, sweeps, grain, preset, final encode and
+// check. Needs ffmpeg with libvmaf and libsvtav1, SvtAv1EncApp, grav1synth and
+// MKVAUTO_TEST_PYTHON (opencv, numpy) on the PATH. It is slow.
+func TestTuningRunEndToEndOnARealFilm(t *testing.T) {
+	film := os.Getenv("MKVAUTO_TEST_FILM")
+	if film == "" {
+		t.Skip("MKVAUTO_TEST_FILM not set")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	if keep := os.Getenv("MKVAUTO_TEST_KEEP"); keep != "" {
+		dir = keep
+	}
+	a, err := probe(ctx, film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnt, err := run(ctx, 10*time.Minute, "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+		"-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, _ := strconv.Atoi(strings.TrimSpace(string(cnt)))
+	deps := NewTuneDeps(RealOptions{Src: film,
+		Meter:     PythonMeter{Python: os.Getenv("MKVAUTO_TEST_PYTHON")},
+		Denoise:   DenoiseOptions{StepShare: 0.25, FineSteps: 2},
+		Denoisers: DefaultDenoisers[:2], // hqdn3d and fftdnoiz: nlmeans is too slow for a test
+		Grain:     GrainOptions{Lossless: true, Seconds: 4},
+		CRFs:      []float64{24, 32, 40},
+		Progress:  func(s string) { t.Log("step:", s) }})
+	res, err := RunTuning(ctx, dir, TuneSettings{Preset: "balanced", Title: "End to end", ReportDir: filepath.Join(dir, "reports"), SweepClips: 1}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("scenes %d, chosen %s, report %s", len(res.Scenes), res.Chosen, res.ReportPath)
+	for _, pl := range res.Plans {
+		t.Logf("%s: %s, %s %s", pl.Name, bytesText(pl.EstBytes), hoursMinutes(pl.EstTime), pl.Warning)
+	}
+	out := filepath.Join(dir, "final.mkv")
+	fr, err := RunFinal(ctx, film, dir, out, a.FPS, frames, res, DefaultDenoisers[:2],
+		FinalDeps{Parallel: 2, CheckSpots: []float64{2, a.Duration / 2}, Encode: SvtAv1App("", 8, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(out)
+	t.Logf("final %s, source %s", bytesText(float64(st.Size())), func() string { s, _ := os.Stat(film); return bytesText(float64(s.Size())) }())
+	for _, c := range fr.Checks {
+		t.Logf("check at %.0f s: %v grain ratio %.2f loss %.2f detail loss %.3f", c.At, c.Scores, c.GrainRatio, c.GrainLoss, c.DetailLoss)
 	}
 }

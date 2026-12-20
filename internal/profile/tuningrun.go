@@ -440,3 +440,112 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 	}
 	return result, nil
 }
+
+// RealOptions are the settings of the real steps (NewTuneDeps).
+type RealOptions struct {
+	Src       string
+	Meter     NoiseMeter // nil: PythonMeter{}
+	Denoise   DenoiseOptions
+	Grain     GrainOptions
+	Preset    int       // SVT-AV1 preset of the sweeps (default 8)
+	CRFs      []float64 // the sweep's CRFs (default 20 to 44 in steps of 4)
+	Score     ScoreFunc // nil: VMAFScore
+	Ask       func(ctx context.Context, plans []PresetPlan) (string, error)
+	Progress  func(step string)
+	NoClips   bool
+	Denoisers []Denoiser
+}
+
+// NewTuneDeps wires the real steps: the scene pass (#124), the denoise search
+// (#125), the encoder sweeps (#126) and the grain pass (#127). Work folders
+// for the steps are made under the run's folder.
+func NewTuneDeps(o RealOptions) TuneDeps {
+	if o.Meter == nil {
+		o.Meter = PythonMeter{}
+	}
+	if o.Preset == 0 {
+		o.Preset = 8
+	}
+	if len(o.CRFs) == 0 {
+		o.CRFs = []float64{20, 24, 28, 32, 36, 40, 44}
+	}
+	if o.Score == nil {
+		o.Score = VMAFScore
+	}
+	work := func(dir, name string) string { return filepath.Join(dir, "work", name) }
+	var dir string
+	dn := func(sub string) DenoiseOptions {
+		d := o.Denoise
+		d.Meter, d.WorkDir = o.Meter, work(dir, sub)
+		if o.Denoisers != nil {
+			d.Denoisers = o.Denoisers
+		}
+		return d
+	}
+	grain := func(sub string) GrainOptions {
+		g := o.Grain
+		g.WorkDir = work(dir, sub)
+		return g
+	}
+	return TuneDeps{
+		Progress: o.Progress,
+		Ask:      o.Ask,
+		Scenes: func(ctx context.Context, d string) (*ScenePass, error) {
+			dir = d
+			return PassScenes(ctx, o.Src, d, ScenePassOptions{NoClips: o.NoClips})
+		},
+		Denoise: func(ctx context.Context, clip string) (DenoiseChoice, error) {
+			return TuneDenoise(ctx, clip, dn("denoise"))
+		},
+		Members: func(ctx context.Context, c DenoiseChoice, clips []string) ([]int, error) {
+			failed, err := CheckMembers(ctx, c, clips, dn("denoise-members"))
+			var idx []int
+			for _, f := range failed {
+				for i, c := range clips {
+					if c == f {
+						idx = append(idx, i)
+					}
+				}
+			}
+			return idx, err
+		},
+		Apply: func(ctx context.Context, c DenoiseChoice, in, out string) error {
+			if c.Denoiser == "" {
+				return copyFile(in, out)
+			}
+			denoisers := o.Denoisers
+			if denoisers == nil {
+				denoisers = DefaultDenoisers
+			}
+			for _, d := range denoisers {
+				if d.Name == c.Denoiser {
+					return denoiseClip(ctx, in, out, d.Filter(c.Setting))
+				}
+			}
+			return fmt.Errorf("unknown denoiser %q", c.Denoiser)
+		},
+		Sweep: func(ctx context.Context, group int, clips []string) (GroupSweep, error) {
+			r := SweepRunner{Score: o.Score, WorkDir: work(dir, fmt.Sprintf("sweep-%d", group))}
+			defer os.RemoveAll(r.WorkDir)
+			return r.Sweep(ctx, group, clips, EncodeParams{Preset: o.Preset}, o.CRFs)
+		},
+		Grain: func(ctx context.Context, raw, den string) (SceneGrain, error) {
+			opt := grain("grain")
+			defer os.RemoveAll(opt.WorkDir)
+			return TuneSceneGrain(ctx, raw, den, opt)
+		},
+		GrainMembers: func(ctx context.Context, sg SceneGrain, m []GrainClip) ([]int, error) {
+			opt := grain("grain-members")
+			defer os.RemoveAll(opt.WorkDir)
+			return CheckGrainMembers(ctx, sg, m, 0, opt)
+		},
+	}
+}
+
+func copyFile(in, out string) error {
+	b, err := os.ReadFile(in)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, b, 0o644)
+}

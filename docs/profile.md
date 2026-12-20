@@ -109,3 +109,22 @@ tables into one for the film. Carrier, compare, apply and table steps are replac
 (needs git, cmake, nasm, a compiler; `PREFIX`, `VERSION`, `JOBS` change it); `svtav1Check` in the setup checks
 reports it. A real run: SvtAv1EncApp took the piped 10-bit y4m (`-i stdin --crf --preset --film-grain 0
 --input-depth 10 -b out.ivf`), three chunks at two CRFs joined into one AV1 film of exactly the source's frames.
+
+## Tuning run (#121)
+
+`RunTuning` (`internal/profile/tuningrun.go`) takes the film through phases 1 to 4 and the report in one call, with the
+heavy steps as `TuneDeps` (the real ones come from `NewTuneDeps`; tests use fakes):
+
+1. scenes and groups (`PassScenes`);
+2. denoise search on each group's leader, then the members checked; a member that fails leaves the group and is tuned
+   alone (a note says so); the denoised clips are written to `denoised/`;
+3. CRF sweep per group on the first `SweepClips` (3) denoised clips;
+4. grain per group leader, members checked (a failed member gets its own strength); `ParallelWithEncoder` runs this
+   at the same time as step 3 (same result, tested under the race detector);
+5. grain strengths smoothed across cuts, tables joined into the film's table;
+6. three presets planned; the preset is `TuneSettings.Preset` ("quality", "balanced", "saver") or, for "" or "ask",
+   `Deps.Ask`; asking with nobody to ask is an error, never a silent pick;
+7. `tuning.json` in the work folder and the PDF report in `ReportDir`.
+
+`RunFinal` then encodes the chosen preset: chunks with the scene filters piped into SvtAv1EncApp, joined, the film
+grain written in, and `EndToEndCheck` on chosen stretches.
