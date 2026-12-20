@@ -49,11 +49,10 @@ func TestWithTooFewFilmsTheSearchStartsWhereItAlwaysDidAndSaysSo(t *testing.T) {
 	if got.Move != 0 || len(got.Films) != 0 || !strings.Contains(got.Why, "cold start") {
 		t.Errorf("%+v", got)
 	}
-	empty, err := Warm()
-	if err != nil {
+	if _, err := Warm(); err != nil {
 		t.Fatalf("the embedded table does not parse: %v", err)
 	}
-	if w := empty.Predict(Features{}, ""); w.Move != 0 {
+	if w := (&WarmTable{}).Predict(Features{}, ""); w.Move != 0 {
 		t.Errorf("an empty table moved the start: %+v", w)
 	}
 }
