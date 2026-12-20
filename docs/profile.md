@@ -88,3 +88,19 @@ the raw clip. The table is then shaped by brightness (`bandFactors`) and kept on
 best loss); `SmoothScales` limits the jump between neighbouring scenes (x1.5); `JoinGrainTables` joins per-scene
 tables into one for the film. Carrier, compare, apply and table steps are replaceable, so tests use fakes. The
 "run parallel with phase 3" setting belongs to the orchestration (#128), not to this file.
+
+## Report and final encode (#128)
+
+- **Report** (`tuningreport.go`, `pdf.go`): `WriteReport(dir, TuningReport)` writes `Tuning report.pdf` (own PDF
+  writer, no dependency): a summary page (presets with estimated size and encoder time, warnings over the ideal, the
+  chosen preset, notes), denoise charts (detail kept against noise removed per denoiser, the longest groups) and one
+  page per charted group with a chart per metric: measured points, fit line, knee, the three presets' CRFs in colour.
+  An earlier report is renamed with its date.
+- **Preset** (`PickPreset`): "ask" (or empty) tells the caller to ask the owner; "quality", "balanced" or "saver" fixes it.
+- **Final encode** (`finalencode.go`): `ChunkFrames` cuts at the scene starts into whole frames (every frame once);
+  `EncodeChunks` runs ffmpeg (scene denoise filter, 10-bit y4m) into the encoder's stdin (`SvtAv1App` builds
+  SvtAv1EncApp's command line: CRF per scene, film-grain 0), `Parallel` chunks at once, finished chunks kept in a
+  `.done` marker so a restart goes on; `JoinChunks` concat-copies them and muxes the film's other streams and chapters
+  back; `WriteFilmGrain` writes the joined table (`JoinGrainTables`) into the film once, instead of slicing a table
+  per chunk (same result, one grav1synth run). `EndToEndCheck` cuts stretches of the original and the final film and
+  reports scores, grain ratio and loss, detail loss; it reports, it does not pass or fail.

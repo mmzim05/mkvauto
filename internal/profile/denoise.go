@@ -423,15 +423,19 @@ func parseMeasure(out string, tests int) (NoiseDetail, []NoiseDetail, error) {
 // pipe that encoder (program and arguments) reads from its stdin. Both run
 // under the worker's limits; the first error of either is returned.
 func PipeChunk(ctx context.Context, src string, start, end float64, filter string, encoder []string) error {
-	if len(encoder) == 0 {
-		return fmt.Errorf("no encoder command")
-	}
 	args := []string{"-nostdin", "-v", "error", "-ss", g(start), "-i", src, "-t", g(end - start),
 		"-map", "0:v:0", "-an", "-sn", "-dn"}
 	if filter != "" {
 		args = append(args, "-vf", filter)
 	}
-	args = append(args, "-strict", "-1", "-f", "yuv4mpegpipe", "-")
+	return pipeCommands(ctx, append(args, "-strict", "-1", "-f", "yuv4mpegpipe", "-"), encoder)
+}
+
+// pipeCommands runs ffmpeg with args and feeds its stdout to encoder's stdin.
+func pipeCommands(ctx context.Context, args, encoder []string) error {
+	if len(encoder) == 0 {
+		return fmt.Errorf("no encoder command")
+	}
 	feed := command(ctx, "ffmpeg", args...)
 	enc := command(ctx, encoder[0], encoder[1:]...)
 	pipe, err := feed.StdoutPipe()
