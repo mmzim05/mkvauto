@@ -137,6 +137,8 @@ type DenoiseChoice struct {
 	Strength float64 `json:"strength"` // share of noise removed, 0..100
 	Detail   float64 `json:"detail"`   // detail kept, 0..1
 	Reason   string  `json:"reason"`
+	// Series are the variants measured, per denoiser, for the report.
+	Series []DenoiseSeries `json:"series,omitempty"`
 }
 
 // DenoiseOptions are the parts of the search a caller can change.
@@ -217,7 +219,15 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 	}
 	best := DenoiseChoice{Reason: fmt.Sprintf("no denoiser removed %.0f%% of the noise without losing detail", opt.MinGain*100)}
 	n := 0
+	var all []DenoiseSeries
 	for _, d := range opt.Denoisers {
+		series := DenoiseSeries{Denoiser: d.Name}
+		var lastPoint *DenoisePoint
+		note := func(m NoiseDetail) DenoisePoint {
+			pt := DenoisePoint{Removed: share(refM, m), Kept: m.Detail / maxF(refM.Detail, 1e-9)}
+			series.Points = append(series.Points, pt)
+			return pt
+		}
 		lastOK, lastShare, lastDetail := 0.0, 0.0, 1.0
 		failSetting := 0.0
 		for target := opt.StepShare; target <= 1.0001; target += opt.StepShare {
@@ -230,10 +240,12 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 			if err != nil {
 				return best, err
 			}
+			pt := note(m)
 			if !opt.Criterion(refM, m) {
 				failSetting = setting
 				break
 			}
+			lastPoint = &pt
 			lastOK, lastShare, lastDetail = setting, share(refM, m), m.Detail/maxF(refM.Detail, 1e-9)
 		}
 		for i := 0; i < opt.FineSteps && failSetting > 0; i++ {
@@ -246,12 +258,16 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 			if err != nil {
 				return best, err
 			}
+			pt := note(m)
 			if opt.Criterion(refM, m) {
+				lastPoint = &pt
 				lastOK, lastShare, lastDetail = mid, share(refM, m), m.Detail/maxF(refM.Detail, 1e-9)
 			} else {
 				failSetting = mid
 			}
 		}
+		series.Chosen = lastPoint
+		all = append(all, series)
 		if lastShare >= opt.MinGain && lastShare*100 > best.Strength {
 			best = DenoiseChoice{Denoiser: d.Name, Setting: lastOK, Strength: lastShare * 100,
 				Detail: lastDetail,
@@ -259,6 +275,7 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 					d.Name, g(lastOK), lastShare*100, lastDetail*100)}
 		}
 	}
+	best.Series = all
 	return best, nil
 }
 

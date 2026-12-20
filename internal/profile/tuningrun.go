@@ -1,0 +1,442 @@
+package profile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/mmzim/mkvauto/internal/fsutil"
+	"github.com/mmzim/mkvauto/internal/tools"
+)
+
+// The tuning run (#121): phases 1 to 4 in one call, then the report. The
+// heavy steps are TuneDeps functions, so the run's own logic (groups, member
+// checks and splits, the parallel mode, the preset choice, the saved result)
+// is tested with fakes, and the real steps are the ones built in #124 to
+// #127. The final encode is RunFinal.
+
+// TuneSettings are the choices the run takes from the app.
+type TuneSettings struct {
+	// Preset is "quality", "balanced" or "saver"; "" or "ask" asks the owner.
+	Preset string
+	// ParallelWithEncoder runs the grain pass (phase 4) at the same time as
+	// the encoder sweeps (phase 3): the grain needs only phases 1 and 2.
+	ParallelWithEncoder bool
+	// SweepClips is how many of a group's clips its CRF sweep encodes
+	// (default 3: the leader and the next two).
+	SweepClips int
+	Plan       PlanOptions
+	// ReportDir is the title's reports folder ("" writes no report).
+	ReportDir string
+	Title     string
+}
+
+// TuneDeps are the heavy steps of the run.
+type TuneDeps struct {
+	// Scenes is phase 1: scenes, groups and one raw clip per scene (Clip is
+	// the path relative to dir).
+	Scenes func(ctx context.Context, dir string) (*ScenePass, error)
+	// Denoise is phase 2 for a group's leader clip (raw, absolute path).
+	Denoise func(ctx context.Context, clip string) (DenoiseChoice, error)
+	// Members checks a group's choice on its other clips and returns those
+	// that fail (by position in clips).
+	Members func(ctx context.Context, choice DenoiseChoice, clips []string) ([]int, error)
+	// Apply writes the clip denoised by choice to out (a copy when choice
+	// leaves the clip alone).
+	Apply func(ctx context.Context, choice DenoiseChoice, in, out string) error
+	// Sweep is phase 3 for a group: its CRF sweep on the denoised clips.
+	Sweep func(ctx context.Context, group int, denoised []string) (GroupSweep, error)
+	// Grain is phase 4 for one clip; GrainMembers checks it on a group's
+	// others (failed by position), those are tuned alone with Grain.
+	Grain        func(ctx context.Context, raw, denoised string) (SceneGrain, error)
+	GrainMembers func(ctx context.Context, group SceneGrain, members []GrainClip) ([]int, error)
+	// Ask lets the owner pick a preset (settings Preset ""/"ask"); nil with
+	// "ask" is an error: a silent pick would be a hidden decision.
+	Ask func(ctx context.Context, plans []PresetPlan) (string, error)
+	// Progress says which step runs.
+	Progress func(step string)
+}
+
+// SceneDecision is what the run decided for one scene.
+type SceneDecision struct {
+	Scene    int           `json:"scene"`
+	Group    int           `json:"group"`
+	Denoise  DenoiseChoice `json:"denoise"`
+	Grain    SceneGrain    `json:"grain"`
+	Denoised string        `json:"denoised"` // clip path, relative to the work folder
+}
+
+// TuningResult is the run's output, saved as tuning.json.
+type TuningResult struct {
+	Title      string          `json:"title"`
+	Made       time.Time       `json:"made"`
+	Duration   float64         `json:"duration"`
+	Scenes     []PassScene     `json:"scenes"`
+	Decisions  []SceneDecision `json:"decisions"`
+	Sweeps     []GroupSweep    `json:"sweeps"`
+	Plans      []PresetPlan    `json:"plans"`
+	Chosen     string          `json:"chosen"`
+	FilmGrain  string          `json:"film_grain"` // joined table text
+	ReportPath string          `json:"report_path,omitempty"`
+	Notes      []string        `json:"notes,omitempty"`
+}
+
+// RunTuning runs phases 1 to 4 on the film whose work is in dir, plans the
+// three presets, gets the preset and writes tuning.json (and the PDF report).
+func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps) (*TuningResult, error) {
+	step := func(s string) {
+		if deps.Progress != nil {
+			deps.Progress(s)
+		}
+	}
+	if set.SweepClips == 0 {
+		set.SweepClips = 3
+	}
+	step("Scenes")
+	pass, err := deps.Scenes(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	res := &TuningResult{Title: set.Title, Made: time.Now(), Duration: pass.Duration}
+	abs := func(rel string) string { return filepath.Join(dir, rel) }
+	byID := map[int]*PassScene{}
+	for i := range pass.Scenes {
+		byID[pass.Scenes[i].ID] = &pass.Scenes[i]
+	}
+
+	// Phase 2: per group on the leader, members checked, failures leave.
+	step("Denoise")
+	choices := map[int]DenoiseChoice{} // by group
+	groups := append([]PassGroup(nil), pass.Groups...)
+	for gi := 0; gi < len(groups); gi++ {
+		grp := groups[gi]
+		leader := byID[grp.Scenes[0]]
+		choice, err := deps.Denoise(ctx, abs(leader.Clip))
+		if err != nil {
+			return nil, fmt.Errorf("denoise group %d: %w", grp.ID, err)
+		}
+		if len(grp.Scenes) > 1 && choice.Denoiser != "" {
+			var clips []string
+			for _, id := range grp.Scenes[1:] {
+				clips = append(clips, abs(byID[id].Clip))
+			}
+			failed, err := deps.Members(ctx, choice, clips)
+			if err != nil {
+				return nil, fmt.Errorf("denoise members of group %d: %w", grp.ID, err)
+			}
+			keep := []int{grp.Scenes[0]}
+			isFailed := map[int]bool{}
+			for _, f := range failed {
+				isFailed[f] = true
+			}
+			for i, id := range grp.Scenes[1:] {
+				if !isFailed[i] {
+					keep = append(keep, id)
+					continue
+				}
+				groups = append(groups, PassGroup{ID: len(groups) + 1, Scenes: []int{id}, Print: byID[id].Print})
+				byID[id].Group = groups[len(groups)-1].ID
+				res.Notes = append(res.Notes, fmt.Sprintf("scene %d left group %d (denoise did not hold) and is tuned alone", id, grp.ID))
+			}
+			groups[gi].Scenes = keep
+		}
+		choices[groups[gi].ID] = choice
+	}
+	// the denoised clips
+	denoised := map[int]string{}
+	if err := os.MkdirAll(filepath.Join(dir, "denoised"), 0o755); err != nil {
+		return nil, err
+	}
+	for _, grp := range groups {
+		for _, id := range grp.Scenes {
+			rel := filepath.Join("denoised", fmt.Sprintf("scene-%04d.mkv", id))
+			if err := deps.Apply(ctx, choices[grp.ID], abs(byID[id].Clip), abs(rel)); err != nil {
+				return nil, fmt.Errorf("denoise scene %d: %w", id, err)
+			}
+			denoised[id] = rel
+		}
+	}
+	pass.Groups = groups
+
+	// Phases 3 and 4: the sweeps and the grain, one after the other or side by side.
+	var sweeps []GroupSweep
+	grains := map[int]SceneGrain{}
+	runSweeps := func(ctx context.Context) error {
+		step("Encoder sweeps")
+		for _, grp := range groups {
+			var clips []string
+			for _, id := range grp.Scenes[:min(len(grp.Scenes), set.SweepClips)] {
+				clips = append(clips, abs(denoised[id]))
+			}
+			sw, err := deps.Sweep(ctx, grp.ID, clips)
+			if err != nil {
+				return fmt.Errorf("sweep group %d: %w", grp.ID, err)
+			}
+			sweeps = append(sweeps, sw)
+		}
+		return nil
+	}
+	runGrain := func(ctx context.Context) error {
+		step("Grain")
+		for _, grp := range groups {
+			leader := grp.Scenes[0]
+			sg, err := deps.Grain(ctx, abs(byID[leader].Clip), abs(denoised[leader]))
+			if err != nil {
+				return fmt.Errorf("grain group %d: %w", grp.ID, err)
+			}
+			grains[leader] = sg
+			if len(grp.Scenes) < 2 {
+				continue
+			}
+			var members []GrainClip
+			for _, id := range grp.Scenes[1:] {
+				members = append(members, GrainClip{Raw: abs(byID[id].Clip), Denoised: abs(denoised[id])})
+			}
+			failed, err := deps.GrainMembers(ctx, sg, members)
+			if err != nil {
+				return fmt.Errorf("grain members of group %d: %w", grp.ID, err)
+			}
+			isFailed := map[int]bool{}
+			for _, f := range failed {
+				isFailed[f] = true
+			}
+			for i, id := range grp.Scenes[1:] {
+				if !isFailed[i] {
+					grains[id] = sg
+					continue
+				}
+				alone, err := deps.Grain(ctx, abs(byID[id].Clip), abs(denoised[id]))
+				if err != nil {
+					return fmt.Errorf("grain scene %d: %w", id, err)
+				}
+				grains[id] = alone
+				res.Notes = append(res.Notes, fmt.Sprintf("scene %d has its own grain strength (group %d's did not fit)", id, grp.ID))
+			}
+		}
+		return nil
+	}
+	if set.ParallelWithEncoder {
+		var wg sync.WaitGroup
+		var e1, e2 error
+		pctx, cancel := context.WithCancel(ctx)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			e1 = runSweeps(pctx)
+			if e1 != nil {
+				cancel()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			e2 = runGrain(pctx)
+			if e2 != nil {
+				cancel()
+			}
+		}()
+		wg.Wait()
+		cancel()
+		if err := errors.Join(e1, e2); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := runSweeps(ctx); err != nil {
+			return nil, err
+		}
+		if err := runGrain(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	// Grain across the film: smooth the strengths, join the tables.
+	scales := make([]float64, len(pass.Scenes))
+	for i, sc := range pass.Scenes {
+		scales[i] = grains[sc.ID].Scale
+	}
+	if moved := SmoothScales(scales, 0); moved > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("grain strength of %d scenes lowered to keep neighbours within x1.5", moved))
+	}
+	var tables []SceneTable
+	for i, sc := range pass.Scenes {
+		tables = append(tables, SceneTable{Start: sc.Start, Table: grains[sc.ID].Table, Scale: scales[i]})
+	}
+	if res.FilmGrain, err = JoinGrainTables(tables); err != nil {
+		return nil, err
+	}
+
+	// Presets.
+	step("Presets")
+	plans, err := PlanPresets(pass.Scenes, sweeps, set.Plan)
+	if err != nil {
+		return nil, err
+	}
+	res.Plans = plans
+	for _, pl := range plans {
+		for _, r := range pl.GroupReasons {
+			if len(res.Notes) < 200 {
+				res.Notes = append(res.Notes, pl.Name+": "+r)
+			}
+		}
+		if pl.Warning != "" {
+			res.Notes = append(res.Notes, pl.Name+": WARNING: "+pl.Warning)
+		}
+	}
+	chosen, ask, err := PickPreset(plans, set.Preset)
+	if err != nil {
+		return nil, err
+	}
+	if ask {
+		if deps.Ask == nil {
+			return nil, errors.New("the preset is set to ask, but nothing can ask the owner")
+		}
+		name, err := deps.Ask(ctx, plans)
+		if err != nil {
+			return nil, fmt.Errorf("ask for the preset: %w", err)
+		}
+		if chosen, _, err = PickPreset(plans, name); err != nil {
+			return nil, err
+		}
+	}
+	res.Chosen = chosen.Name
+
+	for _, sc := range pass.Scenes {
+		res.Decisions = append(res.Decisions, SceneDecision{Scene: sc.ID, Group: sc.Group,
+			Denoise: choices[sc.Group], Grain: grains[sc.ID], Denoised: denoised[sc.ID]})
+	}
+	res.Scenes, res.Sweeps = pass.Scenes, sweeps
+	if set.ReportDir != "" {
+		step("Report")
+		rep := TuningReport{Title: set.Title, Date: res.Made, Sweeps: sweeps, Metrics: metricsOrDefault(set.Plan),
+			Plans: plans, Chosen: res.Chosen, Ideal: idealOrDefault(set.Plan), Notes: res.Notes,
+			Seconds: groupSeconds(pass), Denoise: map[int][]DenoiseSeries{}}
+		for g, c := range choices {
+			rep.Denoise[g] = c.Series
+		}
+		if res.ReportPath, err = WriteReport(set.ReportDir, rep); err != nil {
+			return nil, fmt.Errorf("write the report: %w", err)
+		}
+	}
+	data, err := json.MarshalIndent(res, "", " ")
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.WriteFileAtomic(filepath.Join(dir, "tuning.json"), data, 0o644); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func metricsOrDefault(o PlanOptions) []Metric {
+	if o.Metrics != nil {
+		return o.Metrics
+	}
+	return DefaultMetrics
+}
+
+func idealOrDefault(o PlanOptions) time.Duration {
+	if o.Ideal != 0 {
+		return o.Ideal
+	}
+	return 6 * time.Hour
+}
+
+func groupSeconds(p *ScenePass) map[int]float64 {
+	m := map[int]float64{}
+	for _, s := range p.Scenes {
+		m[s.Group] += s.End - s.Start
+	}
+	return m
+}
+
+// FinalDeps are the parts of the final encode a caller can replace.
+type FinalDeps struct {
+	Encode   EncoderCommand // nil: SvtAv1App("", 6, nil)
+	Grav1    string         // grav1synth ("" : the one found by tools)
+	Parallel int
+	Progress func(done, total int)
+	// CheckSpots are the stretches (seconds) the end-to-end check measures.
+	CheckSpots []float64
+	Score      ScoreFunc
+}
+
+// FinalResult is what the final encode made.
+type FinalResult struct {
+	Output string
+	Checks []SpotCheck
+}
+
+// RunFinal encodes the film from tuning.json's chosen preset: chunks per
+// scene with the scene's denoise filter, joined with the film's other
+// streams, the film grain written in, then the end-to-end check. fps and
+// frames are the source's. denoisers resolves a choice to its filter.
+func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int,
+	res *TuningResult, denoisers []Denoiser, fd FinalDeps) (*FinalResult, error) {
+	if denoisers == nil {
+		denoisers = DefaultDenoisers
+	}
+	var plan *PresetPlan
+	for i := range res.Plans {
+		if res.Plans[i].Name == res.Chosen {
+			plan = &res.Plans[i]
+		}
+	}
+	if plan == nil {
+		return nil, fmt.Errorf("the chosen preset %q is not in the plans", res.Chosen)
+	}
+	crf := map[int]int{}
+	for _, s := range plan.Scenes {
+		crf[s.Scene] = s.CRF
+	}
+	filters := map[int]string{}
+	for _, d := range res.Decisions {
+		if d.Denoise.Denoiser == "" {
+			continue
+		}
+		found := false
+		for _, dn := range denoisers {
+			if dn.Name == d.Denoise.Denoiser {
+				filters[d.Scene] = dn.Filter(d.Denoise.Setting)
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("scene %d: unknown denoiser %q", d.Scene, d.Denoise.Denoiser)
+		}
+	}
+	enc := fd.Encode
+	if enc == nil {
+		enc = SvtAv1App("", 6, nil)
+	}
+	work := filepath.Join(dir, "final")
+	chunks, err := EncodeChunks(ctx, FinalSpec{Src: src, WorkDir: work, FPS: fps, Frames: frames, Scenes: res.Scenes,
+		CRF: crf, Filter: filters, Encode: enc, Parallel: fd.Parallel, Progress: fd.Progress})
+	if err != nil {
+		return nil, err
+	}
+	if err := JoinChunks(ctx, chunks, src, out); err != nil {
+		return nil, err
+	}
+	if res.FilmGrain != "" {
+		gs := fd.Grav1
+		if gs == "" {
+			if gs, err = tools.Grav1synth(); err != nil {
+				return nil, fmt.Errorf("film grain: %w", err)
+			}
+		}
+		if err := WriteFilmGrain(ctx, gs, out, res.FilmGrain); err != nil {
+			return nil, err
+		}
+	}
+	result := &FinalResult{Output: out}
+	if len(fd.CheckSpots) > 0 {
+		if result.Checks, err = EndToEndCheck(ctx, src, out, filepath.Join(dir, "check"), fd.CheckSpots, 4, fd.Score); err != nil {
+			return result, fmt.Errorf("end-to-end check: %w", err)
+		}
+	}
+	return result, nil
+}
