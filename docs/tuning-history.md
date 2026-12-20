@@ -223,3 +223,41 @@ numbers). Groups: greedy leader clustering of the scenes of at least 4 s.
 - Not settled: fades (gradual change under the limit are merged or missed), the check that every member
   passes at the group's settings (belongs to phases 2 and 3), and the thresholds on the other four films.
 Issue #123, #124.
+
+## 2026-12-20 Denoise candidates at a fixed CRF (#119, #123)
+
+Test: 4 lossless cuts of 2 s from each test clip (8 s, 192 frames, even time stamps), 11 denoisers
+and none, each encoded with SVT-AV1 (ffmpeg libsvtav1, CRF 28, preset 8, 10-bit, no film grain).
+Table: encoded size against the undenoised encode, and the project's detail loss (`clips detail`,
+grain smoothed) of the denoised cut against its source. Run on gandalf (nice 10); stills in
+`~/mkvauto-dev/stills-denoise/<film>/` on shire, raw rows in `~/mkvauto-dev/results/denoise-results.tsv`.
+
+| film (none = MB) | hqdn3d 2:1.5:3:3 | hqdn3d 4:3:6:6 | hqdn3d 8:6:10:10 | atadenoise s9 | vaguedenoiser 3 | vaguedenoiser 6 | fftdnoiz 4 | fftdnoiz 8 | nlmeans s2 | nlmeans s4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Charlie Brown (8.2) | 77%/.000 | 51%/.001 | 36%/.004 | 79%/.000 | 74%/.000 | 55%/.001 | 55%/.001 | 45%/.001 | 41%/.001 | 30%/.002 |
+| Home Alone 2 (8.9) | 86%/.001 | 65%/.005 | 44%/.023 | 89%/.001 | 75%/.001 | 54%/.005 | 54%/.003 | 40%/.006 | 40%/.004 | 25%/.015 |
+| Robin Hood (2.4) | 77%/.007 | 64%/.038 | 52%/.144 | 82%/.006 | 68%/.005 | 54%/.017 | 56%/.012 | 51%/.021 | 50%/.016 | 42%/.042 |
+| Taken (3.7) | 88%/.002 | 66%/.009 | 40%/.042 | 93%/.001 | 65%/.002 | 37%/.005 | 34%/.004 | 28%/.008 | 38%/.004 | 23%/.013 |
+| The Grinch (2.3) | 97%/.001 | 94%/.004 | 90%/.014 | 99%/.000 | 91%/.001 | 87%/.002 | 84%/.001 | 81%/.003 | 86%/.001 | 75%/.005 |
+
+(Each cell: size against none / detail loss. Atadenoise at its strong setting and the two strength
+steps of the other filters are in the raw file.)
+
+- **Grain is what drives the size on the grainy films.** At the same CRF a mild multi-frame denoise
+  (fftdnoiz 4, nlmeans 2) makes Home Alone 2 54% / 40% of the size, Taken 34% / 38%, Charlie Brown
+  55% / 41%; the clean CGI Grinch saves only 14% to 16%. This is the cause of the 3% saving on Home
+  Alone 2 found by the old loop: it scored trials on the grainy clips.
+- **By eye** (1:1 crops, source / hqdn3d 4:3:6:6 / fftdnoiz 4 / nlmeans 2): on Home Alone 2 and Taken the
+  source shows grain on skin and walls; hqdn3d leaves part of it; fftdnoiz and nlmeans clear it and keep
+  the eye, eyelash, teeth, earring and edge detail; nlmeans looks slightly waxy on skin. No ghosting
+  seen in these single stills (motion is not judged by stills).
+- **The old detail measure cannot grade denoise.** It stays under 0.01 for all the mild and medium
+  settings, though by eye hqdn3d 8:6:10:10 and nlmeans 4 are visibly stronger; only Robin Hood (a soft,
+  dark film) shows a clear rise (hqdn3d 8:6:10:10: .144). The flow-aligned reference and ColorVideoVDP
+  (decided on #121) are needed, as planned.
+- Speed (8 s of 1080p, one job): hqdn3d, atadenoise, vaguedenoiser are real time or faster; fftdnoiz
+  and nlmeans are slower than real time; nlmeans was the slowest by a wide margin. The half-film-length
+  speed limit needs timing on the whole film before nlmeans is chosen.
+- Not done: bm3d, SVT-AV1 and grav1synth denoise, AI denoisers, the strength scale (share of noise
+  removed), optical flow, ColorVideoVDP. Nothing is chosen from this table.
+Issue #119, #123.
