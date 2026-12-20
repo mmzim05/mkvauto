@@ -100,12 +100,14 @@ type Denoiser struct {
 	Name   string
 	Filter func(setting float64) string
 	Map    StrengthMap
-	// Max is the largest setting worth trying.
-	Max float64
+	// Min and Max bound the settings the filter accepts and is worth trying.
+	Min, Max float64
 }
 
 // FilterAt is the ffmpeg filter for strength (a share, 0..1) of the noise.
-func (d Denoiser) FilterAt(share float64) string { return d.Filter(d.Map.SettingFor(share)) }
+func (d Denoiser) FilterAt(share float64) string { return d.Filter(d.clamp(d.Map.SettingFor(share))) }
+
+func (d Denoiser) clamp(setting float64) float64 { return max(d.Min, min(setting, d.Max)) }
 
 func g(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
@@ -120,9 +122,9 @@ var DefaultDenoisers = []Denoiser{
 	{Name: "fftdnoiz", Max: 16,
 		Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
 		Map:    StrengthMap{{0, 0}, {2, 0.55}, {4, 0.68}, {8, 0.78}}},
-	{Name: "nlmeans", Max: 8,
+	{Name: "nlmeans", Min: 1, Max: 8,
 		Filter: func(s float64) string { return "nlmeans=s=" + g(s) },
-		Map:    StrengthMap{{0, 0}, {1, 0.13}, {2, 0.44}, {4, 0.89}}},
+		Map:    StrengthMap{{1, 0.13}, {2, 0.44}, {4, 0.89}}},
 }
 
 // DenoiseChoice is the result for one group.
@@ -216,7 +218,7 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 		lastOK, lastShare, lastDetail := 0.0, 0.0, 1.0
 		failSetting := 0.0
 		for target := opt.StepShare; target <= 1.0001; target += opt.StepShare {
-			setting := min(d.Map.SettingFor(target), d.Max)
+			setting := d.clamp(d.Map.SettingFor(target))
 			if setting <= lastOK {
 				break
 			}
@@ -232,7 +234,10 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 			lastOK, lastShare, lastDetail = setting, share(refM, m), m.Detail/maxF(refM.Detail, 1e-9)
 		}
 		for i := 0; i < opt.FineSteps && failSetting > 0; i++ {
-			mid := (lastOK + failSetting) / 2
+			mid := d.clamp((lastOK + failSetting) / 2)
+			if mid >= failSetting || mid <= lastOK {
+				break
+			}
 			n++
 			m, err := opt.variant(ctx, clip, d.Filter(mid), n)
 			if err != nil {

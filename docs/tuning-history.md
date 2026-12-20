@@ -324,3 +324,24 @@ detail(variant)/detail(source).
   of fine texture also shrinks the file. Noise removed is a visibility criterion, not a size predictor.
   (c) A cut with a low mask share (0.45 to 0.52) is graded on the pixels that stay in the mask only.
 Issue #123.
+
+## 2026-12-20 Phase 2 denoise search on one real clip (#125)
+
+Code: `internal/profile/denoise.go` (candidates hqdn3d, fftdnoiz, nlmeans with strength maps; rough pass in
+10% steps of noise removed until the criterion fails, then a bisection of the setting; member check;
+python flow meter; `PipeChunk`: ffmpeg filter straight into an encoder's stdin). Criterion for now: the
+clip keeps at least 85% of its consistent detail, a first guess, not a measured limit; ColorVideoVDP
+replaces or confirms it once gandalf is free.
+
+Run: Taken, 2 s cut at 20 s, cores 0-7 at idle priority, no other tuning running:
+**nlmeans s=3.29, removes 84% of the noise, keeps 85% of the detail**; 581 s wall for about 21 variants,
+because every variant recomputes the clip's optical flow (about 20 s at 1080p). Not judged by eye yet.
+
+- **Noise-free skip cannot use the absolute noise number.** Absolute noise of the source cuts: Grinch
+  (clean CGI) 4.27, Charlie Brown 1.68, Home Alone 2 7.69, Taken 0.78, Robin Hood 0.57. The clean
+  Grinch reads higher than the grainy Taken: fast motion leaves flow residual (only 32% of its pixels
+  pass the mask). So a group is skipped by the search itself: when no candidate removes at least 10% of
+  the noise within the criterion, the group is left alone and the reason says so.
+- **Open:** flow cached once per clip (speed); the criterion limit; strength maps on more films; AI
+  denoisers; whole-film timing (all need gandalf).
+Issue #125.
