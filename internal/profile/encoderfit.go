@@ -1,0 +1,401 @@
+package profile
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"time"
+)
+
+// Phase 3 of the encoder tuning (#121, #126): from a CRF sweep per group
+// of scenes (encodes of the denoised clips, scored against those clips),
+// find each metric's knee on its size-versus-score line, combine the knees
+// by weight into one CRF, hold it to loose floors, make three presets,
+// keep adjacent scenes close and estimate the whole film's size and time.
+// This file is the arithmetic only; running the encodes and the metrics
+// is the caller's (see Screen for the harness).
+
+// Metric is one score the sweep records.
+type Metric struct {
+	Name string
+	// Weight sets its pull on the combined CRF: ColorVideoVDP and detail
+	// highest, VMAF mean, 1% low and banding medium, XPSNR and softness
+	// lowest (owner, #121).
+	Weight float64
+	// LowerBetter marks scores that fall as quality rises (banding, softness,
+	// detail loss); the fit works on the score's goodness (its negative).
+	LowerBetter bool
+	// Floor is a loose safety limit, never traded for size: a score below it
+	// (above it for LowerBetter) lifts the CRF down. HasFloor false: none.
+	Floor    float64
+	HasFloor bool
+}
+
+// DefaultMetrics are the planned metrics with their weights. The floors are
+// PROVISIONAL, loose guesses (deferred to the testing step, #123): they only
+// catch a sweep that went badly wrong.
+var DefaultMetrics = []Metric{
+	{Name: "cvvdp", Weight: 3, Floor: 8.0, HasFloor: true},
+	{Name: "detail_loss", Weight: 3, LowerBetter: true, Floor: 0.15, HasFloor: true},
+	{Name: "vmaf_mean", Weight: 2, Floor: 85, HasFloor: true},
+	{Name: "vmaf_low", Weight: 2, Floor: 70, HasFloor: true},
+	{Name: "cambi", Weight: 2, LowerBetter: true, Floor: 6, HasFloor: true},
+	{Name: "xpsnr", Weight: 1, Floor: 35, HasFloor: true},
+	{Name: "softness", Weight: 1, LowerBetter: true},
+}
+
+// SweepPoint is one encode of a group's clips at one CRF.
+type SweepPoint struct {
+	CRF float64
+	// BytesPerSecond is the encoded size per second of footage; Seconds the
+	// encoder's wall time per second of footage.
+	BytesPerSecond float64
+	Seconds        float64
+	Scores         map[string]float64
+}
+
+// GroupSweep is the sweep of one group.
+type GroupSweep struct {
+	Group  int
+	Points []SweepPoint
+}
+
+// PresetSlope are the three presets: the point on each metric's line where
+// its slope (goodness gained per ln of size) is this factor of the slope at
+// the knee. Below 1 spends more bytes (quality), above 1 stops sooner
+// (saver). PROVISIONAL: the "slope rule for stricter" is deferred (#123).
+var PresetSlope = []struct {
+	Name  string
+	Slope float64
+}{{"quality", 0.5}, {"balanced", 1}, {"saver", 2}}
+
+// metricCurve is a metric's fitted line: goodness g(x) = a + b x + c x^2 with
+// x = ln(bytes per second).
+type metricCurve struct {
+	a, b, c float64
+	lo, hi  float64         // x range of the points
+	crfAtX  []StrengthPoint // {Setting: x, Share: crf} sorted by x, for inversion
+	flip    float64         // +1 higher is better, -1 lower is better
+}
+
+func (k metricCurve) g(x float64) float64     { return k.a + k.b*x + k.c*x*x }
+func (k metricCurve) slope(x float64) float64 { return k.b + 2*k.c*x }
+
+// fitCurve fits goodness against ln(size) by least squares: a parabola
+// from three points up, a line from two.
+func fitCurve(points []SweepPoint, m Metric) (metricCurve, error) {
+	k := metricCurve{flip: 1}
+	if m.LowerBetter {
+		k.flip = -1
+	}
+	var xs, ys []float64
+	for _, p := range points {
+		v, ok := p.Scores[m.Name]
+		if !ok || p.BytesPerSecond <= 0 {
+			continue
+		}
+		xs = append(xs, math.Log(p.BytesPerSecond))
+		ys = append(ys, k.flip*v)
+		k.crfAtX = append(k.crfAtX, StrengthPoint{Setting: math.Log(p.BytesPerSecond), Share: p.CRF})
+	}
+	if len(xs) < 2 {
+		return k, fmt.Errorf("%s: %d sweep points, at least 2 needed", m.Name, len(xs))
+	}
+	sort.Slice(k.crfAtX, func(i, j int) bool { return k.crfAtX[i].Setting < k.crfAtX[j].Setting })
+	k.lo, k.hi = math.Inf(1), math.Inf(-1)
+	for _, x := range xs {
+		k.lo, k.hi = math.Min(k.lo, x), math.Max(k.hi, x)
+	}
+	if k.hi-k.lo < 1e-9 {
+		return k, fmt.Errorf("%s: every sweep point has the same size", m.Name)
+	}
+	// centre x for a well-conditioned normal equation
+	mid := (k.lo + k.hi) / 2
+	n := float64(len(xs))
+	var sx, sx2, sx3, sx4, sy, sxy, sx2y float64
+	for i, x := range xs {
+		x -= mid
+		sx += x
+		sx2 += x * x
+		sx3 += x * x * x
+		sx4 += x * x * x * x
+		sy += ys[i]
+		sxy += x * ys[i]
+		sx2y += x * x * ys[i]
+	}
+	if len(xs) >= 3 {
+		a, b, c, ok := solve3(n, sx, sx2, sx3, sx4, sy, sxy, sx2y)
+		if ok {
+			// back to uncentred x: a + b(x-mid) + c(x-mid)^2
+			k.c = c
+			k.b = b - 2*c*mid
+			k.a = a - b*mid + c*mid*mid
+			return k, nil
+		}
+	}
+	den := n*sx2 - sx*sx
+	b := (n*sxy - sx*sy) / den
+	a := (sy - b*sx) / n
+	k.b, k.a = b, a-b*mid
+	return k, nil
+}
+
+// solve3 solves the 3x3 normal equation of a parabola fit.
+func solve3(n, sx, sx2, sx3, sx4, sy, sxy, sx2y float64) (a, b, c float64, ok bool) {
+	m := [3][4]float64{{n, sx, sx2, sy}, {sx, sx2, sx3, sxy}, {sx2, sx3, sx4, sx2y}}
+	for i := 0; i < 3; i++ {
+		p := i
+		for r := i + 1; r < 3; r++ {
+			if math.Abs(m[r][i]) > math.Abs(m[p][i]) {
+				p = r
+			}
+		}
+		if math.Abs(m[p][i]) < 1e-12 {
+			return 0, 0, 0, false
+		}
+		m[i], m[p] = m[p], m[i]
+		for r := 0; r < 3; r++ {
+			if r != i {
+				f := m[r][i] / m[i][i]
+				for cc := i; cc < 4; cc++ {
+					m[r][cc] -= f * m[i][cc]
+				}
+			}
+		}
+	}
+	return m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2], true
+}
+
+const curveGrid = 200
+
+// knee is the x on the fitted line farthest above the chord between its
+// ends (the point of greatest bend), after both axes are scaled to 0..1.
+func (k metricCurve) knee() float64 {
+	g0, g1 := k.g(k.lo), k.g(k.hi)
+	span := g1 - g0
+	if math.Abs(span) < 1e-12 {
+		return k.lo
+	}
+	best, bestX := math.Inf(-1), k.lo
+	for i := 0; i <= curveGrid; i++ {
+		t := float64(i) / curveGrid
+		x := k.lo + t*(k.hi-k.lo)
+		if d := (k.g(x)-g0)/span - t; d > best {
+			best, bestX = d, x
+		}
+	}
+	return bestX
+}
+
+// atSlope is the x where the slope falls to factor times the slope at the
+// knee (the nearest grid point; the ends hold when it never gets there).
+func (k metricCurve) atSlope(factor float64) float64 {
+	target := factor * k.slope(k.knee())
+	best, bestX := math.Inf(1), k.lo
+	for i := 0; i <= curveGrid; i++ {
+		x := k.lo + float64(i)/curveGrid*(k.hi-k.lo)
+		if d := math.Abs(k.slope(x) - target); d < best {
+			best, bestX = d, x
+		}
+	}
+	return bestX
+}
+
+// crf is the CRF at x by straight lines between the sweep's points.
+func (k metricCurve) crf(x float64) float64 {
+	return interp(k.crfAtX, x, func(p StrengthPoint) (float64, float64) { return p.Setting, p.Share })
+}
+
+// xOfCRF is the x at a CRF (a bigger CRF is a smaller encode).
+func (k metricCurve) xOfCRF(crf float64) float64 {
+	pts := append([]StrengthPoint(nil), k.crfAtX...)
+	sort.Slice(pts, func(i, j int) bool { return pts[i].Share < pts[j].Share })
+	return interp(pts, crf, func(p StrengthPoint) (float64, float64) { return p.Share, p.Setting })
+}
+
+// GroupChoice is the CRF a group gets at one preset.
+type GroupChoice struct {
+	Group   int
+	CRF     int
+	PerCRF  map[string]float64 // each metric's own CRF before the combination
+	Lifted  int                // CRF steps taken off by the floors
+	Reasons []string
+}
+
+// ChooseCRF combines each metric's point at the preset's slope factor into
+// one CRF by weight, then lowers it a step at a time while a floor is
+// broken. minCRF is the lowest it may go.
+func ChooseCRF(sweep GroupSweep, metrics []Metric, slope float64, minCRF int) (GroupChoice, error) {
+	choice := GroupChoice{Group: sweep.Group, PerCRF: map[string]float64{}}
+	curves := map[string]metricCurve{}
+	var sum, weight float64
+	for _, m := range metrics {
+		k, err := fitCurve(sweep.Points, m)
+		if err != nil {
+			choice.Reasons = append(choice.Reasons, "metric left out: "+err.Error())
+			continue
+		}
+		curves[m.Name] = k
+		c := k.crf(k.atSlope(slope))
+		choice.PerCRF[m.Name] = c
+		sum += m.Weight * c
+		weight += m.Weight
+	}
+	if weight == 0 {
+		return choice, fmt.Errorf("group %d: no metric could be fitted", sweep.Group)
+	}
+	crf := int(math.Round(sum / weight))
+	broken := func(crf int) string {
+		for _, m := range metrics {
+			k, ok := curves[m.Name]
+			if !ok || !m.HasFloor {
+				continue
+			}
+			score := k.flip * k.g(k.xOfCRF(float64(crf)))
+			if (!m.LowerBetter && score < m.Floor) || (m.LowerBetter && score > m.Floor) {
+				return fmt.Sprintf("%s %.3g against its floor %.3g", m.Name, score, m.Floor)
+			}
+		}
+		return ""
+	}
+	for crf > minCRF {
+		why := broken(crf)
+		if why == "" {
+			break
+		}
+		choice.Reasons = append(choice.Reasons, fmt.Sprintf("CRF %d lifted: %s", crf, why))
+		crf--
+		choice.Lifted++
+	}
+	if why := broken(crf); why != "" {
+		choice.Reasons = append(choice.Reasons, fmt.Sprintf("WARNING: CRF %d still breaks a floor: %s", crf, why))
+	}
+	choice.CRF = crf
+	return choice, nil
+}
+
+// ClampSteps keeps the CRFs of neighbouring scenes within step of each
+// other, only ever lowering a CRF (so a clamp never costs quality): one
+// pass forward and one backward. step 0 leaves them alone. It returns how
+// many scenes it changed.
+func ClampSteps(crf []int, step int) int {
+	if step <= 0 {
+		return 0
+	}
+	before := append([]int(nil), crf...)
+	for i := 1; i < len(crf); i++ {
+		crf[i] = min(crf[i], crf[i-1]+step)
+	}
+	for i := len(crf) - 2; i >= 0; i-- {
+		crf[i] = min(crf[i], crf[i+1]+step)
+	}
+	changed := 0
+	for i := range crf {
+		if crf[i] != before[i] {
+			changed++
+		}
+	}
+	return changed
+}
+
+// SceneSetting is what a preset gives one scene.
+type SceneSetting struct {
+	Scene, Group int
+	CRF          int
+	Seconds      float64
+}
+
+// PresetPlan is one preset for the whole film.
+type PresetPlan struct {
+	Name         string
+	Scenes       []SceneSetting
+	EstBytes     float64
+	EstTime      time.Duration
+	Clamped      int
+	Warning      string // set when EstTime is over the ideal
+	GroupReasons []string
+}
+
+// PlanOptions are the settings of PlanPresets.
+type PlanOptions struct {
+	Metrics []Metric // nil: DefaultMetrics
+	MinCRF  int      // default 10
+	// MaxStep is the most the CRFs of adjacent scenes may differ; 0 leaves
+	// them alone. PROVISIONAL: the adjacency test is deferred (#123).
+	MaxStep int
+	// Ideal is the film time the user would like to stay under (default 6 h):
+	// an ideal that earns a warning, not a limit.
+	Ideal time.Duration
+}
+
+// PlanPresets makes the quality, balanced and saver plans for scenes (in
+// film order; each Scene's Group indexes sweeps by GroupSweep.Group).
+func PlanPresets(scenes []PassScene, sweeps []GroupSweep, opt PlanOptions) ([]PresetPlan, error) {
+	if opt.Metrics == nil {
+		opt.Metrics = DefaultMetrics
+	}
+	if opt.MinCRF == 0 {
+		opt.MinCRF = 10
+	}
+	if opt.Ideal == 0 {
+		opt.Ideal = 6 * time.Hour
+	}
+	byGroup := map[int]GroupSweep{}
+	for _, s := range sweeps {
+		byGroup[s.Group] = s
+	}
+	var plans []PresetPlan
+	for _, ps := range PresetSlope {
+		plan := PresetPlan{Name: ps.Name}
+		choices := map[int]GroupChoice{}
+		for _, sc := range scenes {
+			if _, done := choices[sc.Group]; done {
+				continue
+			}
+			sw, ok := byGroup[sc.Group]
+			if !ok {
+				return nil, fmt.Errorf("group %d has no sweep", sc.Group)
+			}
+			c, err := ChooseCRF(sw, opt.Metrics, ps.Slope, opt.MinCRF)
+			if err != nil {
+				return nil, err
+			}
+			choices[sc.Group] = c
+			for _, r := range c.Reasons {
+				plan.GroupReasons = append(plan.GroupReasons, fmt.Sprintf("group %d: %s", sc.Group, r))
+			}
+		}
+		crfs := make([]int, len(scenes))
+		for i, sc := range scenes {
+			crfs[i] = choices[sc.Group].CRF
+		}
+		plan.Clamped = ClampSteps(crfs, opt.MaxStep)
+		var seconds float64
+		for i, sc := range scenes {
+			dur := sc.End - sc.Start
+			plan.Scenes = append(plan.Scenes, SceneSetting{Scene: sc.ID, Group: sc.Group, CRF: crfs[i], Seconds: dur})
+			bps, secs := byGroupAt(byGroup[sc.Group], float64(crfs[i]))
+			plan.EstBytes += bps * dur
+			seconds += secs * dur
+		}
+		plan.EstTime = time.Duration(seconds * float64(time.Second))
+		if plan.EstTime > opt.Ideal {
+			plan.Warning = fmt.Sprintf("estimated %s is over the ideal %s", hoursMinutes(plan.EstTime), hoursMinutes(opt.Ideal))
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}
+
+// byGroupAt is the bytes and encoder seconds per second of footage at a CRF,
+// from the sweep (size on a log scale, time straight).
+func byGroupAt(sw GroupSweep, crf float64) (bytesPerSec, secsPerSec float64) {
+	var size, tm StrengthMap
+	for _, p := range sw.Points {
+		size = append(size, StrengthPoint{Setting: p.CRF, Share: math.Log(math.Max(p.BytesPerSecond, 1e-9))})
+		tm = append(tm, StrengthPoint{Setting: p.CRF, Share: p.Seconds})
+	}
+	sort.Slice(size, func(i, j int) bool { return size[i].Setting < size[j].Setting })
+	sort.Slice(tm, func(i, j int) bool { return tm[i].Setting < tm[j].Setting })
+	return math.Exp(size.Share(crf)), tm.Share(crf)
+}
