@@ -168,3 +168,29 @@ Findings:
   CRF mean for the rules' start). The prediction starts working with 4 or more films of a kind;
   until then nothing changes. Trials against a cold start cannot be measured yet.
 Issue #107, #109, #114.
+
+## 2026-12-20 Scene pass: first measurements (#123, #124)
+
+Prototype (Python and ffmpeg, kept outside the repo: it has machine paths): one low-resolution
+pass over the film; ffmpeg decodes with `-skip_loop_filter all -threads 4`, `fps=8`, scale to
+128x72 gray, and per sampled frame a row of numbers is computed: 16-bin brightness histogram,
+dark/mid/bright share, edge density, flat share, motion (mean difference to the previous
+sample), contrast, mean.
+
+- **Time:** Home Alone 2 (2 h, 1080p H.264, 22 GB raw): 328 s wall, 22x real time, cores 0-7 at
+  nice 19, idle I/O, while the app ripped two discs to the same disk. About 5.5 min for the
+  deferred "time of the scene pass on a 2 h film" item. The five 150 s test clips run at 7x
+  (Charlie Brown, Robin Hood: noisy 1080p) to 17x.
+- **Cut detector tried:** histogram distance between consecutive samples above an absolute
+  limit and above 3x the local median (8 samples each side). Cuts found on Home Alone 2:
+  0.15 -> 1481, 0.2 -> 1139, 0.3 -> 562, 0.4 -> 252 (mean shot 4.9, 6.3, 12.8, 28.5 s). A
+  comedy at about 6 s per shot suggests 0.15 to 0.2; 0.3 and above misses real cuts.
+- **By eye:** 8 random cuts at 0.2, the frame before and after each, side by side: all 8 are
+  real cuts (different room, angle or subject). Precision is good at 0.2; recall (dissolves,
+  fades, cuts between similar frames) is not measured yet.
+- **The test clips cannot score a detector:** they are 10 sections of about 15.6 s joined, and the
+  manifest keeps no section offsets, so the joins are not known. Home Alone 2's full raw is the
+  test film; the two new Blu-rays follow.
+- Not done: fades and slow changes (the running-average merge), the fingerprint cost per shot,
+  clustering for groups, the merge threshold and grouping tolerance. They need the shots first.
+Issue #123, #124.
