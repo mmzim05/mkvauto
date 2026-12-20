@@ -63,6 +63,7 @@ func RunChecks(opts CheckOptions) []Check {
 		programCheck("handbrake", "HandBrake", opts.HandBrake, distro, canFix),
 		ffmpegCheck(distro, canFix),
 		grav1synthCheck(),
+		svtav1Check(),
 		pythonCheck(),
 		cvvdpCheck(),
 		tesseractCheck(distro, canFix),
@@ -490,5 +491,21 @@ func cvvdpCheck() Check {
 		return c
 	}
 	c.OK, c.Detail = true, py
+	return c
+}
+
+// svtav1Check covers SvtAv1EncApp, which the final encode pipes ffmpeg into
+// (the tuned film is denoised per scene and never goes through HandBrake's
+// filters). Without it the tuned encode cannot run.
+func svtav1Check() Check {
+	c := Check{ID: "svtav1", Name: "SvtAv1EncApp (final tuned encode)"}
+	path, err := exec.LookPath("SvtAv1EncApp")
+	if err != nil {
+		c.Detail = "not found: the tuned final encode cannot run"
+		c.Fix = "scripts/build-svtav1.sh (builds mainline SVT-AV1 into ~/.local/bin, needs git, cmake, nasm and a compiler), or put SvtAv1EncApp on PATH"
+		return c
+	}
+	out, _ := exec.Command(path, "--version").Output()
+	c.OK, c.Detail = true, path+" ("+strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])+")"
 	return c
 }

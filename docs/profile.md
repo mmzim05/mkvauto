@@ -104,3 +104,8 @@ tables into one for the film. Carrier, compare, apply and table steps are replac
   back; `WriteFilmGrain` writes the joined table (`JoinGrainTables`) into the film once, instead of slicing a table
   per chunk (same result, one grav1synth run). `EndToEndCheck` cuts stretches of the original and the final film and
   reports scores, grain ratio and loss, detail loss; it reports, it does not pass or fail.
+
+`scripts/build-svtav1.sh` builds mainline SVT-AV1 (default v4.3.0) into `~/.local/bin/SvtAv1EncApp` without sudo
+(needs git, cmake, nasm, a compiler; `PREFIX`, `VERSION`, `JOBS` change it); `svtav1Check` in the setup checks
+reports it. A real run: SvtAv1EncApp took the piped 10-bit y4m (`-i stdin --crf --preset --film-grain 0
+--input-depth 10 -b out.ivf`), three chunks at two CRFs joined into one AV1 film of exactly the source's frames.

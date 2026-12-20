@@ -188,3 +188,11 @@ func TestNoPythonIsSaidPlainly(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func TestMissingSvtAv1EncAppFailsTheCheckWithTheBuildScript(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	c := svtav1Check()
+	if c.OK || !strings.Contains(c.Fix, "build-svtav1.sh") {
+		t.Fatalf("%+v", c)
+	}
+}

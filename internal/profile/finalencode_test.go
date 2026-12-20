@@ -127,3 +127,35 @@ func TestEndToEndCheckReportsScoresGrainAndDetail(t *testing.T) {
 		t.Errorf("the film against itself should keep its grain: %+v", got[0])
 	}
 }
+
+func TestRealSvtAv1EncAppEncodesPipedChunksThatJoin(t *testing.T) {
+	if _, err := exec.LookPath("SvtAv1EncApp"); err != nil {
+		t.Skip("no SvtAv1EncApp")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.mkv")
+	if b, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:r=24:d=4",
+		"-f", "lavfi", "-i", "sine=d=4", "-c:v", "libx264", "-c:a", "aac", src).CombinedOutput(); err != nil {
+		t.Skipf("no test film: %v %s", err, b)
+	}
+	spec := FinalSpec{Src: src, WorkDir: filepath.Join(dir, "work"), FPS: 24, Frames: 96, Parallel: 2,
+		Encode: SvtAv1App("", 12, nil),
+		Scenes: []PassScene{{ID: 1, Start: 0}, {ID: 2, Start: 1.5}, {ID: 3, Start: 3}},
+		CRF:    map[int]int{1: 30, 2: 40, 3: 30}, Filter: map[int]string{2: "hqdn3d=2:1.5:3:3"}}
+	chunks, err := EncodeChunks(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "final.mkv")
+	if err := JoinChunks(context.Background(), chunks, src, out); err != nil {
+		t.Fatal(err)
+	}
+	b, err := exec.Command("ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+		"-show_entries", "stream=codec_name,nb_read_frames", "-of", "csv=p=0", out).Output()
+	if err != nil || strings.TrimSpace(string(b)) != "av1,96" {
+		t.Fatalf("final film: %q %v (want av1,96)", b, err)
+	}
+}
