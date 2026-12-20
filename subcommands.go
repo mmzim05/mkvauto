@@ -23,6 +23,7 @@ var subcommands = []subcommand{
 	{"recover", "Recover", 0, runRecover},
 	{"clips", "Clips", 1, runClips},
 	{"analyze", "Analyze", 1, runAnalyze},
+	{"scenes", "Scenes", 2, runScenes},
 }
 
 // runSubcommand runs the subcommand args names and reports whether there
