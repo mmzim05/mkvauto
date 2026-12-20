@@ -194,3 +194,32 @@ sample), contrast, mean.
 - Not done: fades and slow changes (the running-average merge), the fingerprint cost per shot,
   clustering for groups, the merge threshold and grouping tolerance. They need the shots first.
 Issue #123, #124.
+
+## 2026-12-20 Scene pass: merge and grouping on Home Alone 2 (#123, #124)
+
+Shots (1140 cuts at limit 0.2) are merged into scenes by comparing each new shot with the scene's
+running average fingerprint (16-bin histogram, dark/mid/bright share, edge density, flat share,
+motion, contrast; distance = half the histogram L1 plus half the mean difference of the other
+numbers). Groups: greedy leader clustering of the scenes of at least 4 s.
+
+| merge limit | scenes | scenes of 4 s or more (share of film) | groups at 0.10 / 0.15 / 0.20 |
+|---|---|---|---|
+| 0.05 | 1137 | 480 (83%) | 452 (at 0.04) / - / - |
+| 0.15 | 1046 | 436 (84%) | 226 / 125 / 70 |
+| 0.20 | 963 | 395 (85%) | 212 / 121 / 70 |
+| 0.25 | 781 | 329 (88%) | 185 / 109 / 64 |
+| 0.30 | 540 | 256 (93%) | 150 / 98 / 54 |
+| 0.40 | 248 | 138 (98%) | 91 / 62 / 41 |
+
+- Adjacent shots differ by 0.2 to 0.4 on this scale, so limits under 0.15 merge almost nothing;
+  the count falls fast from 0.25 to 0.4 (dialogue cut back and forth merges into one scene).
+- Leaning granular (owner): start at merge 0.25 and grouping tolerance 0.15: 781 scenes, 329 of at
+  least 4 s covering 88% of the film, 109 groups for about 3 h of 4 s clips to tune. The shorter
+  scenes join the closest group (no clips of their own).
+- By eye, 18 frames from 3 groups at 0.15 (largest groups of 28, 22 and 11 scenes): the dark night
+  group and the bright daylight group look alike inside the group; the 28-scene group (bright interiors)
+  is mixed in colour and content, as intended (the fingerprint has no colour or content), but holds
+  more variety than the others, so the tolerance may need to go lower.
+- Not settled: fades (gradual change under the limit are merged or missed), the check that every member
+  passes at the group's settings (belongs to phases 2 and 3), and the thresholds on the other four films.
+Issue #123, #124.
