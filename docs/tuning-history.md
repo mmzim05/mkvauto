@@ -380,3 +380,26 @@ only (nlmeans left out for time), 3 sweep CRFs (24, 32, 40), VMAF scorer only.
 - Not settled: CVVDP, detail, XPSNR, softness scorers in the CRF choice; sweep refinement; nlmeans; a whole film;
   by-eye check; the app's own use of the tuned pipeline and its preset prompt (settings exist, nothing reads them).
 Issue #128.
+
+## 2026-12-20 ColorVideoVDP on shire's CPU, agreement with VMAF across CRF (#126)
+
+Torch 2.16 CPU + cvvdp 0.5.8 (`standard_fhd`), cores 0-7 at idle priority. **0.73 s per 1080p frame** (12 frames 8.8 s;
+a 24-frame pair 23-24 s), so a 4 s clip pair costs about 70 s: a full film's sweeps (126 groups x 3 clips x 12 CRFs)
+would take days on CPU; usable for a few 1 s samples only. Sweeps with cvvdp belong on a GPU machine.
+
+First 24 frames of four 2 s cuts, SVT-AV1 preset 8 at CRF 18 to 48 by 6, against the lossless cut:
+
+| cut | JOD 18 -> 48 | JOD drop | VMAF mean 18 -> 48 | VMAF drop |
+|---|---|---|---|---|
+| Taken (dark, grainy) | 9.56 -> 9.11 | 0.45 | 95.6 -> 87.5 | 8.2 |
+| Grinch (animation) | 9.77 -> 8.98 | 0.79 | 99.8 -> 89.2 | 10.6 |
+| Robin Hood (old film) | 9.48 -> 8.76 | 0.72 | 91.7 -> 76.9 | 14.8 |
+| Home Alone 2 (bright) | 9.70 -> 7.64 | 2.06 | 99.4 -> 82.6 | 16.8 |
+
+- Both rank the CRFs identically on all four (Spearman 1.0; that is only monotonic, not agreement on where to stop).
+- They disagree on how much the steps matter: on Taken CVVDP stays above 9 through CRF 48 while VMAF falls 8 points;
+  on Home Alone 2 CVVDP falls 2 JOD (below the provisional floor 8.0 at about CRF 40, where VMAF mean is still 87-91).
+  CVVDP therefore binds on bright, clean scenes and hardly at all on dark grainy ones; VMAF binds on both. That is the
+  reason to score both with weights, not to pick one.
+- The 8.0 floor only ever binds on the Home Alone 2 cut here. Not judged by eye; the floors stay provisional.
+- XPSNR was not read (regex on ffmpeg's output matched nothing); not part of this table.
