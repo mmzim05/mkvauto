@@ -147,7 +147,7 @@ func (r TuningReport) summaryPage(p *pdfPage) {
 	line(11, true, colInk, "Presets (estimated for the whole film)")
 	for _, pl := range r.Plans {
 		c := colInk
-		text := fmt.Sprintf("%-9s  size %s   encoder time %s", pl.Name, bytesText(pl.EstBytes), hoursMinutes(pl.EstTime))
+		text := fmt.Sprintf("%-9s  size %s   encoder time %s", pl.Name, bytesText(pl.EstBytes), timeText(pl.EstTime))
 		line(9, pl.Name == r.Chosen, presetColour(pl.Name), text)
 		if pl.Warning != "" {
 			c = colWarn
@@ -314,4 +314,16 @@ func WriteReport(dir string, r TuningReport) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// timeText is a duration for people: seconds under a minute, minutes under
+// an hour, else hours and minutes.
+func timeText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%.0f s", d.Seconds())
+	case d < time.Hour:
+		return fmt.Sprintf("%.0f min", d.Minutes())
+	}
+	return hoursMinutes(d)
 }

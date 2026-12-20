@@ -357,3 +357,26 @@ and grav1synth apply works, and the decoder path judges it. Not settled: by-eye 
 end-to-end check that the final lossy encode does not shift the grain; whether a lossy carrier would give the same
 strength (the setting exists, not compared); more films.
 Issue #127.
+
+## 2026-12-20 First whole run on a real film excerpt (#128)
+
+Film: a 40 s, 1080p excerpt of the Taken test clip re-encoded with x264 crf 12 (so its file size says nothing
+about savings). Mainline SVT-AV1 v4.3.0 `SvtAv1EncApp` built in user space (`scripts/build-svtav1.sh`), flags
+checked (`-i stdin --crf --preset --film-grain 0 --input-depth 10 -b out.ivf`). `RunTuning` then `RunFinal` on
+shire, cores 0-7 at idle priority: **1148 s wall in all**, 5 scenes in 4 groups, candidates hqdn3d and fftdnoiz
+only (nlmeans left out for time), 3 sweep CRFs (24, 32, 40), VMAF scorer only.
+
+- Denoise chosen: hqdn3d 8 (88% of the noise, 87% of the detail kept) for groups 1, 3; fftdnoiz 8 (94%, 86%) for
+  group 2, fftdnoiz 5.6 (82%, 85%), hqdn3d 4.5 (68%, 86%). Grain strengths x0.83 to x1.2, loss 0.17 to 0.26;
+  scene 3 left group 1 for its own grain strength.
+- Presets (CRF per scene): quality 24 to 30, balanced 31 to 34, saver 38 to 40. Saver sits on the sweep's last
+  point: three points are too few for a knee; the sweep needs single steps around it (#126).
+- Final film (balanced) joined from 5 piped chunks, audio kept, grain table written in. End-to-end against the
+  original: at 2 s VMAF mean 78.4, 1% low 70.8, grain 80% of the original's, detail loss 0.056; at 20 s VMAF mean
+  73.6, 1% low 66.4, grain 84%, detail loss 0.105. VMAF against a grainy original punishes removed grain by design;
+  the sweeps scored against the denoised clips (VMAF 90.7 to 94.9). By eye: not judged.
+- Fixed from the run: the report's notes listed "metric left out" once per group and preset (now one line); times
+  under a minute show in seconds.
+- Not settled: CVVDP, detail, XPSNR, softness scorers in the CRF choice; sweep refinement; nlmeans; a whole film;
+  by-eye check; the app's own use of the tuned pipeline and its preset prompt (settings exist, nothing reads them).
+Issue #128.

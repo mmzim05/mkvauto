@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -276,8 +277,19 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		return nil, err
 	}
 	res.Plans = plans
+	missing := map[string]bool{}
+	var missingOrder []string
 	for _, pl := range plans {
 		for _, r := range pl.GroupReasons {
+			// "group 3: metric left out: cvvdp: 0 sweep points, ..." is one fact for the film
+			if i := strings.Index(r, "metric left out: "); i >= 0 {
+				name := strings.SplitN(r[i+len("metric left out: "):], ":", 2)[0]
+				if !missing[name] {
+					missing[name] = true
+					missingOrder = append(missingOrder, name)
+				}
+				continue
+			}
 			if len(res.Notes) < 200 {
 				res.Notes = append(res.Notes, pl.Name+": "+r)
 			}
@@ -285,6 +297,9 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		if pl.Warning != "" {
 			res.Notes = append(res.Notes, pl.Name+": WARNING: "+pl.Warning)
 		}
+	}
+	if len(missingOrder) > 0 {
+		res.Notes = append(res.Notes, "WARNING: not scored, so not in the CRF choice: "+strings.Join(missingOrder, ", "))
 	}
 	chosen, ask, err := PickPreset(plans, set.Preset)
 	if err != nil {

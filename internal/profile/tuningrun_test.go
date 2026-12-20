@@ -173,3 +173,27 @@ func TestTuningRunEndToEndOnARealFilm(t *testing.T) {
 		t.Logf("check at %.0f s: %v grain ratio %.2f loss %.2f detail loss %.3f", c.At, c.Scores, c.GrainRatio, c.GrainLoss, c.DetailLoss)
 	}
 }
+
+func TestAMetricNobodyScoredIsOneWarningNotOneNotePerGroupAndPreset(t *testing.T) {
+	deps := fakeDeps()
+	deps.Sweep = func(_ context.Context, group int, _ []string) (GroupSweep, error) {
+		sw := syntheticSweep(group, 1)
+		for i := range sw.Points {
+			delete(sw.Points[i].Scores, "xpsnr")
+		}
+		return sw, nil
+	}
+	res, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced"}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, note := range res.Notes {
+		if strings.Contains(note, "xpsnr") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d notes name xpsnr: %v", n, res.Notes)
+	}
+}
