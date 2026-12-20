@@ -1,7 +1,9 @@
 package profile
 
 import (
+	"context"
 	"math"
+	"os"
 	"testing"
 	"time"
 )
@@ -104,5 +106,67 @@ func TestPlanPresetsEstimatesSizeAndTimeAndWarnsOverTheIdeal(t *testing.T) {
 	}
 	if plans, _ := PlanPresets(scenes, sweeps, PlanOptions{}); plans[0].Warning != "" {
 		t.Errorf("under the 6 h ideal there is no warning: %q", plans[0].Warning)
+	}
+}
+
+// fakeEncoder: 1 s of footage; size falls with CRF, a parameter value changes it.
+func fakeRunner(t *testing.T) SweepRunner {
+	return SweepRunner{
+		WorkDir: t.TempDir(),
+		Encode: func(_ context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
+			size := 1e6 * math.Exp(-0.1*(p.CRF-18))
+			if p.Extra["tune"] == "1" {
+				size *= 0.9 // 10% smaller
+			}
+			if p.Extra["tune"] == "2" {
+				size *= 1.2
+			}
+			return EncodeResult{Bytes: int64(size), Wall: 2 * time.Second, Seconds: 1}, os.WriteFile(out, []byte("x"), 0o644)
+		},
+		Score: func(_ context.Context, ref, dist string) (map[string]float64, error) {
+			return map[string]float64{"vmaf_mean": 90}, nil
+		},
+	}
+}
+
+func TestSweepAveragesPerSecondOfFootage(t *testing.T) {
+	sw, err := fakeRunner(t).Sweep(context.Background(), 7, []string{"a", "b"}, EncodeParams{Preset: 6}, []float64{20, 30})
+	if err != nil || sw.Group != 7 || len(sw.Points) != 2 {
+		t.Fatalf("%+v %v", sw, err)
+	}
+	if got, want := sw.Points[0].BytesPerSecond, 1e6*math.Exp(-0.2); math.Abs(got-want) > 2 {
+		t.Errorf("bytes per second %v, want %v", got, want)
+	}
+	if sw.Points[0].Seconds != 2 || sw.Points[0].Scores["vmaf_mean"] != 90 {
+		t.Errorf("%+v", sw.Points[0])
+	}
+}
+
+func TestScreenRanksTheValueThatSavesBytesAtEqualScoreFirst(t *testing.T) {
+	r := fakeRunner(t)
+	sweep := syntheticSweep(1, 1)
+	got, err := r.Screen(context.Background(), []string{"a"}, EncodeParams{CRF: 28, Preset: 6},
+		[]ScreenParam{{Name: "tune", Values: []string{"1", "2"}}}, sweep, []Metric{{Name: "vmaf_mean", Weight: 1}})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got[0].Value != "1" || got[0].Gain <= 0 || got[1].Gain >= 0 || math.Abs(got[0].SizeRatio-0.9) > 0.01 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// MKVAUTO_TEST_CLIP: a short clip to sweep for real (ffmpeg with libsvtav1 and libvmaf on the PATH).
+func TestSweepOnARealClip(t *testing.T) {
+	clip := os.Getenv("MKVAUTO_TEST_CLIP")
+	if clip == "" {
+		t.Skip("MKVAUTO_TEST_CLIP not set")
+	}
+	r := SweepRunner{Score: VMAFScore, WorkDir: t.TempDir()}
+	sw, err := r.Sweep(context.Background(), 1, []string{clip}, EncodeParams{Preset: 8}, []float64{24, 32, 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range sw.Points {
+		t.Logf("crf %.0f: %.0f B/s, %.2f s/s, %v", p.CRF, p.BytesPerSecond, p.Seconds, p.Scores)
 	}
 }

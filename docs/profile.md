@@ -56,3 +56,23 @@ whole film at 8 fps, 128x72 gray (brightness and structure only), and writes int
 is `MKVAUTO_PYTHON` when set (a virtual environment's python), else `python3` on the PATH. A miss fails the
 check and says the film is not denoised. `cvvdpCheck` (torch and ColorVideoVDP) is `Optional`: it shows in the
 list but `setup.Failing` leaves it out; until it judges, the tuning uses the flow-aligned detail measure alone.
+
+## Encoder tuning arithmetic (phase 3, #121, #126)
+
+`internal/profile/encoderfit.go` and `encoderscreen.go`. The encoder and the scorers are passed in (`EncodeFunc`,
+`ScoreFunc`), so a sweep can run anywhere and tests use fakes. `SVTEncode` encodes with ffmpeg's libsvtav1 (same
+parameter names as SvtAv1EncApp, `EncodeParams.Extra`); `VMAFScore` gives VMAF mean, 1% low and CAMBI.
+
+- **Sweep** (`SweepRunner.Sweep`): a group's denoised clips at each CRF; bytes and encoder seconds per second of
+  footage, scores weighted by footage.
+- **Fit and knee** (`fitCurve`): per metric a least-squares parabola (a line for two points) of goodness against
+  ln(bytes per second); the knee is the point farthest above the chord between the ends, both axes scaled to 0..1.
+- **Presets** (`PresetSlope`): the point where the slope is 0.5 (quality), 1 (balanced, the knee) or 2 (saver) times
+  the knee's slope. Each metric gives a CRF; they are averaged by weight (`DefaultMetrics`: ColorVideoVDP and
+  detail 3, VMAF mean, 1% low and CAMBI 2, XPSNR and softness 1). A broken floor lowers the CRF a step at a time.
+- **Clamp** (`ClampSteps`): neighbouring scenes differ by at most `MaxStep` CRF; only ever lowers a CRF.
+- **Plan** (`PlanPresets`): size and encoder time of the whole film per preset from the sweeps; a warning (not a
+  limit) when the time is over `Ideal` (default 6 h).
+- **Screening** (`SweepRunner.Screen`): each value of each parameter against the default at one CRF; ranked by
+  `Gain`, the size saved plus the quality change valued at the default's own curve.
+- PROVISIONAL, all to be set by the testing step (#123): the floors, the slope factors, `MaxStep`, the weights.
