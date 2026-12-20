@@ -45,6 +45,7 @@ type App struct {
 	movieSelectCh   chan int
 	artworkSelectCh chan model.ArtworkChoice
 	overwriteCh     chan bool
+	tunePresetCh    chan string
 	// sendOverwriteCh answers "send:exists" questions.
 	sendOverwriteCh chan bool
 	promptHoldCh    chan struct{}
@@ -124,6 +125,7 @@ func New(cfg *config.Config, configPath string) (*App, error) {
 		movieSelectCh:   make(chan int, 1),
 		artworkSelectCh: make(chan model.ArtworkChoice, 1),
 		overwriteCh:     make(chan bool, 1),
+		tunePresetCh:    make(chan string, 1),
 		sendOverwriteCh: make(chan bool, 1),
 		promptHoldCh:    make(chan struct{}, 1),
 		cancelRipCh:     make(chan string, 1),
@@ -564,6 +566,9 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 			Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
 			VisionAPIKey: s.VisionAPIKey}
 		c.ClipsDir = s.ClipsDir
+		c.HandBrake.TunePipeline = s.TunePipeline
+		c.HandBrake.TunePreset = s.TunePreset
+		c.HandBrake.TuneParallel = s.TuneParallel
 		c.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
 			Passes: s.TuningPasses, Tolerance: s.TuningTolerance,
 			Attempts: s.TuningAttempts, VMAFMean: s.TuningVMAFMean,
@@ -609,6 +614,7 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
 	worker.TakeJobs = a.takesJobs
 	worker.Detect = a.detectNext
+	worker.Tuned = a.encodeTuned
 	worker.EncodeFirst = a.hub.LocalEncodeFirst
 	worker.Finished = a.encodeFinished
 	worker.Run(ctx)

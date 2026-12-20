@@ -88,6 +88,10 @@ type QueueItem struct {
 	// name. Extras wait behind every film (byPriority).
 	Extra bool   `json:"extra,omitempty"`
 	Movie string `json:"movie,omitempty"`
+	// Tuned marks a film the tuned pipeline encodes (profile.RunTuning and
+	// RunFinal): only this machine runs it, never a remote worker, and no
+	// profile detection comes first.
+	Tuned bool `json:"tuned,omitempty"`
 	// Held keeps a waiting item from being processed further: no worker
 	// detects its settings or encodes it until it is released.
 	Held bool `json:"held,omitempty"`
@@ -407,7 +411,7 @@ func (q *Queue) claim(id, worker, workerName string, lease time.Duration) *Queue
 
 	for _, item := range q.byPriority() {
 		if item.Status != StatusQueued || item.Analyzing || item.Held ||
-			id != "" && item.ID != id {
+			id != "" && item.ID != id || item.Tuned && worker != "" {
 			continue
 		}
 		now := time.Now()

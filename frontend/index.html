@@ -167,6 +167,17 @@
         </div>
       </div>
 
+      <!-- Which preset after tuning (tuned pipeline) -->
+      <div id="modal-tune-preset" class="modal hidden">
+        <h3>Choose the encode preset</h3>
+        <p id="tune-preset-movie"></p>
+        <div id="tune-preset-options" class="btn-row"></div>
+        <p>
+          Estimates are for the whole film. Without an answer the balanced
+          preset is used.
+        </p>
+      </div>
+
       <div id="modal-send-exists" class="modal hidden">
         <h3>Already on the target drive</h3>
         <p id="send-exists-text"></p>
@@ -605,6 +616,36 @@
                   placeholder="10"
                   title="Tuning stops once the encode's grain is within this much of the film's, on average over the spots."
                 />
+              </div>
+              <h4>Tuned encode</h4>
+              <div class="setting-checks" style="margin-bottom: 8px">
+                <label
+                  ><input type="checkbox" id="setting-tune-pipeline" /> Encode
+                  films scene by scene (own denoise, CRF and grain) instead of
+                  the profile selector and HandBrake</label
+                >
+                <label
+                  ><input type="checkbox" id="setting-tune-parallel" /> Tune the
+                  grain at the same time as the encoder sweeps</label
+                >
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="setting-tune-preset"
+                  >Preset</label
+                >
+                <select id="setting-tune-preset" class="setting-path">
+                  <option value="balanced">Balanced</option>
+                  <option value="quality">Quality</option>
+                  <option value="saver">Saver</option>
+                  <option value="ask">Ask after tuning</option>
+                </select>
+                <p class="setting-desc">
+                  Quality keeps more, saver saves more space; the report shows
+                  the estimated size and time of each. Extras and loose clips
+                  always use the old path. A missing tool (SvtAv1EncApp,
+                  grav1synth, Python with OpenCV) also falls back to it, and
+                  the log says so.
+                </p>
               </div>
               <h4>Encoder tuning</h4>
               <div class="setting-row">

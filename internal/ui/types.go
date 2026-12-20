@@ -49,6 +49,10 @@ type ConfigInfo struct {
 
 	// ClipsDir is where the encoder test clips are kept.
 	ClipsDir string `json:"clipsDir"`
+	// The tuned pipeline (tune_*).
+	TunePipeline bool   `json:"tunePipeline"`
+	TunePreset   string `json:"tunePreset"`
+	TuneParallel bool   `json:"tuneParallel"`
 	// Encoder tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`

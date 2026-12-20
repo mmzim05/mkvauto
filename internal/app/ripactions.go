@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,7 +23,7 @@ import (
 // written next to it as "<name> - Encoded.mkv".
 func (a *App) queueEncode(movie library.Movie, presetFile string) {
 	a.enqueue(a.itemFor(movie, presetFile, movie.Path,
-		a.lib().EncodedPath(movie.ID), movie.TitleName))
+		a.lib().EncodedPath(movie.ID), movie.TitleName, false))
 }
 
 // queueExtra queues the encode of one of the movie's extras: its raw rip
@@ -30,7 +31,7 @@ func (a *App) queueEncode(movie library.Movie, presetFile string) {
 // choice as the film. Extras wait behind every film (encode.Queue).
 func (a *App) queueExtra(movie library.Movie, extra library.Extra, presetFile string) {
 	item := a.itemFor(movie, presetFile, extra.Raw,
-		a.lib().ExtraEncodedPath(movie.ID, extra.Name), extra.Name)
+		a.lib().ExtraEncodedPath(movie.ID, extra.Name), extra.Name, true)
 	item.Extra, item.Movie = true, movie.ID
 	a.enqueue(item)
 }
@@ -38,8 +39,9 @@ func (a *App) queueExtra(movie library.Movie, extra library.Extra, presetFile st
 // itemFor is the queue item that encodes source into dest for a movie,
 // waiting for the profile selector when it picks the settings.
 func (a *App) itemFor(movie library.Movie, presetFile, source, dest,
-	title string) *encode.QueueItem {
-	auto := a.useAutoProfile(movie.DiscType, presetFile)
+	title string, extra bool) *encode.QueueItem {
+	tuned := !extra && a.useTuned(context.Background(), movie)
+	auto := !tuned && a.useAutoProfile(movie.DiscType, presetFile)
 	item := &encode.QueueItem{
 		ID:          uuid.New().String(),
 		SourcePath:  source,
@@ -53,6 +55,9 @@ func (a *App) itemFor(movie library.Movie, presetFile, source, dest,
 		CreatedAt:   time.Now(),
 		Artwork:     movie.Artwork,
 		MovieTitle:  movie.MovieTitle,
+	}
+	if tuned {
+		item.PresetFile, item.PresetLabel, item.Tuned = "", "Tuned", true
 	}
 	if auto {
 		// The profile selector chooses the settings; the item waits until

@@ -167,6 +167,12 @@ func (w *API) SubmitOverwrite(overwrite bool) {
 	w.backend.SendOverwriteChoice(overwrite)
 }
 
+// SubmitTunePreset answers the "which preset" question after tuning:
+// "quality", "balanced" or "saver".
+func (w *API) SubmitTunePreset(name string) {
+	w.backend.SubmitTunePreset(name)
+}
+
 // EncodeRip queues an earlier rip for encoding.
 func (w *API) EncodeRip(ripID string) error {
 	return w.backend.EncodeRip(ripID)
@@ -617,6 +623,9 @@ func (w *API) GetConfig() ConfigInfo {
 		VisionModel:          cfg.Subtitles.VisionModel,
 		VisionAPIKey:         cfg.Subtitles.VisionAPIKey,
 		ClipsDir:             cfg.ClipsDir,
+		TunePipeline:         cfg.HandBrake.TunePipeline,
+		TunePreset:           cfg.HandBrake.TunePreset,
+		TuneParallel:         cfg.HandBrake.TuneParallel,
 		TuningSpots:          cfg.HandBrake.Tuning.Spots,
 		TuningPasses:         cfg.HandBrake.Tuning.Passes,
 		TuningTolerance:      cfg.HandBrake.Tuning.Tolerance,

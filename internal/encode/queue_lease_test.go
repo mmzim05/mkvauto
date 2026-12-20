@@ -243,3 +243,14 @@ func TestStopRequeuesHeld(t *testing.T) {
 		t.Fatal("stopped an item that is not running")
 	}
 }
+
+func TestATunedItemIsNeverHandedToARemoteWorker(t *testing.T) {
+	q := NewQueue(filepath.Join(t.TempDir(), "queue.json"))
+	q.Add(&QueueItem{ID: "t", SourcePath: "/rips/t.mkv", Status: StatusQueued, Tuned: true})
+	if q.Claim("w1", "rohan", time.Minute) != nil {
+		t.Fatal("a remote worker got a tuned item")
+	}
+	if got := q.GetNext(); got == nil || got.ID != "t" {
+		t.Fatalf("this machine did not get the tuned item: %v", got)
+	}
+}

@@ -150,13 +150,18 @@ type HandBrakeConfig struct {
 	// Tuning: how many spots and passes tune the grain before an encode,
 	// and the mean error that is good enough (profile.Tuning).
 	Tuning TuningConfig `mapstructure:"tuning"`
-	// TunePreset is the preset of the tuned final encode (#128): "quality",
-	// "balanced" or "saver" fixes it; empty or "ask" asks the owner per film.
-	// TuneParallel runs the grain pass at the same time as the encoder sweeps.
-	// Read by profile.TuneSettings; the app's encode flow does not run the
-	// tuned pipeline yet (question on #95).
+	// The tuned pipeline (#121, #128) encodes each film scene by scene with
+	// its own denoise, CRF and grain, in place of the selector + HandBrake
+	// path. TunePipeline turns it on (default; films only, never extras or
+	// loose clips; when a tool it needs is missing the old path is used
+	// and the log says why). TunePreset is "quality", "balanced" (default)
+	// or "saver", or "ask" to ask after tuning. TuneParallel tunes the
+	// grain at the same time as the encoder sweeps. TuneDir is where its
+	// work folders go (default ~/.local/share/mkvauto/tune).
+	TunePipeline bool             `mapstructure:"tune_pipeline"`
 	TunePreset   string           `mapstructure:"tune_preset"`
 	TuneParallel bool             `mapstructure:"tune_parallel"`
+	TuneDir      string           `mapstructure:"tune_dir"`
 	BluRay       HandBrakeProfile `mapstructure:"bluray"`
 	DVD          HandBrakeProfile `mapstructure:"dvd"`
 	UHD4K        HandBrakeProfile `mapstructure:"uhd4k"`
@@ -212,6 +217,8 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
 	v.SetDefault("handbrake.adaptive", true)
+	v.SetDefault("handbrake.tune_pipeline", true)
+	v.SetDefault("handbrake.tune_preset", "balanced")
 	v.SetDefault("handbrake.tuning.spots", 8)
 	v.SetDefault("handbrake.tuning.passes", 3)
 	v.SetDefault("handbrake.tuning.tolerance", 0.1)
@@ -356,6 +363,12 @@ type AllSettings struct {
 	VisionAPIKey         string   `json:"visionAPIKey"`
 	// ClipsDir is where the encoder test clips are kept.
 	ClipsDir string `json:"clipsDir"`
+	// The tuned pipeline (tune_*): on or off, the preset ("quality",
+	// "balanced", "saver" or "ask") and whether grain tuning runs beside
+	// the encoder sweeps.
+	TunePipeline bool   `json:"tunePipeline"`
+	TunePreset   string `json:"tunePreset"`
+	TuneParallel bool   `json:"tuneParallel"`
 	// Encoder tuning before each encode (handbrake.tuning)
 	TuningSpots     int     `json:"tuningSpots"`
 	TuningPasses    int     `json:"tuningPasses"`
@@ -462,6 +475,9 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("subtitles.vision_model", s.VisionModel)
 	v.Set("subtitles.vision_api_key", s.VisionAPIKey)
 	v.Set("clips_dir", s.ClipsDir)
+	v.Set("handbrake.tune_pipeline", s.TunePipeline)
+	v.Set("handbrake.tune_preset", s.TunePreset)
+	v.Set("handbrake.tune_parallel", s.TuneParallel)
 	v.Set("handbrake.tuning.spots", s.TuningSpots)
 	v.Set("handbrake.tuning.passes", s.TuningPasses)
 	v.Set("handbrake.tuning.tolerance", s.TuningTolerance)

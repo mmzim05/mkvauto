@@ -581,3 +581,23 @@ test('the test clips folder is a setting and a film shows it has its clips', asy
   const [[saved]] = await backend.calls('UpdateAllSettings');
   expect(saved.clipsDir).toBe('/elsewhere');
 });
+
+test('the tuned encode asks for a preset and sends the choice', async ({
+  page,
+  backend
+}) => {
+  await backend.start();
+  await backend.emit('tune:preset', {
+    driveID: 'encode:q1',
+    movie: 'Moneyball (2011)',
+    seconds: 10,
+    options: [
+      { name: 'quality', bytes: 9e9, seconds: 36000 },
+      { name: 'balanced', bytes: 6e9, seconds: 30000 },
+      { name: 'saver', bytes: 4e9, seconds: 21600 }
+    ]
+  });
+  await expect(page.getByText('Moneyball (2011) is tuned.')).toBeVisible();
+  await page.getByRole('button', { name: /Saver: 4.0 GB, 6.0 h/ }).click();
+  expect(await backend.calls('SubmitTunePreset')).toEqual([['saver']]);
+});

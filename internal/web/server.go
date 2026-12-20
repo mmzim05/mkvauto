@@ -25,6 +25,7 @@ var promptEvents = map[string]string{
 	"SubmitMovieChoice":    "tmdb:select",
 	"SubmitArtworkChoice":  "artwork:select",
 	"SubmitOverwrite":      "rip:exists",
+	"SubmitTunePreset":     "tune:preset",
 }
 
 // Server exposes a bound Go value and an event stream over HTTP.

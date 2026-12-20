@@ -128,3 +128,22 @@ heavy steps as `TuneDeps` (the real ones come from `NewTuneDeps`; tests use fake
 
 `RunFinal` then encodes the chosen preset: chunks with the scene filters piped into SvtAv1EncApp, joined, the film
 grain written in, and `EndToEndCheck` on chosen stretches.
+
+### The tuned pipeline in the app (#128)
+
+`handbrake.tune_pipeline` (default on; Settings **Tuned encode**) queues each film as `QueueItem.Tuned`
+(`useTuned`, `internal/app/tuned.go`). Extras, loose clips, a no-local-encode machine and a missing tool
+(`tunedMissing`: SvtAv1EncApp, ffmpeg, grav1synth, Python with OpenCV/numpy) keep the old path (profile selector +
+HandBrake); the fallback for a missing tool is logged as a warning. Tuned items skip profile detection and are never
+handed to a remote worker (`Queue.claim`). This machine's worker runs `App.encodeTuned` through `Worker.Tuned`:
+`RunTuning` into `<tune_dir>/<item id>/` (default `~/.local/share/mkvauto/tune`; scene clips and denoised clips take
+tens of GB per film), then `RunFinal` into the hidden partial file, renamed over the film's encode when done; the work
+folder is then removed. `tuning.json` survives a restart, which skips tuning and goes on with the chunks that are not
+done. Stop and Delete cancel it (`ErrKilled`); Pause does nothing to it. The PDF report lands in the movie's folder.
+
+`handbrake.tune_preset`: `balanced` (default), `quality`, `saver`, or `ask`: after tuning the page asks
+(`tune:preset`, `SubmitTunePreset`, the usual countdown; no answer takes balanced). `handbrake.tune_parallel`
+tunes grain beside the encoder sweeps.
+
+The CRF sweep is two rounds (`SweepRunner.AdaptiveSweep`): eight coarse CRFs (18 to 46 by 4), then single steps
+around the CRF each preset picked, so no preset sits on the last point.

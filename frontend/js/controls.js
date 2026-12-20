@@ -396,6 +396,9 @@ export function setupSettingsDialog() {
             document.getElementById('setting-tuning-tolerance').value
           ) || 10) / 100,
         clipsDir: document.getElementById('setting-clips-dir').value.trim(),
+        tunePipeline: document.getElementById('setting-tune-pipeline').checked,
+        tuneParallel: document.getElementById('setting-tune-parallel').checked,
+        tunePreset: document.getElementById('setting-tune-preset').value,
         ...tuningForm()
       };
       try {
@@ -436,6 +439,9 @@ export function setupSettingsDialog() {
           tuningPasses: s.tuningPasses,
           tuningTolerance: s.tuningTolerance,
           clipsDir: s.clipsDir,
+          tunePipeline: s.tunePipeline,
+          tuneParallel: s.tuneParallel,
+          tunePreset: s.tunePreset,
           ...tuningForm()
         };
         hideModal();

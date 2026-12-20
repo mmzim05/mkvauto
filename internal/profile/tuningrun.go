@@ -568,3 +568,43 @@ func copyFile(in, out string) error {
 	}
 	return os.WriteFile(out, b, 0o644)
 }
+
+// TuneFilm is the frame rate and frame count of a film's first video
+// stream, from its container (no decoding): what RunFinal needs.
+func TuneFilm(ctx context.Context, path string) (fps float64, frames int, err error) {
+	a, err := probe(ctx, path)
+	if err != nil {
+		return 0, 0, err
+	}
+	if a.FPS <= 0 || a.Duration <= 0 {
+		return 0, 0, fmt.Errorf("%s: no frame rate or duration", path)
+	}
+	return a.FPS, int(a.Duration*a.FPS + 0.5), nil
+}
+
+// LoadTuning reads the result RunTuning saved in dir (tuning.json); an
+// error means there is none (or it is damaged) and the film is tuned again.
+func LoadTuning(dir string) (*TuningResult, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "tuning.json"))
+	if err != nil {
+		return nil, err
+	}
+	var r TuningResult
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("tuning.json: %w", err)
+	}
+	if r.Chosen == "" || len(r.Scenes) == 0 {
+		return nil, errors.New("tuning.json is incomplete")
+	}
+	return &r, nil
+}
+
+// CheckSpots are three stretches of a film (at 20%, 50% and 80%) for the
+// end-to-end check.
+func CheckSpots(duration float64) []float64 {
+	return []float64{duration * 0.2, duration * 0.5, duration * 0.8}
+}
+
+// BytesText and TimeText are sizes and times for people (logs, dialogs).
+func BytesText(b float64) string      { return bytesText(b) }
+func TimeText(d time.Duration) string { return timeText(d) }

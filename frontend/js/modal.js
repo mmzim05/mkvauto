@@ -19,12 +19,14 @@ export function hideModal() {
 // the dialog holds it (HoldPrompt) until the user answers.
 export const PROMPT_MODALS = {
   'rip:exists': 'modal-rip-exists',
+  'tune:preset': 'modal-tune-preset',
   'send:exists': 'modal-send-exists',
   'tmdb:select': 'modal-tmdb-select',
   'artwork:select': 'modal-artwork-select'
 };
 export const PROMPT_DEFAULTS = {
   'rip:exists': 'Keeping the earlier rip',
+  'tune:preset': 'Using the balanced preset',
   'send:exists': 'Keeping the film on the target drive',
   'tmdb:select': 'Using the best match',
   'artwork:select': 'Using the top voted artwork'

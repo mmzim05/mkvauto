@@ -23,6 +23,7 @@ import {
   openArtworkSelectModal,
   openRipExistsModal,
   openSendExistsModal,
+  openTunePresetModal,
   openTMDBSelectModal,
   openTitleSelectModal
 } from './movies.js';
@@ -205,6 +206,11 @@ export function setupPromptEvents() {
   onEvent('send:exists', ({ movie, existing, seconds }) => {
     openSendExistsModal(movie, existing);
     startCountdown('send:exists', seconds);
+  });
+
+  onEvent('tune:preset', ({ driveID, movie, options, seconds }) => {
+    openTunePresetModal(driveID, movie, options || []);
+    startCountdown('tune:preset', seconds);
   });
 
   onEvent('rip:exists', ({ driveID, discName, files, seconds }) => {

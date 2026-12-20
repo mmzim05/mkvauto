@@ -99,6 +99,12 @@ export function openSettingsModal() {
   fillTuning(c);
   showLedger();
   document.getElementById('setting-clips-dir').value = c.clipsDir || '';
+  document.getElementById('setting-tune-pipeline').checked =
+    c.tunePipeline ?? true;
+  document.getElementById('setting-tune-parallel').checked =
+    c.tuneParallel || false;
+  document.getElementById('setting-tune-preset').value =
+    c.tunePreset || 'balanced';
   document.getElementById('setting-tuning-spots').value = c.tuningSpots || 8;
   document.getElementById('setting-tuning-passes').value =
     c.tuningPasses || 3;

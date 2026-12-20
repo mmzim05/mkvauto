@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/logs"
@@ -44,6 +46,15 @@ type Worker struct {
 	// EncodeFirst, when set and true, takes a queued encode before a
 	// detection instead.
 	EncodeFirst func() bool
+	// Tuned, when set, encodes the items marked Tuned in place of
+	// HandBrake; Cancel stops it (WorkerStop, WorkerDelete). It is
+	// restartable from its work folder, so it also runs an item an earlier
+	// session left encoding.
+	Tuned func(ctx context.Context, item *QueueItem, progressCh chan<- float64,
+		logCh chan<- logs.Entry) error
+	cancelTuned  context.CancelFunc
+	tunedMu      sync.Mutex
+	tunedStopped atomic.Bool
 	// Finished, when set, is called with an item's id once its encode is
 	// in place.
 	Finished func(id string)
@@ -69,7 +80,7 @@ func (w *Worker) Run(ctx context.Context) {
 	// An encode the previous session left running (an update restart)
 	// is followed to its end before anything else.
 	if item := w.queue.GetCurrent(); item != nil {
-		w.encodeItem(ctx, item, w.handbrake.Adopt)
+		w.encodeItem(ctx, item, w.runnerFor(item, w.handbrake.Adopt))
 		w.progressCh <- ProgressUpdate{ItemID: item.ID, Done: true}
 	}
 
@@ -105,7 +116,7 @@ func (w *Worker) Run(ctx context.Context) {
 				fmt.Printf("Failed to set encoding status: %v\n", err)
 				continue
 			}
-			w.encodeItem(ctx, item, w.handbrake.Encode)
+			w.encodeItem(ctx, item, w.runnerFor(item, w.handbrake.Encode))
 			w.progressCh <- ProgressUpdate{ItemID: item.ID, Done: true}
 		}
 	}
@@ -123,9 +134,49 @@ func (w *Worker) handleControl(ctrl WorkerControl) {
 	case WorkerStop:
 		w.shouldDeleteCurrent = false
 		w.handbrake.Cancel()
+		w.stopTuned()
 	case WorkerDelete:
 		w.shouldDeleteCurrent = true
 		w.handbrake.Cancel()
+		w.stopTuned()
+	}
+}
+
+// runnerFor is the function that encodes item: the tuned pipeline for a
+// tuned item, else fallback (HandBrake). A stop or delete while it runs
+// ends it with ErrKilled.
+func (w *Worker) runnerFor(item *QueueItem, fallback encodeFunc) encodeFunc {
+	if !item.Tuned || w.Tuned == nil {
+		return fallback
+	}
+	return func(ctx context.Context, item *QueueItem, progressCh chan<- float64,
+		logCh chan<- logs.Entry) error {
+		ctx, cancel := context.WithCancel(ctx)
+		w.tunedStopped.Store(false)
+		w.tunedMu.Lock()
+		w.cancelTuned = cancel
+		w.tunedMu.Unlock()
+		defer func() {
+			w.tunedMu.Lock()
+			w.cancelTuned = nil
+			w.tunedMu.Unlock()
+			cancel()
+		}()
+		err := w.Tuned(ctx, item, progressCh, logCh)
+		if err != nil && w.tunedStopped.Swap(false) {
+			return ErrKilled
+		}
+		return err
+	}
+}
+
+// stopTuned cancels a running tuned encode.
+func (w *Worker) stopTuned() {
+	w.tunedMu.Lock()
+	defer w.tunedMu.Unlock()
+	if w.cancelTuned != nil {
+		w.tunedStopped.Store(true)
+		w.cancelTuned()
 	}
 }
 

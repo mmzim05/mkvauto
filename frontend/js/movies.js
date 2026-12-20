@@ -67,6 +67,30 @@ export function openRipExistsModal(driveID, discName, files) {
   });
   showModal('modal-rip-exists');
 }
+// Which preset to encode with, once tuning is done: one button per preset
+// with its estimated size and time.
+export function openTunePresetModal(driveID, movie, options) {
+  state.promptEvent = 'tune:preset';
+  state.promptDrive = driveID;
+  byID('tune-preset-movie').textContent = `${movie} is tuned.`;
+  const box = byID('tune-preset-options');
+  box.innerHTML = '';
+  options.forEach(o => {
+    const btn = document.createElement('button');
+    btn.className = o.name === 'balanced' ? 'btn-primary' : '';
+    const gb = (o.bytes / 1e9).toFixed(1);
+    const hours = (o.seconds / 3600).toFixed(1);
+    btn.textContent = `${o.name[0].toUpperCase()}${o.name.slice(1)}: ${gb} GB, ${hours} h`;
+    btn.title = o.warning || '';
+    btn.addEventListener('click', () => {
+      state.promptEvent = null;
+      go()?.SubmitTunePreset(o.name);
+      hideModal();
+    });
+    box.appendChild(btn);
+  });
+  showModal('modal-tune-preset');
+}
 // The movie being sent is already on the target drive (the same film,
 // maybe under another folder name): overwrite it or keep it.
 export function openSendExistsModal(movie, existing) {
