@@ -73,6 +73,8 @@ handbrake:
   # auto_profile: true             # Pick encoder settings per movie by inspecting it
                                    # (also used for any disc type with no preset set)
   # encoder_preset: "4"            # Override the SVT-AV1 speed the profile picks (0 slowest, 13 fastest)
+  # tune_preset: "balanced"       # Tuned final encode (#128): quality, balanced, saver; empty or ask = ask per film
+  # tune_parallel: true           # Tune the grain at the same time as the encoder sweeps (not read by the app flow yet)
   # no_local_encode: true          # This machine only queues and hands out jobs; workers encode
 
   # Blu-ray encoding preset

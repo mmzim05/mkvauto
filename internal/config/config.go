@@ -149,10 +149,17 @@ type HandBrakeConfig struct {
 	AutoProfile bool `mapstructure:"auto_profile"`
 	// Tuning: how many spots and passes tune the grain before an encode,
 	// and the mean error that is good enough (profile.Tuning).
-	Tuning TuningConfig     `mapstructure:"tuning"`
-	BluRay HandBrakeProfile `mapstructure:"bluray"`
-	DVD    HandBrakeProfile `mapstructure:"dvd"`
-	UHD4K  HandBrakeProfile `mapstructure:"uhd4k"`
+	Tuning TuningConfig `mapstructure:"tuning"`
+	// TunePreset is the preset of the tuned final encode (#128): "quality",
+	// "balanced" or "saver" fixes it; empty or "ask" asks the owner per film.
+	// TuneParallel runs the grain pass at the same time as the encoder sweeps.
+	// Read by profile.TuneSettings; the app's encode flow does not run the
+	// tuned pipeline yet (question on #95).
+	TunePreset   string           `mapstructure:"tune_preset"`
+	TuneParallel bool             `mapstructure:"tune_parallel"`
+	BluRay       HandBrakeProfile `mapstructure:"bluray"`
+	DVD          HandBrakeProfile `mapstructure:"dvd"`
+	UHD4K        HandBrakeProfile `mapstructure:"uhd4k"`
 }
 
 type TuningConfig struct {
