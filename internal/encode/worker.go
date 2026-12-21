@@ -39,13 +39,6 @@ type Worker struct {
 	// TakeJobs, when set, says whether to start the next queued item by
 	// itself (auto encode); false leaves the queue alone.
 	TakeJobs func() bool
-	// Detect, when set, detects the settings of one movie that waits for
-	// them and reports whether there was one. It runs before an encode is
-	// taken, so the worker does one job at a time, detections first.
-	Detect func(context.Context) bool
-	// EncodeFirst, when set and true, takes a queued encode before a
-	// detection instead.
-	EncodeFirst func() bool
 	// Tuned, when set, encodes the items marked Tuned in place of
 	// HandBrake; Cancel stops it (WorkerStop, WorkerDelete). It is
 	// restartable from its work folder, so it also runs an item an earlier
@@ -97,17 +90,9 @@ func (w *Worker) Run(ctx context.Context) {
 				continue
 			}
 
-			encodeFirst := w.EncodeFirst != nil && w.EncodeFirst()
-			if !encodeFirst && w.Detect != nil && w.Detect(ctx) {
-				continue
-			}
-
 			// Get next queued item
 			item := w.queue.GetNext()
 			if item == nil {
-				if encodeFirst && w.Detect != nil {
-					w.Detect(ctx)
-				}
 				continue
 			}
 

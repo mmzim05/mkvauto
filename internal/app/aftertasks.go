@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
-	"github.com/mmzim/mkvauto/internal/proc"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/tasks"
 )
 
@@ -23,8 +20,8 @@ import (
 
 // Kinds of movie task.
 const (
-	taskClips  = "clips"  // after a rip: keep test clips of the raw
-	taskReport = "report" // after an encode: compare it with the raw (ReportFile)
+	taskClips  = "clips"  // no longer made; a saved one ends at once
+	taskReport = "report" // no longer made; a saved one ends at once
 	taskFinish = "finish" // after an encode: delete_raw, then auto_send
 	taskClean  = "clean"  // check the encode, then delete the raw rip
 	taskSend   = "send"   // move the movie to the network storage
@@ -87,34 +84,12 @@ func (a *App) encodeFinished(itemID string) {
 		if item.Extra {
 			a.extraFinished(item, finish)
 		} else if movie, ok := a.movieOfSource(item.SourcePath); ok {
-			a.recordSizeError(item, movie)
-			// The report runs first: it needs the raw and the encode here.
-			a.tasks.Add(movie.ID, taskReport)
 			// Sending takes the extras along, so it waits for their encodes.
 			if finish && !a.queue.ExtrasPending(movie.ID) {
 				a.tasks.Add(movie.ID, taskFinish)
 			}
 		}
 	}
-}
-
-// recordSizeError keeps how far the size the selector predicted was from the
-// size of the encode, per film category, so the next prediction is corrected.
-func (a *App) recordSizeError(item *encode.QueueItem, movie library.Movie) {
-	if item.Settings == nil || item.Settings.SizeEstimate <= 0 || movie.EncodedPath == "" {
-		return
-	}
-	info, err := os.Stat(movie.EncodedPath)
-	if err != nil {
-		return
-	}
-	if err := profile.RecordSize(item.Settings.Class, item.Settings.SizeEstimate, info.Size()); err != nil {
-		a.recordLog(logs.Errorf("", "Could not keep the size prediction error: %v", err))
-		return
-	}
-	a.recordLog(logs.Infof("", "%s: predicted %.2f GB, encoded %.2f GB (%+.1f%%)", movie.ID,
-		float64(item.Settings.PredictedBytes)/1e9, float64(info.Size())/1e9,
-		100*(float64(info.Size())/float64(item.Settings.PredictedBytes)-1)))
 }
 
 // extraFinished is encodeFinished for an extra: the last one of a movie
@@ -146,15 +121,8 @@ func (a *App) movieOfSource(source string) (library.Movie, bool) {
 // runMovieTask does one task; the runner (internal/tasks) calls it.
 func (a *App) runMovieTask(ctx context.Context, task *tasks.Task) error {
 	switch task.Kind {
-	case taskClips:
-		movie, err := a.lib().Get(task.ID)
-		if err != nil {
-			return err
-		}
-		a.saveClips(ctx, task, movie)
-		return nil
-	case taskReport:
-		return a.writeReport(ctx, task)
+	case taskClips, taskReport:
+		return nil // tasks an older version saved
 	case taskFinish:
 		if a.cfg().Target.DeleteRaw {
 			if err := a.cleanRaw(ctx, task); err != nil {
@@ -211,10 +179,6 @@ func (a *App) cleanRaw(ctx context.Context, task *tasks.Task) error {
 	if err != nil {
 		return fmt.Errorf("the encode did not check out: %w", err)
 	}
-	// Keep test clips of the raw for tuning the profile selector (already
-	// done when the film was queued); a failure to cut them never keeps the
-	// raw rip.
-	a.saveClips(ctx, task, movie)
 	removed, err := a.lib().RemoveRaw(movie.ID)
 	if err != nil {
 		return err
@@ -225,36 +189,6 @@ func (a *App) cleanRaw(ctx context.Context, task *tasks.Task) error {
 		a.recordLog(logs.Infof("", "%s is now only on the target drive", movie.ID))
 	}
 	return nil
-}
-
-// saveClips cuts the film's test clips from its raw rip into the clips
-// folder (profile.ClipsDir) unless they are there already; failing is only
-// logged.
-func (a *App) saveClips(ctx context.Context, task *tasks.Task, movie library.Movie) {
-	if movie.Path == "" {
-		return
-	}
-	task.SetStep("Saving test clips", 0)
-	saved, err := profile.SaveClips(ctx, movie.Path, profile.ClipsPath(movie.ID),
-		a.categoryOf(movie.Path), func(done float64) { task.SetStep("Saving test clips", 100*done) })
-	switch {
-	case err != nil:
-		a.recordLog(logs.Infof("", "Test clips of %s not saved: %v", movie.ID, err))
-	case saved:
-		a.recordLog(logs.Infof("", "Saved test clips of %s in %s", movie.ID, profile.ClipsDir()))
-	}
-	a.emit("rips:update", map[string]interface{}{})
-}
-
-// categoryOf is the class the profile selector gave the movie with this
-// raw file ("HD, animation, heavy grain"), "" when it has none yet.
-func (a *App) categoryOf(source string) string {
-	for _, item := range a.queue.GetAll() {
-		if item.SourcePath == source && item.Settings != nil {
-			return item.Settings.Class
-		}
-	}
-	return ""
 }
 
 // sendDestination is the target drive folder the movie called id goes to:
@@ -364,42 +298,5 @@ func (a *App) sent(movie library.Movie, removed bool, dest string) error {
 	}
 	a.recordLog(logs.Infof("", "Sent %s to %s as %s", movie.ID, a.cfg().Target.Dir, filepath.Base(dest)))
 	a.emit("archive:changed", map[string]interface{}{})
-	return nil
-}
-
-// writeReport compares the movie's encode with its raw rip and saves the
-// report in the movie's folder (profile.ReportFile), where the card's log
-// shows it.
-func (a *App) writeReport(ctx context.Context, task *tasks.Task) error {
-	movie, err := a.lib().Get(task.ID)
-	if err != nil {
-		return err
-	}
-	if movie.Path == "" || movie.EncodedPath == "" {
-		return nil // nothing to compare
-	}
-	var settings *profile.Settings
-	for _, item := range a.queue.GetAll() {
-		if item.SourcePath == movie.Path && item.Settings != nil {
-			settings = item.Settings
-		}
-	}
-	dir := a.lib().Dir(task.ID)
-	report, quality, err := profile.Report(proc.WithLimits(ctx, a.cfg().HandBrake.Limits()),
-		movie.Path, movie.EncodedPath, dir, settings, func(done float64) {
-			task.SetStep("Comparing the encode with the raw", done*100)
-		})
-	if err != nil {
-		return fmt.Errorf("encode report: %w", err)
-	}
-	if err := profile.SaveQuality(dir, quality); err != nil {
-		return fmt.Errorf("encode report: %w", err)
-	}
-	path := filepath.Join(dir, profile.ReportFile)
-	if err := os.WriteFile(path, []byte(report), 0o644); err != nil {
-		return fmt.Errorf("encode report: %w", err)
-	}
-	a.emit("rips:update", map[string]interface{}{})
-	a.recordLog(logs.Infof("", "Encode report saved: %s", path))
 	return nil
 }

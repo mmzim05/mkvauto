@@ -35,7 +35,6 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /worker/jobs/{id}/source", h.withWorker(h.handleSource))
 	mux.HandleFunc("GET /worker/jobs/{id}/preset", h.withWorker(h.handlePreset))
 	mux.HandleFunc("POST /worker/jobs/{id}/heartbeat", h.withWorker(h.handleHeartbeat))
-	mux.HandleFunc("POST /worker/jobs/{id}/profile", h.withWorker(h.handleProfile))
 	mux.HandleFunc("GET /worker/jobs/{id}/upload", h.withWorker(h.handleUploadOffset))
 	mux.HandleFunc("PUT /worker/jobs/{id}/upload", h.withWorker(h.handleUpload))
 	mux.HandleFunc("POST /worker/jobs/{id}/complete", h.withWorker(h.handleComplete))

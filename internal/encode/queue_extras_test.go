@@ -3,7 +3,6 @@ package encode
 import (
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // extraQueue holds an extra that was queued before a film, and the film.
@@ -25,19 +24,6 @@ func TestAFilmIsHandedOutBeforeAnExtraQueuedEarlier(t *testing.T) {
 	}
 	if second := q.Claim("", "", 0); second == nil || second.ID != "extra" {
 		t.Fatalf("second claim = %+v; want the extra once no film waits", second)
-	}
-}
-
-func TestAFilmsSettingsAreDetectedBeforeAnExtrasToo(t *testing.T) {
-	q := extraQueue(t)
-	for _, item := range q.GetAll() {
-		item.Analyzing = true
-	}
-	if first := q.ClaimAnalysis("w1", "shire", time.Minute); first == nil || first.ID != "film" {
-		t.Fatalf("first detection = %+v; want the film", first)
-	}
-	if second := q.ClaimAnalysis("w2", "rohan", time.Minute); second == nil || second.ID != "extra" {
-		t.Fatalf("second detection = %+v; want the extra", second)
 	}
 }
 

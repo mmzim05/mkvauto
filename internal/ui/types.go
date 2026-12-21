@@ -47,26 +47,9 @@ type ConfigInfo struct {
 	VisionModel  string `json:"visionModel"`
 	VisionAPIKey string `json:"visionAPIKey"`
 
-	// ClipsDir is where the encoder test clips are kept.
-	ClipsDir string `json:"clipsDir"`
 	// The tuned pipeline (tune_*).
-	TunePipeline bool   `json:"tunePipeline"`
 	TunePreset   string `json:"tunePreset"`
 	TuneParallel bool   `json:"tuneParallel"`
-	// Encoder tuning before each encode (handbrake.tuning)
-	TuningSpots     int     `json:"tuningSpots"`
-	TuningPasses    int     `json:"tuningPasses"`
-	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
-	// The loop's attempts, thresholds and minimum size saving.
-	TuningAttempts    int     `json:"tuningAttempts"`
-	TuningVMAFMean    float64 `json:"tuningVMAFMean"`
-	TuningVMAFLow     float64 `json:"tuningVMAFLow"`
-	TuningCambiMargin float64 `json:"tuningCambiMargin"`
-	TuningDetailLoss  float64 `json:"tuningDetailLoss"`
-	TuningSoftness    float64 `json:"tuningSoftness"`
-	TuningMinSaving   float64 `json:"tuningMinSaving"`
-	TuningCapHours    float64 `json:"tuningCapHours"`
-	TuningTargetHours float64 `json:"tuningTargetHours"`
 
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`

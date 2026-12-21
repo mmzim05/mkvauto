@@ -9,9 +9,6 @@ import (
 // is not set.
 const defaultWorkerListen = ":8081"
 
-// localWorkerID is this machine's own encoder in the worker list.
-const localWorkerID = hub.LocalID
-
 // WorkerListen is the address workers connect to ("" when off).
 func (a *App) WorkerListen() string {
 	addr := a.cfg().WorkerListen
@@ -42,8 +39,6 @@ func (a *App) newHub(path string) *hub.Hub {
 		Emit:           func(event string, payload interface{}) { a.emit(event, payload) },
 		Notifier:       func() notify.Notifier { return a.notifier },
 		Restarting:     func() bool { return a.update.restarting.Load() },
-		FinishDetect:   a.finishDetect,
-		DetectHints:    a.detectHints,
 		EncodeFinished: a.encodeFinished,
 		LocalPaused:    encodePaused.Load,
 		SetLocalPaused: func(paused bool) {

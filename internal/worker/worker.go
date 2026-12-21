@@ -1,12 +1,10 @@
 // Package worker runs mkvauto as an encode worker: it takes jobs from a
 // main mkvauto server, one at a time, and sends the results back. A job
-// encodes a movie, or detects a movie's encoder settings.
+// encodes a movie.
 //
 // Each job is copied here first (resumable download). An encode is
 // uploaded in resumable chunks, and the local copy is deleted only after
-// the server has checked the upload's size and SHA-256. A detection sends
-// the settings back and keeps the source, so encoding that movie next
-// needs no second download.
+// the server has checked the upload's size and SHA-256.
 package worker
 
 import (
@@ -31,7 +29,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/proc"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/wire"
@@ -63,8 +60,6 @@ type state struct {
 	ID     string `json:"id"`
 	Token  string `json:"token"`
 	Job    string `json:"job,omitempty"`
-	// Have is the job whose source is kept after detecting its settings.
-	Have string `json:"have,omitempty"`
 }
 
 // errGone means the server took the job back (revoked, reaped, removed).
@@ -322,9 +317,6 @@ func (w *Worker) releaseLeftover() {
 		resp.Body.Close()
 	}
 	os.RemoveAll(filepath.Join(w.opts.WorkDir, w.state.Job))
-	if w.state.Have == w.state.Job {
-		w.state.Have = ""
-	}
 	w.state.Job = ""
 	w.keepState()
 }
@@ -380,8 +372,6 @@ func setStats(header http.Header) {
 func (w *Worker) claim(ctx context.Context) (*wire.Job, string, error) {
 	header := http.Header{
 		"X-Mkvauto-Cores":   {strconv.Itoa(runtime.NumCPU())},
-		"X-Mkvauto-Detect":  {"1"},
-		"X-Mkvauto-Have":    {w.state.Have},
 		"X-Mkvauto-Version": {update.Version},
 	}
 	setStats(header)
@@ -410,25 +400,11 @@ func (w *Worker) claim(ctx context.Context) (*wire.Job, string, error) {
 	return &job, "", nil
 }
 
-// progress is what heartbeats report; step says what a settings
-// detection is doing.
+// progress is what heartbeats report.
 type progress struct {
 	mu       sync.Mutex
 	stage    string
 	progress float64
-	step     string
-}
-
-func (p *progress) setStep(step string) {
-	p.mu.Lock()
-	p.step = step
-	p.mu.Unlock()
-}
-
-func (p *progress) getStep() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.step
 }
 
 func (p *progress) set(stage string, value float64) {
@@ -450,20 +426,13 @@ type jobRun struct {
 	dir    string
 	status *progress
 	// done is set once the server has the job back or accepted the result,
-	// so there is nothing left to give back. keep holds on to the source of
-	// a detected movie for its encode.
-	done, keep bool
+	// so there is nothing left to give back.
+	done bool
 }
 
-// runJob downloads one job, then encodes and uploads it, or detects its
-// settings.
+// runJob downloads one job, then encodes and uploads it.
 func (w *Worker) runJob(parent context.Context, job *wire.Job) error {
 	log.Printf("took %s (%d MB)", job.Title, job.SourceSize>>20)
-	// Only one kept source at a time: drop it unless this job uses it.
-	if w.state.Have != "" && w.state.Have != job.ID {
-		os.RemoveAll(filepath.Join(w.opts.WorkDir, w.state.Have))
-	}
-	w.state.Have = ""
 	w.state.Job = job.ID
 	w.keepState()
 	run := &jobRun{w: w, job: job, dir: filepath.Join(w.opts.WorkDir, job.ID),
@@ -479,8 +448,7 @@ func (w *Worker) runJob(parent context.Context, job *wire.Job) error {
 	return run.work(ctx)
 }
 
-// finish gives back a job that was not finished, and clears its files
-// unless its source is kept.
+// finish gives back a job that was not finished, and clears its files.
 func (r *jobRun) finish() {
 	if !r.done {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -490,26 +458,18 @@ func (r *jobRun) finish() {
 		}
 		cancel()
 	}
-	if r.keep {
-		r.w.state.Have = r.job.ID
-	} else {
-		os.RemoveAll(r.dir)
-	}
+	os.RemoveAll(r.dir)
 	r.w.state.Job = ""
 	r.w.keepState()
 }
 
-// work downloads the job's files, then detects its settings or encodes it
-// and uploads the result.
+// work downloads the job's files, then encodes it and uploads the result.
 func (r *jobRun) work(ctx context.Context) error {
 	job := r.job
 	source := filepath.Join(r.dir, "source"+filepath.Ext(job.SourceName))
 	if err := r.w.download(ctx, "/worker/jobs/"+job.ID+"/source", source,
 		job.SourceSize, r.status); err != nil {
 		return r.stopped(ctx, err)
-	}
-	if job.Kind == wire.JobDetect {
-		return r.detect(ctx, source)
 	}
 	presetPath := ""
 	if job.PresetFile != "" {
@@ -565,45 +525,6 @@ func (w *Worker) limits(job *wire.Job) proc.Limits {
 	return proc.Limits{Cores: cores, Adaptive: !job.Foreground}
 }
 
-// detect picks the encoder settings of a downloaded movie and sends them
-// to the server, keeping the source when the server took them.
-func (r *jobRun) detect(ctx context.Context, source string) error {
-	job, status := r.job, r.status
-	status.set("detecting", 0)
-	detectCtx, cancel := context.WithTimeout(
-		proc.WithLimits(ctx, r.w.limits(job)), profile.DetectTimeout)
-	defer cancel()
-	hints := profile.Hints{}
-	if job.Hints != nil {
-		hints = *job.Hints
-	}
-	step := func(text string, done float64) {
-		if status.getStep() != text {
-			log.Printf("%s: %s", job.Title, text)
-		}
-		status.setStep(text)
-		status.set("detecting", done*100)
-	}
-	settings := profile.Detect(detectCtx, r.w.opts.HandBrake, source, hints,
-		job.DiscType, step)
-	if ctx.Err() != nil {
-		// Stopped or taken back: a cancelled detection is not a result.
-		return r.stopped(ctx, ctx.Err())
-	}
-	resp, err := r.w.do(ctx, http.MethodPost, "/worker/jobs/"+job.ID+"/profile",
-		jsonBody(settings), nil)
-	if err != nil {
-		return r.stopped(ctx, err)
-	}
-	defer resp.Body.Close()
-	if err := expect(resp, http.StatusNoContent); err != nil {
-		return err
-	}
-	r.done, r.keep = true, true
-	log.Printf("detected the settings of %s: %s", job.Title, settings.Class)
-	return nil
-}
-
 // stopped explains why a job ended early. A job the server took back
 // needs no release.
 func (r *jobRun) stopped(ctx context.Context, err error) error {
@@ -648,8 +569,7 @@ func (w *Worker) heartbeat(ctx context.Context, cancel context.CancelCauseFunc,
 		header := http.Header{}
 		setStats(header)
 		resp, err := w.do(ctx, http.MethodPost, "/worker/jobs/"+id+"/heartbeat",
-			jsonBody(map[string]interface{}{"stage": stage, "progress": value,
-				"step": status.getStep()}), header)
+			jsonBody(map[string]interface{}{"stage": stage, "progress": value}), header)
 		if errors.Is(err, errGone) || errors.Is(err, errAuth) {
 			log.Printf("server stopped this job: %v", err)
 			cancel(errGone)
@@ -780,7 +700,6 @@ func (w *Worker) encode(ctx context.Context, job *wire.Job, source, preset, outp
 
 	item := &encode.QueueItem{
 		ID: job.ID, SourcePath: source, DestPath: output, DiscType: job.DiscType,
-		Settings: job.Settings,
 	}
 	progressCh := make(chan float64, 16)
 	logCh := make(chan logs.Entry, 256)
@@ -798,10 +717,6 @@ func (w *Worker) encode(ctx context.Context, job *wire.Job, source, preset, outp
 		}
 	}()
 	hb := encode.NewHandBrake(cfg)
-	hb.Step = func(_, text string, done float64) {
-		status.setStep(text)
-		status.set("encoding", done*100)
-	}
 	w.setHandBrake(hb)
 	defer w.setHandBrake(nil)
 	err := hb.Encode(ctx, item, progressCh, logCh)

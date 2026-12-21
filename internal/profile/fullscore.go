@@ -97,7 +97,7 @@ func FullScore(cv *CVVDP, onError func(metric string, err error)) ScoreFunc {
 		if err != nil {
 			return nil, err // VMAF is the base: without it the point is no use
 		}
-		if x, err := xpsnrOf(ctx, ref, dist, Crop{}, 0, 0); err == nil {
+		if x, err := xpsnrOf(ctx, ref, dist, 0, 0); err == nil {
 			scores["xpsnr"] = x
 		} else {
 			fail("xpsnr", err)

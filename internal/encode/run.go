@@ -41,10 +41,12 @@ type runJob struct {
 	PID int
 	// Start is when PID started (clock ticks, /proc/PID/stat), so a
 	// reused PID is never taken for the encode.
-	Start     uint64
-	Partial   string
-	Log       string
-	Exit      string
+	Start   uint64
+	Partial string
+	Log     string
+	Exit    string
+	// TextFiles are text subtitle files an older version wrote beside the
+	// partial encode; a record that lists them has them removed.
 	TextFiles []string
 
 	exited  chan struct{}
@@ -52,10 +54,10 @@ type runJob struct {
 }
 
 // start starts name with args in a session of its own and records it.
-func (hb *HandBrake) start(itemID, partial string, textFiles []string,
+func (hb *HandBrake) start(itemID, partial string,
 	name string, args []string) (*runJob, error) {
 	job := &runJob{ItemID: itemID, Partial: partial, Log: partial + ".log",
-		Exit: partial + ".exit", TextFiles: textFiles}
+		Exit: partial + ".exit"}
 	started, err := detach.Start(job.Log, job.Exit, name, args...)
 	if err != nil {
 		return nil, fmt.Errorf("start HandBrakeCLI: %w", err)

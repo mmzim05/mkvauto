@@ -224,21 +224,12 @@ func (a *App) OpenUpdatePage() error {
 }
 
 // busyNow reports work that a restart would cut short: a drive scanning,
-// asking questions or filing a rip, this machine detecting a movie's
-// settings, or a movie task (an upload or a check). Encodes go on through
+// asking questions or filing a rip, or a movie task (an upload or a check). Encodes go on through
 // a restart (this machine's is followed by the next session, remote
-// workers keep their leases), and so do remote detections, and rips that
+// workers keep their leases), and so do rips that
 // are only makemkvcon running (ripstate.go).
 func (a *App) busyNow() bool {
-	if a.drivesBusy() || a.tasks.Working() {
-		return true
-	}
-	for _, item := range a.queue.GetAll() {
-		if item.Analyzing && item.Worker == localWorkerID {
-			return true
-		}
-	}
-	return false
+	return a.drivesBusy() || a.tasks.Working()
 }
 
 // drivesBusy reports a drive with work a restart would cut short.

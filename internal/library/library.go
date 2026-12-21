@@ -92,8 +92,6 @@ type Movie struct {
 	// being ripped: the title lives on the drive's card until the whole
 	// disc is done.
 	Ripping bool `json:"ripping,omitempty"`
-	// Clips is set (not stored) when the film's test clips are saved.
-	Clips bool `json:"clips,omitempty"`
 }
 
 // Extra is one other title of a disc. Raw is its rip in the hidden folder

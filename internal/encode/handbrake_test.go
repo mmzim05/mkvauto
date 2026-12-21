@@ -25,26 +25,26 @@ func TestCommandPinsCores(t *testing.T) {
 		})
 	}
 
-	if name, _ := hb.command(item, nil); name != "HandBrakeCLI" {
+	if name, _ := hb.command(item); name != "HandBrakeCLI" {
 		t.Errorf("threads=0: ran %q, want HandBrakeCLI", name)
 	}
 
 	threads(1, false)
-	name, args := hb.command(item, nil)
+	name, args := hb.command(item)
 	if want := []string{"-c", "0", "HandBrakeCLI"}; name != "taskset" || !reflect.DeepEqual(args[:3], want) {
 		t.Errorf("threads=1: %s %v, want taskset %v...", name, args, want)
 	}
 
 	// A limit of all cores or more pins nothing.
 	threads(runtime.NumCPU()+10, false)
-	if name, _ = hb.command(item, nil); name != "HandBrakeCLI" {
+	if name, _ = hb.command(item); name != "HandBrakeCLI" {
 		t.Errorf("threads>NumCPU: ran %q, want HandBrakeCLI", name)
 	}
 
 	threads(0, true)
-	name, args = hb.command(item, nil)
+	name, args = hb.command(item)
 	line := append([]string{name}, args...)
-	if !slices.Contains(line, "--idle") || line[len(line)-len(hb.buildArgs(store.Get(), item, nil))-1] != "HandBrakeCLI" {
+	if !slices.Contains(line, "--idle") || line[len(line)-len(hb.buildArgs(store.Get(), item))-1] != "HandBrakeCLI" {
 		t.Errorf("adaptive: %v, want HandBrakeCLI under chrt --idle", line)
 	}
 }

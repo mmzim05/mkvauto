@@ -52,14 +52,11 @@ type Worker struct {
 	// Manual turns auto encode off: the worker finishes its job but takes
 	// no new one by itself. Stored inverted so existing workers stay on.
 	Manual bool `json:"manual,omitempty"`
-	// Foreground turns adaptive priority off: its encodes and detections
+	// Foreground turns adaptive priority off: its encodes
 	// run at normal priority. Stored inverted so workers are adaptive.
 	Foreground bool `json:"foreground,omitempty"`
 	// Cores is how many CPU cores the worker's machine has, as it reported.
 	Cores int `json:"cores,omitempty"`
-	// EncodeFirst makes the worker encode queued movies before it detects
-	// the settings of others; by default detection comes first.
-	EncodeFirst bool `json:"encode_first,omitempty"`
 	// Version is the mkvauto version the worker runs, as it reported.
 	// UpdateTo is the version it was asked to update to (Update),
 	// UpdateError why its last update failed.

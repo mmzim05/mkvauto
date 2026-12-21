@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/makemkv"
 	"github.com/mmzim/mkvauto/internal/model"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/report"
 	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/sysstats"
@@ -58,31 +56,6 @@ func SetWebDir(w *API, dir string) {
 // update.
 func SetQuit(w *API, quit func()) {
 	w.backend.SetQuit(quit)
-}
-
-// KnowledgeSummary is how much the knowledge ledger of the encoder tuning
-// holds: findings measured bad (never tried again) and good.
-type KnowledgeSummary struct {
-	Findings int `json:"findings"`
-	Bad      int `json:"bad"`
-	Good     int `json:"good"`
-}
-
-// GetKnowledgeSummary counts the findings of the encoder tuning's ledger.
-func (w *API) GetKnowledgeSummary() (KnowledgeSummary, error) {
-	k, err := profile.Ledger()
-	if err != nil {
-		return KnowledgeSummary{}, err
-	}
-	summary := KnowledgeSummary{Findings: len(k.Findings)}
-	for _, f := range k.Findings {
-		if f.Verdict == "bad" {
-			summary.Bad++
-		} else {
-			summary.Good++
-		}
-	}
-	return summary, nil
 }
 
 // GetUpdate returns what is known about a newer release.
@@ -317,32 +290,6 @@ func (w *API) GetMovieLog(id string) ([]string, error) {
 	return w.backend.GetMovieLog(id)
 }
 
-// GetQuality returns what the last check of a movie's encode against its
-// raw measured, or nil when there is none.
-func (w *API) GetQuality(id string) (*profile.Quality, error) {
-	return w.backend.GetQuality(id)
-}
-
-// SetSectionVerdict saves what the owner saw in a section of an encode.
-func (w *API) SetSectionVerdict(id string, at float64, verdict string) error {
-	return w.backend.SetSectionVerdict(id, at, verdict)
-}
-
-// GetCalibration compares the owner's verdicts with the measures.
-func (w *API) GetCalibration() (profile.Calibration, error) {
-	return w.backend.GetCalibration()
-}
-
-// AcceptCalibration makes a suggested threshold the setting.
-func (w *API) AcceptCalibration(setting string, value float64) error {
-	return w.backend.AcceptCalibration(setting, value)
-}
-
-// MeasureQuality checks a movie's encode against its raw again.
-func (w *API) MeasureQuality(id string) error {
-	return w.backend.MeasureQuality(id)
-}
-
 // SetDriveMovie names the disc being ripped on a drive after a TMDB movie.
 func (w *API) SetDriveMovie(driveID string, movieID int, poster,
 	backdrop string, posterUpload, backdropUpload []byte) error {
@@ -530,9 +477,6 @@ func (w *API) AssignPreset(discType int, file, name string) {
 
 // UpdateAllSettings persists all editable settings to the config file and applies them live.
 func (w *API) UpdateAllSettings(s config.AllSettings) error {
-	if err := tuningError(s); err != nil {
-		return err
-	}
 	if err := config.WriteAllSettings(w.configPath, s); err != nil {
 		return err
 	}
@@ -622,22 +566,8 @@ func (w *API) GetConfig() ConfigInfo {
 		VisionURL:            cfg.Subtitles.VisionURL,
 		VisionModel:          cfg.Subtitles.VisionModel,
 		VisionAPIKey:         cfg.Subtitles.VisionAPIKey,
-		ClipsDir:             cfg.ClipsDir,
-		TunePipeline:         cfg.HandBrake.TunePipeline,
 		TunePreset:           cfg.HandBrake.TunePreset,
 		TuneParallel:         cfg.HandBrake.TuneParallel,
-		TuningSpots:          cfg.HandBrake.Tuning.Spots,
-		TuningPasses:         cfg.HandBrake.Tuning.Passes,
-		TuningTolerance:      cfg.HandBrake.Tuning.Tolerance,
-		TuningAttempts:       cfg.HandBrake.Tuning.Attempts,
-		TuningVMAFMean:       cfg.HandBrake.Tuning.VMAFMean,
-		TuningVMAFLow:        cfg.HandBrake.Tuning.VMAFLow,
-		TuningCambiMargin:    cfg.HandBrake.Tuning.CambiMargin,
-		TuningDetailLoss:     cfg.HandBrake.Tuning.DetailLoss,
-		TuningSoftness:       cfg.HandBrake.Tuning.Softness,
-		TuningMinSaving:      cfg.HandBrake.Tuning.MinSaving,
-		TuningCapHours:       cfg.HandBrake.Tuning.CapHours,
-		TuningTargetHours:    cfg.HandBrake.Tuning.TargetHours,
 	}
 }
 
@@ -666,27 +596,4 @@ func (w *API) CancelRecovery(id string) error {
 // DeleteRecoveryFiles deletes the work folder of a recovery that is over.
 func (w *API) DeleteRecoveryFiles(id string) error {
 	return w.backend.DeleteRecoveryFiles(id)
-}
-
-// tuningError refuses encoder tuning settings the loop cannot work with.
-func tuningError(s config.AllSettings) error {
-	thresholds := profile.Thresholds{VMAFMean: s.TuningVMAFMean, VMAFLow: s.TuningVMAFLow,
-		CambiMargin: s.TuningCambiMargin, DetailLoss: s.TuningDetailLoss, Softness: s.TuningSoftness}
-	if err := thresholds.Validate(); err != nil {
-		return fmt.Errorf("encoder tuning: %w", err)
-	}
-	if s.TuningAttempts < 0 || s.TuningAttempts > 20 {
-		return fmt.Errorf("encoder tuning: attempts %d is not between 1 and 20", s.TuningAttempts)
-	}
-	if s.TuningMinSaving < 0 || s.TuningMinSaving > 0.5 {
-		return fmt.Errorf("encoder tuning: the minimum saving %g is not between 0 and 0.5", s.TuningMinSaving)
-	}
-	if s.TuningCapHours < 0 || s.TuningCapHours > 24 || s.TuningTargetHours < 0 || s.TuningTargetHours > 24 {
-		return fmt.Errorf("encoder tuning: the time budget (cap %g h, target %g h) is not between 0 and 24 hours",
-			s.TuningCapHours, s.TuningTargetHours)
-	}
-	if s.TuningCapHours > 0 && s.TuningTargetHours > s.TuningCapHours {
-		return fmt.Errorf("encoder tuning: the target %g h is longer than the cap %g h", s.TuningTargetHours, s.TuningCapHours)
-	}
-	return nil
 }

@@ -25,7 +25,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/model"
 	"github.com/mmzim/mkvauto/internal/network"
 	"github.com/mmzim/mkvauto/internal/notify"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/tasks"
 	"github.com/mmzim/mkvauto/internal/tmdb"
 )
@@ -194,9 +193,6 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	defer logFile.Close()
 	a.logFile = logFile
 	a.journal = logs.NewJournal(filepath.Join(dir, errorsFile), 512<<10)
-	profile.SetCandidatesFile(filepath.Join(dir, "knowledge-candidates.jsonl"))
-	profile.SetCalibrationFile(filepath.Join(dir, "size-calibration.jsonl"))
-	profile.SetClipsDir(a.cfg().ClipsDir)
 	fmt.Fprintf(logFile, "=== Session started at %s ===\n", time.Now().Format(time.RFC3339))
 
 	if err := a.mountFolders(logFile); err != nil {
@@ -401,30 +397,9 @@ func (a *App) SendPresetAssign(discType disk.DiscType, file, name string) {
 	}
 }
 
-// GetQueueItems returns the queue for the page. The settings' bulky parts
-// (text subtitles, grain table) stay behind: the page does not show them
-// and refetches the queue on every update.
+// GetQueueItems returns the queue for the page.
 func (a *App) GetQueueItems() []*encode.QueueItem {
-	items := a.queue.GetAll()
-	for index, item := range items {
-		if item.Settings == nil ||
-			len(item.Settings.TextSubtitles) == 0 && item.Settings.GrainTable == "" {
-			continue
-		}
-		light := *item
-		settings := *item.Settings
-		settings.GrainTable = ""
-		settings.GrainScenes = nil
-		settings.TextSubtitles = make([]profile.TextSubtitle,
-			len(item.Settings.TextSubtitles))
-		for track, text := range item.Settings.TextSubtitles {
-			text.SRT = ""
-			settings.TextSubtitles[track] = text
-		}
-		light.Settings = &settings
-		items[index] = &light
-	}
-	return items
+	return a.queue.GetAll()
 }
 
 // lib is the Jellyfin movie library under encoded_dir.
@@ -458,11 +433,16 @@ func (a *App) removeLeftoversIn(dir string, patterns []string, running string) {
 	}
 }
 
+// leftoverPatterns match what a killed session left in the movie folders:
+// partial encodes, and the work folders and grain table files that earlier
+// versions' inspections made.
+var leftoverPatterns = []string{encode.PartialPattern, ".mkvauto-grain-*",
+	".mkvauto-subs-*", ".grain-*.tbl"}
+
 // removeLeftovers deletes what a killed session left in the movie
-// folders: partial encodes and inspection work folders. It runs at start,
-// before any encode or inspection.
+// folders. It runs at start, before any encode.
 func (a *App) removeLeftovers() {
-	patterns := append([]string{encode.PartialPattern}, profile.WorkPatterns...)
+	patterns := leftoverPatterns
 	// The encode the previous session left running keeps its files.
 	var running string
 	if a.queue != nil {
@@ -498,8 +478,6 @@ func (a *App) GetRippedMovies() ([]library.Movie, error) {
 	ripping := a.rippingFolders()
 	for i := range movies {
 		movies[i].Ripping = ripping[movies[i].ID]
-		_, err := os.Stat(profile.ClipsPath(movies[i].ID))
-		movies[i].Clips = err == nil
 	}
 	return movies, nil
 }
@@ -565,19 +543,9 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 		c.Subtitles = config.SubtitlesConfig{OCR: s.SubtitleOCR,
 			Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
 			VisionAPIKey: s.VisionAPIKey}
-		c.ClipsDir = s.ClipsDir
-		c.HandBrake.TunePipeline = s.TunePipeline
 		c.HandBrake.TunePreset = s.TunePreset
 		c.HandBrake.TuneParallel = s.TuneParallel
-		c.HandBrake.Tuning = config.TuningConfig{Spots: s.TuningSpots,
-			Passes: s.TuningPasses, Tolerance: s.TuningTolerance,
-			Attempts: s.TuningAttempts, VMAFMean: s.TuningVMAFMean,
-			VMAFLow: s.TuningVMAFLow, CambiMargin: s.TuningCambiMargin,
-			DetailLoss: s.TuningDetailLoss, Softness: s.TuningSoftness,
-			MinSaving: s.TuningMinSaving,
-			CapHours:  s.TuningCapHours, TargetHours: s.TuningTargetHours}
 	})
-	profile.SetClipsDir(s.ClipsDir)
 	a.notifier = notify.NewMulti(
 		notify.NewDiscordWebhook(s.DiscordWebhook),
 		notify.NewNtfy(s.NtfyURL),
@@ -609,13 +577,10 @@ func (a *App) startEncodingWorker(ctx context.Context, progressCh chan<- encode.
 	}
 	handbrake := encode.NewLiveHandBrake(a.settings)
 	handbrake.Jobs = a.queue.Jobs()
-	handbrake.Step = a.encodeStep
 	a.encoder.Store(handbrake)
 	worker := encode.NewWorker(a.queue, handbrake, progressCh, a.workerControl, logCh)
 	worker.TakeJobs = a.takesJobs
-	worker.Detect = a.detectNext
 	worker.Tuned = a.encodeTuned
-	worker.EncodeFirst = a.hub.LocalEncodeFirst
 	worker.Finished = a.encodeFinished
 	worker.Run(ctx)
 }

@@ -328,3 +328,25 @@ func JoinGrainTables(scenes []SceneTable) (string, error) {
 	}
 	return out.String(), nil
 }
+
+// grainFit is how well a grain table at a strength brings back the grain
+// of a clip, compared block by block (compareGrain): its loss counts grain
+// added where the source is clean twice as much as grain missing.
+type grainFit struct {
+	scale float64 // the table's strength
+	diff  grainDiff
+}
+
+// score is the fit's loss; a fit of nothing scores worst.
+func (f grainFit) score() float64 {
+	if f.diff.blocks == 0 {
+		return math.Inf(1)
+	}
+	return f.diff.loss()
+}
+
+// describe says how far off the fit is.
+func (f grainFit) describe() string {
+	return fmt.Sprintf("loss %.2f, %.0f%% of the source's grain", f.score(),
+		f.diff.ratio()*100)
+}

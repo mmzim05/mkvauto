@@ -11,7 +11,6 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/logs"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/subtitle"
 )
 
@@ -193,35 +192,4 @@ func (a *App) TestVision(mode, url, model, key string) (VisionTest, error) {
 		err = errors.New("no vision model is chosen")
 	}
 	return test, err
-}
-
-// subtitleHints adds how a detection reads subtitles to its hints: OCR
-// when the config has it on, with the vision server every worker can
-// reach. The local model only lends itself to this machine (visionContext).
-func (a *App) subtitleHints(hints *profile.Hints) {
-	settings := a.cfg().Subtitles
-	hints.ReadSubtitles = settings.OCR
-	if settings.OCR && settings.Vision == config.VisionServer &&
-		settings.VisionURL != "" {
-		hints.Vision = &subtitle.Vision{URL: settings.VisionURL,
-			Model: settings.VisionModel, APIKey: settings.VisionAPIKey}
-	}
-}
-
-// visionContext lends this machine's detections the local vision model,
-// when the config chooses it and it is downloaded.
-func (a *App) visionContext(ctx context.Context) context.Context {
-	settings := a.cfg().Subtitles
-	if !settings.OCR || settings.Vision != config.VisionLocal {
-		return ctx
-	}
-	vision, err := a.localVision()
-	if err != nil || !vision.model.Installed() {
-		return ctx
-	}
-	return profile.WithVision(ctx, func(ctx context.Context) (
-		subtitle.Vision, func() error, error) {
-		server, err := vision.model.Acquire(ctx)
-		return server, vision.model.Release, err
-	})
 }

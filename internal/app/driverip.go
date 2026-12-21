@@ -11,7 +11,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/model"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/rescue"
 )
 
@@ -245,15 +244,19 @@ func (a *App) writeRipLog(device, folder string) {
 	}
 }
 
+// legacyReportFile is the encode report earlier versions saved in a movie's
+// folder; it is shown when it is there.
+const legacyReportFile = ".mkvauto-report.txt"
+
 // GetMovieLog returns the rip log saved in a movie's library folder.
 func (a *App) GetMovieLog(id string) ([]string, error) {
 	if _, err := a.lib().Get(id); err != nil {
 		return nil, err
 	}
 	// The recovery report of a rescued disc comes first, then the encode
-	// report (profile.ReportFile), then the rip log.
+	// report an earlier version saved (legacyReportFile), then the rip log.
 	var lines []string
-	for _, name := range []string{rescue.ReportText, profile.ReportFile} {
+	for _, name := range []string{rescue.ReportText, legacyReportFile} {
 		report, err := os.ReadFile(filepath.Join(a.lib().Dir(id), name))
 		if err == nil {
 			lines = append(lines, strings.Split(strings.TrimRight(string(report), "\n"), "\n")...)

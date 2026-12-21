@@ -1,11 +1,13 @@
 package profile
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
 	"regexp"
 	"strconv"
+	"time"
 )
 
 // XPSNR (ffmpeg's xpsnr filter, the extended perceptually weighted PSNR) is
@@ -21,10 +23,10 @@ var xpsnrLine = regexp.MustCompile(`XPSNR\s+y:\s*(\S+)\s+u:\s*(\S+)\s+v:\s*(\S+)
 
 // xpsnrOf is the XPSNR of dist against ref in dB: luma weighted four times
 // the chroma, as the filter's own average does. With seconds > 0 only that
-// stretch from at is compared, the raw cropped by crop.
-func xpsnrOf(ctx context.Context, ref, dist string, crop Crop, at, seconds float64) (float64, error) {
+// stretch from at is compared.
+func xpsnrOf(ctx context.Context, ref, dist string, at, seconds float64) (float64, error) {
 	graph := "[0:v]setpts=N/FRAME_RATE/TB,format=yuv420p10le[d];" +
-		"[1:v]" + withCrop(crop, "setpts=N/FRAME_RATE/TB,format=yuv420p10le") + "[r];" +
+		"[1:v]setpts=N/FRAME_RATE/TB,format=yuv420p10le[r];" +
 		"[d][r]xpsnr"
 	args := []string{"-hide_banner", "-nostats", "-v", "info"}
 	if seconds > 0 {
@@ -57,4 +59,18 @@ func parseXPSNR(log string) (float64, error) {
 		values[i] = math.Min(v, xpsnrCap)
 	}
 	return (4*values[0] + values[1] + values[2]) / 6, nil
+}
+
+// runStderr runs a program and returns what it wrote to stderr, where
+// ffmpeg's filters report.
+func runStderr(ctx context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := command(ctx, name, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	return stderr.String(), nil
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/config"
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/setup"
 	"github.com/mmzim/mkvauto/internal/ui"
 	"github.com/mmzim/mkvauto/internal/update"
@@ -44,7 +43,6 @@ func main() {
 	if err != nil {
 		exitWith("Error loading config: %v", err)
 	}
-	profile.SetClipsDir(cfg.ClipsDir)
 	if err := setup.InstallRecommendedPresets(); err != nil {
 		fmt.Fprintf(os.Stderr, "Could not install the recommended presets: %v\n", err)
 	}

@@ -18,7 +18,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/notify"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/wire"
@@ -65,17 +64,13 @@ func clusterApp(t *testing.T) (*Hub, *httptest.Server, *encode.QueueItem) {
 	os.MkdirAll(store.Get().HandBrake.PresetsDir, 0755)
 	queue := encode.NewQueue(filepath.Join(dir, "queue.json"))
 	a := New(filepath.Join(dir, "workers.json"), Deps{
-		Queue:        queue,
-		Config:       store.Get,
-		UpdateConfig: store.Update,
-		Log:          func(logs.Entry) {},
-		Emit:         func(string, interface{}) {},
-		Notifier:     func() notify.Notifier { return notify.NewMulti() },
-		Restarting:   func() bool { return false },
-		FinishDetect: func(id, worker string, settings profile.Settings) error {
-			return queue.SetProfile(id, worker, &settings)
-		},
-		DetectHints:    func(encode.QueueItem) profile.Hints { return profile.Hints{} },
+		Queue:          queue,
+		Config:         store.Get,
+		UpdateConfig:   store.Update,
+		Log:            func(logs.Entry) {},
+		Emit:           func(string, interface{}) {},
+		Notifier:       func() notify.Notifier { return notify.NewMulti() },
+		Restarting:     func() bool { return false },
 		EncodeFinished: func(string) {},
 		LocalPaused:    localPaused.Load,
 		SetLocalPaused: localPaused.Store,
@@ -477,66 +472,6 @@ func TestAutoEncodeOffTakesNoNewJob(t *testing.T) {
 	a.SetAutoEncodeAll(true)
 	if resp := call(t, srv, token, "POST", "/worker/claim", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("claim with auto encode on: %s, want 200", resp.Status)
-	}
-}
-
-func TestWorkerDetectsSettingsThenEncodesThatMovie(t *testing.T) {
-	a, srv, older := clusterApp(t)
-	source := filepath.Join(filepath.Dir(older.SourcePath), "Ronin (1998) - Raw.mkv")
-	if err := os.WriteFile(source, bytes.Repeat([]byte("frame-"), 400_000), 0644); err != nil {
-		t.Fatal(err)
-	}
-	detect := &encode.QueueItem{ID: "job2", SourcePath: source, TitleName: "Ronin",
-		DestPath: strings.Replace(source, "Raw", "Encoded", 1),
-		DiscType: disk.DiscTypeUHD4K, Status: encode.StatusQueued, Analyzing: true}
-	a.Queue.Add(detect)
-	downloads := map[string]int{}
-	counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/source") && r.Header.Get("Range") == "" {
-			downloads[r.PathValue("id")+r.URL.Path]++
-		}
-		srv.Config.Handler.ServeHTTP(w, r)
-	}))
-	defer counted.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	w, err := startWorker(t, ctx, counted, a.JoinCode(), fakeHandBrake(t, false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	go w.Run(ctx)
-
-	detected := waitStatus(t, a, detect.ID, encode.StatusComplete)
-	if detected.Settings == nil || detected.Settings.MaxWidth != 3840 ||
-		!strings.Contains(strings.Join(detected.Settings.Reasons, " "), "inspection failed") {
-		t.Fatalf("settings from the worker: %+v", detected.Settings)
-	}
-	first := waitStatus(t, a, older.ID, encode.StatusComplete)
-	if !detected.CompletedAt.Before(*first.CompletedAt) {
-		t.Error("the worker did not encode the movie it detected first")
-	}
-	if n := downloads["/worker/jobs/job2/source"]; n != 1 {
-		t.Errorf("the detected movie was downloaded %d times, want 1", n)
-	}
-}
-
-func TestEncodeFirstWorkerTakesEncodeBeforeDetection(t *testing.T) {
-	dir := t.TempDir()
-	a := &Hub{Deps: Deps{Queue: encode.NewQueue(filepath.Join(dir, "queue.json"))}}
-	a.Queue.Add(&encode.QueueItem{ID: "detect", Status: encode.StatusQueued,
-		Analyzing: true})
-	a.Queue.Add(&encode.QueueItem{ID: "encode", Status: encode.StatusQueued})
-	r := httptest.NewRequest(http.MethodPost, "/worker/claim", nil)
-	r.Header.Set("X-Mkvauto-Detect", "1")
-
-	worker := &Worker{ID: "w1", Name: "shire", EncodeFirst: true}
-	if got := a.claimFor(r, worker); got == nil || got.ID != "encode" {
-		t.Fatalf("encode-first worker claimed %+v, want the encode", got)
-	}
-	other := &Worker{ID: "w2", Name: "rohan"}
-	if got := a.claimFor(r, other); got == nil || got.ID != "detect" {
-		t.Fatalf("default worker claimed %+v, want the detection", got)
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/logs"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/update"
 	"github.com/mmzim/mkvauto/internal/wire"
 )
@@ -45,45 +44,6 @@ func (h *Hub) heldItem(w http.ResponseWriter, r *http.Request,
 		return encode.QueueItem{}, false
 	}
 	return item, true
-}
-
-// heldEncode is heldItem for requests that only make sense for an encode
-// (preset, upload, complete): a movie whose settings are being detected
-// answers 409.
-func (h *Hub) heldEncode(w http.ResponseWriter, r *http.Request,
-	worker *Worker) (encode.QueueItem, bool) {
-	item, ok := h.heldItem(w, r, worker)
-	if ok && item.Analyzing {
-		http.Error(w, "this job detects settings; it has nothing to encode", http.StatusConflict)
-		return encode.QueueItem{}, false
-	}
-	return item, ok
-}
-
-// handleProfile stores the settings a worker detected for a movie it holds.
-func (h *Hub) handleProfile(w http.ResponseWriter, r *http.Request, worker *Worker) {
-	item, ok := h.heldItem(w, r, worker)
-	if !ok {
-		return
-	}
-	if !item.Analyzing {
-		http.Error(w, "this job is an encode", http.StatusConflict)
-		return
-	}
-	var settings profile.Settings
-	if err := readJSON(r, &settings); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if settings.Encoder == "" || settings.Quality <= 0 || settings.Quality > 63 {
-		http.Error(w, "settings need an encoder and a quality from 1 to 63", http.StatusBadRequest)
-		return
-	}
-	if err := h.FinishDetect(item.ID, worker.ID, settings); err != nil {
-		http.Error(w, err.Error(), http.StatusGone)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleUpdateProgress takes the step a worker's update is at, which its
@@ -127,7 +87,7 @@ func (h *Hub) handleClaim(w http.ResponseWriter, r *http.Request, worker *Worker
 		return
 	}
 	for {
-		item := h.claimFor(r, worker)
+		item := h.claimFor(worker)
 		if item == nil {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -142,44 +102,16 @@ func (h *Hub) handleClaim(w http.ResponseWriter, r *http.Request, worker *Worker
 			continue
 		}
 		job.Threads, job.Foreground = worker.Threads, worker.Foreground
-		took := "took"
-		if job.Kind == wire.JobDetect {
-			took = "detects the settings of"
-		}
-		h.Log(logs.Infof("encode:"+item.ID, "%s %s %s", worker.Name, took, job.Title))
+		h.Log(logs.Infof("encode:"+item.ID, "%s took %s", worker.Name, job.Title))
 		h.Emit("queue:update", map[string]interface{}{})
 		writeJSON(w, http.StatusOK, job)
 		return
 	}
 }
 
-// claimFor picks a worker's next job: the encode of the movie whose
-// source it kept from detecting its settings (X-Mkvauto-Have), else a
-// movie waiting for its settings when the worker can detect them
-// (X-Mkvauto-Detect; older workers only encode), else the next encode.
-// A worker set to encode first takes the next encode before a detection.
-func (h *Hub) claimFor(r *http.Request, worker *Worker) *encode.QueueItem {
-	if item := h.Queue.ClaimItem(r.Header.Get("X-Mkvauto-Have"), worker.ID,
-		worker.Name, Lease); item != nil {
-		return item
-	}
-	claimDetect := func() *encode.QueueItem {
-		if r.Header.Get("X-Mkvauto-Detect") != "1" {
-			return nil
-		}
-		return h.Queue.ClaimAnalysis(worker.ID, worker.Name, Lease)
-	}
-	claimEncode := func() *encode.QueueItem {
-		return h.Queue.Claim(worker.ID, worker.Name, Lease)
-	}
-	first, second := claimDetect, claimEncode
-	if worker.EncodeFirst {
-		first, second = claimEncode, claimDetect
-	}
-	if item := first(); item != nil {
-		return item
-	}
-	return second()
+// claimFor picks a worker's next job: the next encode in queue order.
+func (h *Hub) claimFor(worker *Worker) *encode.QueueItem {
+	return h.Queue.Claim(worker.ID, worker.Name, Lease)
 }
 
 func (h *Hub) handleSource(w http.ResponseWriter, r *http.Request, worker *Worker) {
@@ -203,7 +135,7 @@ func (h *Hub) handleSource(w http.ResponseWriter, r *http.Request, worker *Worke
 }
 
 func (h *Hub) handlePreset(w http.ResponseWriter, r *http.Request, worker *Worker) {
-	item, ok := h.heldEncode(w, r, worker)
+	item, ok := h.heldItem(w, r, worker)
 	if !ok {
 		return
 	}
@@ -228,7 +160,6 @@ func (h *Hub) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *Wo
 	var req struct {
 		Stage    string  `json:"stage"`
 		Progress float64 `json:"progress"`
-		Step     string  `json:"step"` // what a detection or the end of an encode is doing
 	}
 	if err := readJSON(r, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -243,12 +174,6 @@ func (h *Hub) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *Wo
 		http.Error(w, err.Error(), http.StatusGone)
 		return
 	}
-	if req.Step != "" {
-		if h.Queue.SetAnalysisStep(id, req.Step, req.Progress) {
-			h.Log(logs.Infof("encode:"+id, "%s: %s", worker.Name, req.Step))
-			h.Emit("queue:update", map[string]interface{}{})
-		}
-	}
 	h.Emit("encode:progress", map[string]interface{}{
 		"itemID": id, "progress": req.Progress, "stage": req.Stage,
 		"worker": worker.Name,
@@ -259,7 +184,7 @@ func (h *Hub) handleHeartbeat(w http.ResponseWriter, r *http.Request, worker *Wo
 }
 
 func (h *Hub) handleUploadOffset(w http.ResponseWriter, r *http.Request, worker *Worker) {
-	item, ok := h.heldEncode(w, r, worker)
+	item, ok := h.heldItem(w, r, worker)
 	if !ok {
 		return
 	}
@@ -274,7 +199,7 @@ func (h *Hub) handleUploadOffset(w http.ResponseWriter, r *http.Request, worker 
 // offset is refused with the right one, so a resumed upload never leaves
 // a gap or a duplicate.
 func (h *Hub) handleUpload(w http.ResponseWriter, r *http.Request, worker *Worker) {
-	item, ok := h.heldEncode(w, r, worker)
+	item, ok := h.heldItem(w, r, worker)
 	if !ok {
 		return
 	}
@@ -323,7 +248,7 @@ func (h *Hub) handleUpload(w http.ResponseWriter, r *http.Request, worker *Worke
 // SHA-256, then moves it into the movie folder. Only after this answers
 // 200 may the worker delete its copy.
 func (h *Hub) handleComplete(w http.ResponseWriter, r *http.Request, worker *Worker) {
-	item, ok := h.heldEncode(w, r, worker)
+	item, ok := h.heldItem(w, r, worker)
 	if !ok {
 		return
 	}

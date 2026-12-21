@@ -35,82 +35,6 @@ const (
 	grainMinBlocks = 20   // dark blocks a frame needs to count
 )
 
-// Grain is a grain measurement.
-type Grain struct {
-	Fine   float64 `json:"fine"`
-	Coarse float64 `json:"coarse"`
-	Blocks int     `json:"blocks"` // blocks the medians are taken over
-	// Blocking is the picture's MPEG-2 style blockiness (mpeg2.go), 1 = none.
-	Blocking float64 `json:"blocking,omitempty"`
-}
-
-type grainMeter struct {
-	fine, coarse []float64
-	luma         float64 // sum of frame means
-	frames       int
-	blocking     blocking
-}
-
-// add measures one frame of 10-bit luma.
-func (meter *grainMeter) add(frame []uint16, width, height int) {
-	meter.blocking.add(frame, width, height)
-	blocksWide, blocksHigh := (width-2)/grainBlock, (height-2)/grainBlock
-	if blocksWide < 1 || blocksHigh < 1 {
-		return
-	}
-	sum := 0.0
-	for _, value := range frame {
-		sum += float64(value)
-	}
-	meter.luma += sum / float64(len(frame))
-	meter.frames++
-	half := bin2(frame, width, height)
-	type block struct{ luma, detail, fine, coarse float64 }
-	var dark []block
-	for row := 0; row < blocksHigh; row++ {
-		for col := 0; col < blocksWide; col++ {
-			left, top := 1+col*grainBlock, 1+row*grainBlock
-			luma, detail := blockShape(frame, width, left, top)
-			if luma <= grainDarkMin || luma >= grainDarkMax {
-				continue
-			}
-			dark = append(dark, block{
-				luma:   luma,
-				detail: detail,
-				fine:   residualStd(frame, width, height, left, top, grainBlock),
-				coarse: residualStd(half, width/2, height/2, left/2, top/2, grainBlock/2),
-			})
-		}
-	}
-	if len(dark) < grainMinBlocks {
-		return
-	}
-	sort.Slice(dark, func(i, j int) bool { return dark[i].detail < dark[j].detail })
-	flat := int(math.Ceil(float64(len(dark)) * grainFlatShare))
-	for _, plain := range dark[:flat] {
-		meter.fine = append(meter.fine, plain.fine)
-		if plain.coarse >= 0 {
-			meter.coarse = append(meter.coarse, plain.coarse)
-		}
-	}
-}
-
-func (meter *grainMeter) result() Grain {
-	return Grain{Fine: median(meter.fine), Coarse: median(meter.coarse),
-		Blocks: len(meter.fine), Blocking: meter.blocking.ratio()}
-}
-
-// meanLuma is the mean brightness of the measured frames as a share of the
-// coded range (video range, black 64 and white 940 of 1023), the scale the
-// dark thresholds were measured on; ffmpeg's gray10le stretched it to full.
-func (meter *grainMeter) meanLuma() float64 {
-	if meter.frames == 0 {
-		return 0
-	}
-	full := meter.luma / float64(meter.frames) / 1023
-	return (full*876 + 64) / 1023
-}
-
 // blockShape returns a block's mean and its detail: the spread of the
 // means of its 4x4-pixel cells (grain averages out in a cell, edges and
 // texture do not).
@@ -189,44 +113,6 @@ func bin2(frame []uint16, width, height int) []uint16 {
 		}
 	}
 	return out
-}
-
-// measureGrain decodes seconds of video from at, fps frames a second, and
-// measures its grain and mean brightness (0..1). The luma is converted to
-// 10 bits so 8-bit, 10-bit and encoded files are measured on one scale.
-func measureGrain(ctx context.Context, path string, at, seconds float64,
-	fps int) (Grain, float64, error) {
-	return measureGrainCropped(ctx, path, at, seconds, fps, Crop{})
-}
-
-// measureGrainCropped is measureGrain on the picture left after crop (the
-// raw, to be measured like an encode that cut the black bars).
-func measureGrainCropped(ctx context.Context, path string, at, seconds float64,
-	fps int, crop Crop) (Grain, float64, error) {
-	frames, err := openFramesWith(ctx, path, []string{
-		"-ss", strconv.FormatFloat(at, 'f', 2, 64),
-		"-t", strconv.FormatFloat(seconds, 'f', 2, 64)}, withCrop(crop, fmt.Sprintf("fps=%d", fps)))
-	if err != nil {
-		return Grain{}, 0, err
-	}
-	var meter grainMeter
-	for {
-		frame, err := frames.next()
-		if err != nil {
-			return Grain{}, 0, frames.fail(err)
-		}
-		if frame == nil {
-			break
-		}
-		meter.add(frame, frames.width, frames.height)
-	}
-	if err := frames.close(); err != nil {
-		return Grain{}, 0, err
-	}
-	if meter.frames == 0 {
-		return Grain{}, 0, errors.New("no frames decoded")
-	}
-	return meter.result(), meter.meanLuma(), nil
 }
 
 // frameReader reads the luma of a video as 10-bit frames from ffmpeg.

@@ -21,8 +21,6 @@ var subcommands = []subcommand{
 	{"worker", "Worker", 0, runWorker},
 	{"upload", "Upload", 0, runUpload},
 	{"recover", "Recover", 0, runRecover},
-	{"clips", "Clips", 1, runClips},
-	{"analyze", "Analyze", 1, runAnalyze},
 	{"scenes", "Scenes", 2, runScenes},
 	{"sweep", "Sweep", 2, runSweep},
 	{"tune", "Tune", 2, runTune},

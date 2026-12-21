@@ -15,9 +15,7 @@ type Settings struct {
 	Enabled bool   `json:"enabled"` // false: paused (running encode frozen, no new jobs)
 	// AutoEncode: the worker takes queued encodes by itself.
 	AutoEncode bool `json:"auto_encode"`
-	// EncodeFirst: it encodes queued movies before detecting settings.
-	EncodeFirst bool `json:"encode_first"`
-	// Adaptive: its encodes and detections run at idle priority, so they
+	// Adaptive: its encodes run at idle priority, so they
 	// step aside for other programs (internal/proc).
 	Adaptive bool `json:"adaptive"`
 }
@@ -36,10 +34,8 @@ type Info struct {
 	Local    bool      `json:"local,omitempty"` // this machine's own encoder
 	// AutoEncode: it takes queued encodes by itself.
 	AutoEncode bool `json:"auto_encode"`
-	// Adaptive: its encodes and detections run at idle priority.
+	// Adaptive: its encodes run at idle priority.
 	Adaptive bool `json:"adaptive"`
-	// EncodeFirst: it encodes queued movies before detecting settings.
-	EncodeFirst bool `json:"encode_first"`
 	// Version is what it runs ("" for a worker too old to say); Outdated
 	// when that is not this app's version. Updating: it was asked to
 	// update and has not yet; UpdateError: why its last update failed.

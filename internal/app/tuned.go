@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/mmzim/mkvauto/internal/encode"
-	"github.com/mmzim/mkvauto/internal/library"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/proc"
 	"github.com/mmzim/mkvauto/internal/profile"
@@ -17,9 +16,11 @@ import (
 )
 
 // The tuned pipeline (#121, #128) in the app: a film is queued Tuned and
-// this machine's encode worker runs profile.RunTuning and RunFinal on it in
-// place of the selector and HandBrake. The old path stays: handbrake.
-// tune_pipeline false, an extra or loose clip, or a missing tool.
+// this machine's encode worker runs profile.RunTuning and RunFinal on it.
+// There is no fallback: a missing tool or a failed tuning fails the item
+// with the reason. Extras and every film on a machine that does not encode
+// itself (handbrake.no_local_encode) are encoded by HandBrake with the disc
+// type's preset.
 
 // tunedMissing lists what the tuned pipeline needs that this machine lacks;
 // empty means it can run.
@@ -41,18 +42,10 @@ func (a *App) tunedMissing(ctx context.Context) []string {
 }
 
 // useTuned reports whether a film queued now goes through the tuned
-// pipeline. A fallback because of a missing tool is logged, never silent.
-func (a *App) useTuned(ctx context.Context, movie library.Movie) bool {
-	cfg := a.cfg()
-	if !cfg.HandBrake.TunePipeline || cfg.HandBrake.NoLocalEncode {
-		return false
-	}
-	if missing := a.tunedMissing(ctx); len(missing) > 0 {
-		a.recordLog(logs.Warnf("", "%s: tuned encode not used, missing %s; using the profile selector and HandBrake",
-			movie.ID, strings.Join(missing, ", ")))
-		return false
-	}
-	return true
+// pipeline: only this machine runs it, so not when it leaves encoding to
+// workers.
+func (a *App) useTuned() bool {
+	return !a.cfg().HandBrake.NoLocalEncode
 }
 
 // tuneDir is the work folder of one queue item.
@@ -76,6 +69,9 @@ func (a *App) tuneDir(id string) string {
 func (a *App) encodeTuned(ctx context.Context, item *encode.QueueItem,
 	progressCh chan<- float64, logCh chan<- logs.Entry) error {
 	source := "encode:" + item.ID
+	if missing := a.tunedMissing(ctx); len(missing) > 0 {
+		return fmt.Errorf("the tuned encode needs %s", strings.Join(missing, ", "))
+	}
 	cfg := a.cfg()
 	ctx = proc.WithLimits(ctx, cfg.HandBrake.Limits())
 	dir := a.tuneDir(item.ID)

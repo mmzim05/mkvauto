@@ -264,10 +264,6 @@ func (r *discRip) queueFiled() {
 	if movie.Path != "" && movie.EncodedPath == "" && !queue.HasSourcePath(movie.Path) {
 		r.app.queueEncode(movie, r.presetFile)
 	}
-	if movie.Path != "" {
-		// A film that is never encoded still keeps its samples.
-		r.app.tasks.Add(movie.ID, taskClips)
-	}
 	for _, extra := range movie.Extras {
 		if extra.Raw != "" && extra.Encoded == "" && !queue.HasSourcePath(extra.Raw) {
 			r.app.queueExtra(movie, extra, r.presetFile)

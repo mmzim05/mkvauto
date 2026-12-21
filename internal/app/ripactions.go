@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -36,12 +35,12 @@ func (a *App) queueExtra(movie library.Movie, extra library.Extra, presetFile st
 	a.enqueue(item)
 }
 
-// itemFor is the queue item that encodes source into dest for a movie,
-// waiting for the profile selector when it picks the settings.
+// itemFor is the queue item that encodes source into dest for a movie: the
+// tuned pipeline for a film, HandBrake with the disc type's preset for an
+// extra.
 func (a *App) itemFor(movie library.Movie, presetFile, source, dest,
 	title string, extra bool) *encode.QueueItem {
-	tuned := !extra && a.useTuned(context.Background(), movie)
-	auto := !tuned && a.useAutoProfile(movie.DiscType, presetFile)
+	tuned := !extra && a.useTuned()
 	item := &encode.QueueItem{
 		ID:          uuid.New().String(),
 		SourcePath:  source,
@@ -59,11 +58,6 @@ func (a *App) itemFor(movie library.Movie, presetFile, source, dest,
 	if tuned {
 		item.PresetFile, item.PresetLabel, item.Tuned = "", "Tuned", true
 	}
-	if auto {
-		// The profile selector chooses the settings; the item waits until
-		// the movie has been inspected.
-		item.PresetFile, item.PresetLabel, item.Analyzing = "", "Auto", true
-	}
 	return item
 }
 
@@ -73,16 +67,6 @@ func (a *App) enqueue(item *encode.QueueItem) {
 		a.recordLog(logs.Errorf("", "Could not queue %s: %v", item.TitleName, err))
 	}
 	a.emit("queue:update", map[string]interface{}{})
-}
-
-// useAutoProfile reports whether a movie gets settings from the profile
-// selector: when auto_profile is on, or when no preset is set for its disc
-// type.
-func (a *App) useAutoProfile(discType disk.DiscType, presetFile string) bool {
-	if a.cfg().HandBrake.AutoProfile {
-		return true
-	}
-	return presetFile == "" && a.profileFor(discType).PresetName == ""
 }
 
 // profileFor returns the HandBrake settings for a disc type.

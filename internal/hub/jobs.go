@@ -16,16 +16,6 @@ func (h *Hub) jobFor(item encode.QueueItem) (wire.Job, error) {
 	if err != nil {
 		return wire.Job{}, fmt.Errorf("source is gone: %w", err)
 	}
-	if item.Analyzing {
-		hints := h.DetectHints(item)
-		title := item.MovieTitle
-		if title == "" {
-			title = item.TitleName
-		}
-		return wire.Job{ID: item.ID, Kind: wire.JobDetect, Title: title,
-			SourceName: filepath.Base(item.SourcePath), SourceSize: info.Size(),
-			DiscType: item.DiscType, Hints: &hints}, nil
-	}
 	prof := h.Config().HandBrake.BluRay
 	switch item.DiscType {
 	case disk.DiscTypeDVD:
@@ -50,10 +40,7 @@ func (h *Hub) jobFor(item encode.QueueItem) (wire.Job, error) {
 	}
 	job.AudioLangs = prof.AudioLanguages
 	job.SubLangs = prof.SubtitleLanguages
-	if item.Settings != nil {
-		job.Settings = item.Settings
-		job.PresetFile = ""
-	} else if job.PresetFile == "" {
+	if job.PresetFile == "" {
 		job.PresetFile = prof.PresetFile
 		job.PresetName = prof.PresetName
 	}

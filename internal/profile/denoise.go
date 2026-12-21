@@ -343,7 +343,7 @@ type PythonMeter struct {
 
 // Check says why the meter cannot run, or nil.
 func (m PythonMeter) Check(ctx context.Context) error {
-	if b, err := run(ctx, DetectTimeout, m.python(), "-c", "import cv2, numpy"); err != nil {
+	if b, err := run(ctx, time.Minute, m.python(), "-c", "import cv2, numpy"); err != nil {
 		return fmt.Errorf("%s cannot import opencv and numpy (pip install opencv-python-headless numpy): %w: %s",
 			m.python(), err, strings.TrimSpace(string(b)))
 	}

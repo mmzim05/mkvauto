@@ -26,19 +26,12 @@ type HandBrake struct {
 	settings *config.Store
 	// Jobs records the running encode, so that a later session can follow
 	// it.
-	Jobs *detach.Registry
-	// Step, when set, hears the steps after HandBrake ends (GrainStep)
-	// and how much of each is done (0 to 1), for the movie's card.
-	Step     func(itemID, text string, done float64)
+	Jobs     *detach.Registry
 	job      *runJob
 	paused   bool
 	pauseMu  sync.Mutex
 	detached atomic.Bool
 }
-
-// GrainStep is the step that writes the grain table into a finished
-// encode; the card shows it as a tab of its own.
-const GrainStep = "Adding grain"
 
 // NewHandBrake is a HandBrake wrapper set up from the config.
 func NewHandBrake(cfg *config.Config) *HandBrake {
@@ -52,23 +45,19 @@ func NewLiveHandBrake(store *config.Store) *HandBrake {
 }
 
 // Encode encodes item. HandBrake writes a hidden partial file that becomes
-// item.DestPath only once the whole encode (and its grain table) is done,
+// item.DestPath only once the whole encode is done,
 // so a stopped, failed or killed encode never looks finished. HandBrake
 // runs in a session of its own (see run.go): an update restart leaves it
 // encoding, and the next start follows it with Adopt.
 func (hb *HandBrake) Encode(ctx context.Context, item *QueueItem,
 	progressCh chan<- float64, logCh chan<- logs.Entry) error {
 	partial := PartialPath(item.DestPath)
-	textFiles, err := writeTextSubtitles(item, partial)
-	if err != nil {
-		return errors.Join(err, removeFiles(textFiles...))
-	}
 	encoding := *item
 	encoding.DestPath = partial
-	name, args := hb.command(&encoding, textFiles)
-	job, err := hb.start(item.ID, partial, textFiles, name, args)
+	name, args := hb.command(&encoding)
+	job, err := hb.start(item.ID, partial, name, args)
 	if err != nil {
-		return errors.Join(err, removeFiles(textFiles...), removeIfExists(partial))
+		return errors.Join(err, removeIfExists(partial))
 	}
 	return hb.follow(ctx, item, job, 0, progressCh, logCh)
 }
@@ -129,7 +118,7 @@ func (hb *HandBrake) follow(ctx context.Context, item *QueueItem, job *runJob,
 	if err := job.result(); err != nil {
 		return err
 	}
-	return hb.keepEncode(ctx, item, job.Partial, progressCh, logCh)
+	return hb.keepEncode(item, job.Partial, progressCh)
 }
 
 // readLog shows HandBrake's log from offset from on, as progress and log
@@ -176,29 +165,10 @@ func (hb *HandBrake) forget(job *runJob, failed bool) error {
 	return errors.Join(unrecord, removeFiles(append(cleanup, job.TextFiles...)...))
 }
 
-// keepEncode finishes a successful encode: the film's grain table is
-// written into it (profile.MatchGrain) and it takes its final name. Without
-// the table the encode still carries the encoder's own grain, so a failure
-// is reported but does not fail hours of encoding.
-func (hb *HandBrake) keepEncode(ctx context.Context, item *QueueItem,
-	partial string, progressCh chan<- float64, logCh chan<- logs.Entry) error {
-	if item.Settings != nil && item.Settings.GrainTable != "" {
-		note := func(line string) {
-			if logCh != nil {
-				logCh <- logs.Infof("encode:"+item.ID, "%s", line)
-			}
-		}
-		note("Writing the film's grain table into the encode (grav1synth)")
-		progress := func(done float64) {
-			if hb.Step != nil {
-				hb.Step(item.ID, GrainStep, done)
-			}
-		}
-		progress(0)
-		if err := item.Settings.ApplyGrainTable(ctx, partial, progress); err != nil {
-			note(fmt.Sprintf("Grain table not written, the encoder's own grain stays: %v", err))
-		}
-	}
+// keepEncode finishes a successful encode: the partial file takes its
+// final name.
+func (hb *HandBrake) keepEncode(item *QueueItem, partial string,
+	progressCh chan<- float64) error {
 	if err := os.Rename(partial, item.DestPath); err != nil {
 		return fmt.Errorf("keep the encode: %w", err)
 	}
@@ -236,29 +206,6 @@ func handleLine(ctx context.Context, source, line string, progressCh chan<- floa
 	}
 }
 
-// writeTextSubtitles writes the settings' text subtitles beside the
-// partial encode for HandBrake to add, named so that PartialPattern finds
-// any a killed process leaves behind.
-func writeTextSubtitles(item *QueueItem, partial string) ([]string, error) {
-	if item.Settings == nil {
-		return nil, nil
-	}
-	var files []string
-	for index, text := range item.Settings.TextSubtitles {
-		if text.SRT == "" {
-			// Settings from before SRT carry ASS text only: keep the
-			// picture tracks instead.
-			return nil, nil
-		}
-		file := fmt.Sprintf("%s.sub%d.srt", partial, index+1)
-		if err := os.WriteFile(file, []byte(text.SRT), 0o644); err != nil {
-			return files, fmt.Errorf("write text subtitles: %w", err)
-		}
-		files = append(files, file)
-	}
-	return files, nil
-}
-
 // PartialPattern matches partial encodes (and their grain table temp
 // files) that a killed process left behind (filepath.Match).
 const PartialPattern = ".*.encoding.*"
@@ -291,27 +238,22 @@ func removeIfExists(path string) error {
 // command returns the program and arguments to run: HandBrakeCLI under
 // this worker's core limit (handbrake.threads) and adaptive priority
 // (handbrake.adaptive); see proc.Wrap.
-func (hb *HandBrake) command(item *QueueItem, textFiles []string) (string, []string) {
+func (hb *HandBrake) command(item *QueueItem) (string, []string) {
 	cfg := hb.settings.Get()
 	return proc.Wrap(cfg.HandBrake.Limits(), cfg.HandBrake.BinaryPath,
-		hb.buildArgs(cfg, item, textFiles))
+		hb.buildArgs(cfg, item))
 }
 
 // buildArgs constructs HandBrake command-line arguments.
 // If item.PresetFile is set (user picked a preset at rip time), it is used directly.
 // Otherwise the disc-type profile from config is used as before.
-// textFiles hold the settings' text subtitles (writeTextSubtitles).
-func (hb *HandBrake) buildArgs(cfg *config.Config, item *QueueItem, textFiles []string) []string {
+func (hb *HandBrake) buildArgs(cfg *config.Config, item *QueueItem) []string {
 	args := []string{
 		"-i", item.SourcePath,
 		"-o", item.DestPath,
 	}
 
-	if item.Settings != nil {
-		profile := profileFor(cfg, item.DiscType)
-		args = append(args, item.Settings.Args(profile.AudioLanguages,
-			profile.SubtitleLanguages, textFiles)...)
-	} else if item.PresetFile != "" {
+	if item.PresetFile != "" {
 		presetPath := item.PresetFile
 		if cfg.HandBrake.PresetsDir != "" {
 			presetPath = cfg.HandBrake.PresetsDir + "/" + item.PresetFile

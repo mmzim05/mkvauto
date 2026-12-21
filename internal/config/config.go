@@ -32,9 +32,6 @@ type Config struct {
 	// too, so the window and every browser show the same app and workers.
 	// MKVAUTO_LISTEN wins over it.
 	WebListen string `mapstructure:"web_listen"`
-	// ClipsDir is where the encoder test clips of each film are kept (#106);
-	// "" is ~/.local/share/mkvauto/clips.
-	ClipsDir string `mapstructure:"clips_dir"`
 }
 
 // RecoveryConfig is how a damaged disc is recovered (internal/rescue).
@@ -141,48 +138,19 @@ type HandBrakeConfig struct {
 	// NoLocalEncode makes this machine a pure main server: it queues and
 	// serves jobs but never encodes itself; only encode workers do.
 	NoLocalEncode bool `mapstructure:"no_local_encode"`
-	// EncoderPreset overrides the encoder speed the profile selector picks
-	// (SVT-AV1 preset, 0 slowest to 13 fastest); empty keeps its choice.
-	EncoderPreset string `mapstructure:"encoder_preset"`
-	// AutoProfile picks encoder settings per movie from an inspection of
-	// the rip. It is also used for any disc type with no preset set.
-	AutoProfile bool `mapstructure:"auto_profile"`
-	// Tuning: how many spots and passes tune the grain before an encode,
-	// and the mean error that is good enough (profile.Tuning).
-	Tuning TuningConfig `mapstructure:"tuning"`
 	// The tuned pipeline (#121, #128) encodes each film scene by scene with
-	// its own denoise, CRF and grain, in place of the selector + HandBrake
-	// path. TunePipeline turns it on (default; films only, never extras or
-	// loose clips; when a tool it needs is missing the old path is used
-	// and the log says why). TunePreset is "quality", "balanced" (default)
-	// or "saver", or "ask" to ask after tuning. TuneParallel tunes the
-	// grain at the same time as the encoder sweeps. TuneDir is where its
-	// work folders go (default ~/.local/share/mkvauto/tune).
-	TunePipeline bool             `mapstructure:"tune_pipeline"`
+	// its own denoise, CRF and grain (films only, never extras; a missing
+	// tool or a failed tuning fails the item). TunePreset is "quality",
+	// "balanced" (default) or "saver", or "ask" to ask after tuning.
+	// TuneParallel tunes the grain at the same time as the encoder sweeps.
+	// TuneDir is where its work folders go (default
+	// ~/.local/share/mkvauto/tune).
 	TunePreset   string           `mapstructure:"tune_preset"`
 	TuneParallel bool             `mapstructure:"tune_parallel"`
 	TuneDir      string           `mapstructure:"tune_dir"`
 	BluRay       HandBrakeProfile `mapstructure:"bluray"`
 	DVD          HandBrakeProfile `mapstructure:"dvd"`
 	UHD4K        HandBrakeProfile `mapstructure:"uhd4k"`
-}
-
-type TuningConfig struct {
-	Spots     int     `mapstructure:"spots"`
-	Passes    int     `mapstructure:"passes"`
-	Tolerance float64 `mapstructure:"tolerance"` // 0.1 = 10%
-	// The encoder tuning loop: trial encodes it may spend, the quality it
-	// aims for and the size a step up must save (internal/profile).
-	Attempts    int     `mapstructure:"attempts"`
-	VMAFMean    float64 `mapstructure:"vmaf_mean"`
-	VMAFLow     float64 `mapstructure:"vmaf_low"`
-	CambiMargin float64 `mapstructure:"cambi_margin"`
-	DetailLoss  float64 `mapstructure:"detail_loss"`
-	Softness    float64 `mapstructure:"softness"`
-	MinSaving   float64 `mapstructure:"min_saving"`
-	// Time budget per film in hours (internal/profile/budget.go).
-	CapHours    float64 `mapstructure:"cap_hours"`
-	TargetHours float64 `mapstructure:"target_hours"`
 }
 
 type HandBrakeProfile struct {
@@ -217,18 +185,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("makemkv.binary_path", "makemkvcon")
 	v.SetDefault("handbrake.binary_path", "HandBrakeCLI")
 	v.SetDefault("handbrake.adaptive", true)
-	v.SetDefault("handbrake.tune_pipeline", true)
 	v.SetDefault("handbrake.tune_preset", "balanced")
-	v.SetDefault("handbrake.tuning.spots", 8)
-	v.SetDefault("handbrake.tuning.passes", 3)
-	v.SetDefault("handbrake.tuning.tolerance", 0.1)
-	v.SetDefault("handbrake.tuning.attempts", 6)
-	v.SetDefault("handbrake.tuning.vmaf_mean", 96.0)
-	v.SetDefault("handbrake.tuning.vmaf_low", 92.0)
-	v.SetDefault("handbrake.tuning.cambi_margin", 0.5)
-	v.SetDefault("handbrake.tuning.detail_loss", 0.02)
-	v.SetDefault("handbrake.tuning.softness", 0.10)
-	v.SetDefault("handbrake.tuning.min_saving", 0.35)
 	v.SetDefault("subtitles.ocr", true)
 
 	if err := v.ReadInConfig(); err != nil {
@@ -361,30 +318,11 @@ type AllSettings struct {
 	VisionURL            string   `json:"visionURL"`
 	VisionModel          string   `json:"visionModel"`
 	VisionAPIKey         string   `json:"visionAPIKey"`
-	// ClipsDir is where the encoder test clips are kept.
-	ClipsDir string `json:"clipsDir"`
-	// The tuned pipeline (tune_*): on or off, the preset ("quality",
-	// "balanced", "saver" or "ask") and whether grain tuning runs beside
-	// the encoder sweeps.
-	TunePipeline bool   `json:"tunePipeline"`
+	// The tuned pipeline (tune_*): the preset ("quality", "balanced",
+	// "saver" or "ask") and whether grain tuning runs beside the encoder
+	// sweeps.
 	TunePreset   string `json:"tunePreset"`
 	TuneParallel bool   `json:"tuneParallel"`
-	// Encoder tuning before each encode (handbrake.tuning)
-	TuningSpots     int     `json:"tuningSpots"`
-	TuningPasses    int     `json:"tuningPasses"`
-	TuningTolerance float64 `json:"tuningTolerance"` // 0.1 = 10%
-	// The loop's attempts, the thresholds it aims for and the minimum
-	// size saving of a step up (0.05 = 5%).
-	TuningAttempts    int     `json:"tuningAttempts"`
-	TuningVMAFMean    float64 `json:"tuningVMAFMean"`
-	TuningVMAFLow     float64 `json:"tuningVMAFLow"`
-	TuningCambiMargin float64 `json:"tuningCambiMargin"`
-	TuningDetailLoss  float64 `json:"tuningDetailLoss"`
-	TuningSoftness    float64 `json:"tuningSoftness"`
-	TuningMinSaving   float64 `json:"tuningMinSaving"`
-	// The time budget of a film: the hard cap and the soft target, in hours.
-	TuningCapHours    float64 `json:"tuningCapHours"`
-	TuningTargetHours float64 `json:"tuningTargetHours"`
 }
 
 // WriteTarget saves the network storage settings (archive.*).
@@ -429,17 +367,6 @@ func WriteLocalLimits(configPath string, threads int, adaptive bool) error {
 	return v.WriteConfig()
 }
 
-// WriteTuningThreshold saves one threshold of the encoder tuning
-// (handbrake.tuning.<key>, such as vmaf_mean).
-func WriteTuningThreshold(configPath, key string, value float64) error {
-	v, err := configForWrite(configPath)
-	if err != nil {
-		return err
-	}
-	v.Set("handbrake.tuning."+key, value)
-	return v.WriteConfig()
-}
-
 // WriteAllSettings persists all editable settings to the YAML config file using Viper.
 // Existing keys not managed here (e.g. mounts, preset assignments) are preserved.
 func WriteAllSettings(configPath string, s AllSettings) error {
@@ -474,22 +401,8 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("subtitles.vision_url", s.VisionURL)
 	v.Set("subtitles.vision_model", s.VisionModel)
 	v.Set("subtitles.vision_api_key", s.VisionAPIKey)
-	v.Set("clips_dir", s.ClipsDir)
-	v.Set("handbrake.tune_pipeline", s.TunePipeline)
 	v.Set("handbrake.tune_preset", s.TunePreset)
 	v.Set("handbrake.tune_parallel", s.TuneParallel)
-	v.Set("handbrake.tuning.spots", s.TuningSpots)
-	v.Set("handbrake.tuning.passes", s.TuningPasses)
-	v.Set("handbrake.tuning.tolerance", s.TuningTolerance)
-	v.Set("handbrake.tuning.attempts", s.TuningAttempts)
-	v.Set("handbrake.tuning.vmaf_mean", s.TuningVMAFMean)
-	v.Set("handbrake.tuning.vmaf_low", s.TuningVMAFLow)
-	v.Set("handbrake.tuning.cambi_margin", s.TuningCambiMargin)
-	v.Set("handbrake.tuning.detail_loss", s.TuningDetailLoss)
-	v.Set("handbrake.tuning.softness", s.TuningSoftness)
-	v.Set("handbrake.tuning.min_saving", s.TuningMinSaving)
-	v.Set("handbrake.tuning.cap_hours", s.TuningCapHours)
-	v.Set("handbrake.tuning.target_hours", s.TuningTargetHours)
 
 	return v.WriteConfig()
 }

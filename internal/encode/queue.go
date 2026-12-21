@@ -12,7 +12,6 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/detach"
 	"github.com/mmzim/mkvauto/internal/disk"
-	"github.com/mmzim/mkvauto/internal/profile"
 )
 
 type ItemStatus int
@@ -64,24 +63,17 @@ type QueueItem struct {
 	MovieTitle string `json:"movie_title,omitempty"`
 	// Worker is the remote encode worker holding the item (its ID and
 	// name), empty when this machine encodes it. LeaseUntil is when the
-	// item goes back to the queue unless the worker checks in again. While
-	// the item is Analyzing, Worker is the worker detecting its settings
-	// (this machine's included) and empty until one claims it.
+	// item goes back to the queue unless the worker checks in again.
 	Worker     string     `json:"worker,omitempty"`
 	WorkerName string     `json:"worker_name,omitempty"`
 	LeaseUntil *time.Time `json:"lease_until,omitempty"`
-	// Settings are the encoder settings the profile selector chose for
-	// this movie; nil means the configured HandBrake preset is used.
-	// Analyzing is true while the movie is being inspected: the item
-	// cannot be claimed until its settings are in. AnalysisStep says what
-	// the inspection is doing, for the card.
-	Settings     *profile.Settings `json:"profile,omitempty"`
-	Analyzing    bool              `json:"analyzing,omitempty"`
-	AnalysisStep string            `json:"analysis_step,omitempty"`
+	// AnalysisStep says which step of the tuned pipeline runs, for the
+	// card (SetAnalysisStep).
+	AnalysisStep string `json:"analysis_step,omitempty"`
 	// Clip marks a loose file queued with QueueFile (not a ripped movie).
 	Clip bool `json:"clip,omitempty"`
-	// Stage is what a remote worker is doing: "downloading", "detecting",
-	// "encoding" or "uploading". Progress is the percentage within that stage.
+	// Stage is what a remote worker is doing: "downloading", "encoding" or
+	// "uploading". Progress is the percentage within that stage.
 	Stage string `json:"stage,omitempty"`
 	// Extra marks the encode of one of a disc's other titles: Movie is the
 	// library folder of the film it belongs to, TitleName the extra's own
@@ -89,11 +81,10 @@ type QueueItem struct {
 	Extra bool   `json:"extra,omitempty"`
 	Movie string `json:"movie,omitempty"`
 	// Tuned marks a film the tuned pipeline encodes (profile.RunTuning and
-	// RunFinal): only this machine runs it, never a remote worker, and no
-	// profile detection comes first.
+	// RunFinal): only this machine runs it, never a remote worker.
 	Tuned bool `json:"tuned,omitempty"`
 	// Held keeps a waiting item from being processed further: no worker
-	// detects its settings or encodes it until it is released.
+	// encodes it until it is released.
 	Held bool `json:"held,omitempty"`
 }
 
@@ -130,7 +121,7 @@ func NewQueue(statePath string) *Queue {
 	}
 }
 
-// LocalWorker is the worker id of this machine's settings detection.
+// LocalWorker is the worker id of this machine.
 const LocalWorker = "local"
 
 // RestartGrace is how long a remote worker's lease lasts after a restart
@@ -153,13 +144,13 @@ func (q *Queue) LoadState() error {
 	// Work goes on through a restart (an update): remote workers keep
 	// their jobs, and an encode this machine left running is followed by
 	// the encode worker (HandBrake.Adopt). Anything else that was running
-	// starts over, settings detection on this machine included.
+	// starts over.
 	if err := ImportEncodeRun(q.jobs, q.oldRunFile); err != nil {
 		log.Printf("could not import the encode an earlier version left running: %v", err)
 	}
 	running := RunningItem(q.jobs)
 	for _, item := range q.items {
-		active := item.Status == StatusEncoding || item.Analyzing
+		active := item.Status == StatusEncoding
 		switch {
 		case active && item.Worker != "" && item.Worker != LocalWorker:
 			until := time.Now().Add(RestartGrace)
@@ -346,10 +337,10 @@ func (q *Queue) HasSourcePath(sourcePath string) bool {
 	return false
 }
 
-// SetAnalysisStep records what the inspection of an item is doing. It is
-// shown on the card only, so it is not saved to disk.
-// progress is how much of the detection is done (0 to 100); it reports
-// whether the step changed.
+// SetAnalysisStep records which step of the tuned pipeline an item is at.
+// It is shown on the card only, so it is not saved to disk. progress is how
+// much of the encode is done (0 to 100); it reports whether the step
+// changed.
 func (q *Queue) SetAnalysisStep(id, step string, progress float64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -364,26 +355,6 @@ func (q *Queue) SetAnalysisStep(id, step string, progress float64) bool {
 	return false
 }
 
-// SetProfile stores the settings a worker detected for an item it holds
-// and lets the item be claimed for encoding.
-func (q *Queue) SetProfile(id, worker string, s *profile.Settings) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	item := q.heldBy(id, worker)
-	if item == nil || !item.Analyzing {
-		return ErrNotYours
-	}
-	item.Settings = s
-	item.Analyzing = false
-	item.Progress = 0
-	item.AnalysisStep = ""
-	item.clearWorker()
-	if s != nil {
-		item.PresetLabel = s.Class
-	}
-	return q.persistence.Save(q.items)
-}
-
 // GetNext returns the next queued item, or nil if none available
 func (q *Queue) GetNext() *QueueItem {
 	return q.Claim("", "", 0)
@@ -393,25 +364,16 @@ func (q *Queue) GetNext() *QueueItem {
 // one step, so two encoders never get the same item. worker is "" for this
 // machine; a remote worker gets a lease it must renew with Heartbeat.
 func (q *Queue) Claim(worker, workerName string, lease time.Duration) *QueueItem {
-	return q.claim("", worker, workerName, lease)
+	return q.claim(worker, workerName, lease)
 }
 
-// ClaimItem is Claim for one item only: a worker that already has the
-// item's source (it detected its settings) encodes it next.
-func (q *Queue) ClaimItem(id, worker, workerName string, lease time.Duration) *QueueItem {
-	if id == "" {
-		return nil
-	}
-	return q.claim(id, worker, workerName, lease)
-}
-
-func (q *Queue) claim(id, worker, workerName string, lease time.Duration) *QueueItem {
+func (q *Queue) claim(worker, workerName string, lease time.Duration) *QueueItem {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	for _, item := range q.byPriority() {
-		if item.Status != StatusQueued || item.Analyzing || item.Held ||
-			id != "" && item.ID != id || item.Tuned && worker != "" {
+		if item.Status != StatusQueued || item.Held ||
+			item.Tuned && worker != "" {
 			continue
 		}
 		now := time.Now()
@@ -427,33 +389,6 @@ func (q *Queue) claim(id, worker, workerName string, lease time.Duration) *Queue
 			item.Stage = "downloading"
 		}
 		q.persistence.Save(q.items)
-		copied := *item
-		return &copied
-	}
-	return nil
-}
-
-// ClaimAnalysis hands the first movie waiting for its settings to a
-// worker (never ""), so two workers never inspect the same movie. A lease
-// of 0 (this machine) never runs out.
-func (q *Queue) ClaimAnalysis(worker, workerName string, lease time.Duration) *QueueItem {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for _, item := range q.byPriority() {
-		if item.Status != StatusQueued || !item.Analyzing || item.Held ||
-			item.Worker != "" {
-			continue
-		}
-		item.Worker = worker
-		item.WorkerName = workerName
-		item.Progress = 0
-		item.AnalysisStep = ""
-		item.Stage = "detecting"
-		if lease > 0 {
-			until := time.Now().Add(lease)
-			item.LeaseUntil = &until
-			item.Stage = "downloading"
-		}
 		copied := *item
 		return &copied
 	}
@@ -530,7 +465,7 @@ func (q *Queue) ReapExpired(now time.Time) []QueueItem {
 	defer q.mu.Unlock()
 	var reaped []QueueItem
 	for _, item := range q.items {
-		if (item.Status == StatusEncoding || item.Analyzing) && item.Worker != "" &&
+		if item.Status == StatusEncoding && item.Worker != "" &&
 			item.LeaseUntil != nil && now.After(*item.LeaseUntil) {
 			reaped = append(reaped, *item)
 			item.requeue()
@@ -554,11 +489,11 @@ func (q *Queue) Get(id string) (QueueItem, bool) {
 	return QueueItem{}, false
 }
 
-// heldBy returns the item if that worker (never "") is encoding it or
-// detecting its settings. The caller holds q.mu.
+// heldBy returns the item if that worker (never "") is encoding it. The
+// caller holds q.mu.
 func (q *Queue) heldBy(id, worker string) *QueueItem {
 	for _, item := range q.items {
-		if item.ID == id && (item.Status == StatusEncoding || item.Analyzing) &&
+		if item.ID == id && item.Status == StatusEncoding &&
 			worker != "" && item.Worker == worker {
 			return item
 		}
@@ -764,7 +699,7 @@ func (q *Queue) RetryFailed() error {
 }
 
 // Retry puts a failed (or stopped) item back in the queue, keeping its
-// place and its detected settings.
+// place.
 func (q *Queue) Retry(id string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -782,8 +717,8 @@ func (q *Queue) Retry(id string) error {
 }
 
 // Move puts a waiting item just before the item before, or last when
-// before is "". Workers take detections and encodes in queue order, so
-// this sets which movie is processed next.
+// before is "". Workers take encodes in queue order, so this sets which
+// movie is processed next.
 func (q *Queue) Move(id, before string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -828,7 +763,7 @@ func (q *Queue) Remove(id string) error {
 }
 
 // SetHeld holds a waiting item back from processing, or releases it. An
-// item a worker is detecting or encoding cannot be held.
+// item a worker is encoding cannot be held.
 func (q *Queue) SetHeld(id string, held bool) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()

@@ -14,7 +14,6 @@ import (
 
 	"github.com/mmzim/mkvauto/internal/disk"
 	"github.com/mmzim/mkvauto/internal/encode"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/report"
 	"github.com/mmzim/mkvauto/internal/rescue"
 	"github.com/mmzim/mkvauto/internal/update"
@@ -249,7 +248,7 @@ func (a *App) reportMovie(r *report.Report, id string) {
 	}
 	folder := a.lib().Dir(id)
 	r.Add("Movie folder "+id, folderListing(folder))
-	for _, name := range []string{".mkvauto.json", profile.ReportFile, rescue.ReportText} {
+	for _, name := range []string{".mkvauto.json", legacyReportFile, rescue.ReportText} {
 		if data, err := os.ReadFile(filepath.Join(folder, name)); err == nil {
 			r.Add(name, string(data))
 		}

@@ -14,7 +14,6 @@ import (
 	"github.com/mmzim/mkvauto/internal/encode"
 	"github.com/mmzim/mkvauto/internal/logs"
 	"github.com/mmzim/mkvauto/internal/notify"
-	"github.com/mmzim/mkvauto/internal/profile"
 	"github.com/mmzim/mkvauto/internal/sysstats"
 	"github.com/mmzim/mkvauto/internal/update"
 )
@@ -37,10 +36,6 @@ type Deps struct {
 	// Restarting reports that the app waits to restart for an update, so
 	// it takes no new jobs.
 	Restarting func() bool
-	// FinishDetect stores the settings a worker detected for a movie.
-	FinishDetect func(id, worker string, settings profile.Settings) error
-	// DetectHints are the facts about a movie a settings detection needs.
-	DetectHints func(item encode.QueueItem) profile.Hints
 	// EncodeFinished runs once a worker's encode is in the movie folder.
 	EncodeFinished func(id string)
 	// LocalPaused reports whether this machine's own encoder is paused;
@@ -92,7 +87,7 @@ func (h *Hub) Workers() []Info {
 }
 
 // workerJobs says what each worker is doing, by worker id. This machine
-// encodes as "" and detects as LocalID, and may do both at once.
+// encodes as "".
 func (h *Hub) workerJobs() map[string]string {
 	work := map[string][]string{}
 	for _, item := range h.Queue.GetAll() {
@@ -103,16 +98,11 @@ func (h *Hub) workerJobs() map[string]string {
 		switch {
 		case item.Status == encode.StatusEncoding:
 			work[item.Worker] = append(work[item.Worker], title)
-		case item.Analyzing && item.Worker != "":
-			work[item.Worker] = append(work[item.Worker], "Detecting Settings: "+title)
 		}
 	}
 	jobs := map[string]string{}
 	for id, titles := range work {
 		jobs[id] = strings.Join(titles, " · ")
-	}
-	if local := work[LocalID]; len(local) > 0 {
-		jobs[""] = strings.Join(append(work[""], local...), " · ")
 	}
 	return jobs
 }
@@ -126,9 +116,8 @@ func (h *Hub) localInfo(w Worker, job string) Info {
 		Job:   job,
 		Color: w.Color, Threads: h.Config().HandBrake.Threads,
 		Enabled: !h.LocalPaused(), AutoEncode: !w.Manual,
-		EncodeFirst: w.EncodeFirst,
-		Adaptive:    h.Config().HandBrake.Adaptive,
-		Cores:       runtime.NumCPU(), Local: true,
+		Adaptive: h.Config().HandBrake.Adaptive,
+		Cores:    runtime.NumCPU(), Local: true,
 	}
 }
 
@@ -151,8 +140,8 @@ func (h *Hub) remoteInfo(w Worker, job string) Info {
 		Job:   job,
 		Color: w.Color, Threads: w.Threads,
 		Enabled: !w.Paused, AutoEncode: !w.Manual, Cores: w.Cores,
-		EncodeFirst: w.EncodeFirst, Adaptive: !w.Foreground,
-		Version: w.Version, Outdated: w.Version != update.Version,
+		Adaptive: !w.Foreground,
+		Version:  w.Version, Outdated: w.Version != update.Version,
 		Updating: w.UpdateTo != "", UpdateError: w.UpdateError,
 		UpdateProgress: progress,
 	}
@@ -225,7 +214,7 @@ func (h *Hub) Update(id string, s Settings) error {
 	err := h.reg.update(id, func(w *Worker) {
 		w.Name, w.Color = name, strings.ToLower(s.Color)
 		w.Threads, w.Paused, w.Manual = s.Threads, !s.Enabled, !s.AutoEncode
-		w.EncodeFirst, w.Foreground = s.EncodeFirst, !s.Adaptive
+		w.Foreground = !s.Adaptive
 	})
 	if err != nil {
 		return err
@@ -239,7 +228,6 @@ func (h *Hub) Update(id string, s Settings) error {
 func (h *Hub) updateLocalWorker(name string, s Settings) error {
 	err := h.reg.update(LocalID, func(w *Worker) {
 		w.Name, w.Color, w.Manual = name, strings.ToLower(s.Color), !s.AutoEncode
-		w.EncodeFirst = s.EncodeFirst
 	})
 	if err != nil {
 		return err
@@ -279,13 +267,6 @@ func (h *Hub) LocalAutoEncode() bool {
 	return !ok || !local.Manual
 }
 
-// LocalEncodeFirst reports whether this machine encodes queued movies
-// before it detects settings.
-func (h *Hub) LocalEncodeFirst() bool {
-	local, ok := h.localWorker()
-	return ok && local.EncodeFirst
-}
-
 // LocalName is the name shown for this machine's own worker.
 func (h *Hub) LocalName() string {
 	if local, ok := h.localWorker(); ok {
@@ -313,7 +294,7 @@ func (h *Hub) Revoke(id string) error {
 		return err
 	}
 	for _, item := range h.Queue.GetAll() {
-		if item.Worker == id && (item.Status == encode.StatusEncoding || item.Analyzing) {
+		if item.Worker == id && item.Status == encode.StatusEncoding {
 			h.Queue.Release(item.ID, id)
 			os.Remove(partPath(*item))
 		}

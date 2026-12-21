@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,32 +28,19 @@ func TestEncodeRip(t *testing.T) {
 	a.settings = config.NewStore(&config.Config{EncodedDir: encoded})
 	a.queue = encode.NewQueue(filepath.Join(dir, "queue.json"))
 	a.hub = a.newHub(filepath.Join(dir, "workers.json"))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
-	// No preset set: the profile selector decides. This machine detects
-	// the movie; the file cannot be inspected, so the settings fall back
-	// to the disc type and the item is released with a profile that says
-	// why.
+	// No preset set: a film goes to the tuned pipeline.
 	if err := a.EncodeRip(name); err != nil {
 		t.Fatalf("EncodeRip without a preset: %v", err)
 	}
-	auto := a.queue.GetAll()[0]
-	if auto.PresetFile != "" || auto.PresetLabel != "Auto" {
-		t.Fatalf("auto item = %+v, want no preset file and label Auto", auto)
+	tuned := a.queue.GetAll()[0]
+	if tuned.PresetFile != "" || tuned.PresetLabel != "Tuned" || !tuned.Tuned {
+		t.Fatalf("tuned item = %+v, want no preset file, label Tuned", tuned)
 	}
-	if !a.detectNext(ctx) {
-		t.Fatal("detectNext found no movie to detect")
-	}
-	got, _ := a.queue.Get(auto.ID)
-	if got.Analyzing || got.Settings == nil {
-		t.Fatal("the item never left the analyzing state")
-	}
-	if !strings.Contains(strings.Join(got.Settings.Reasons, " "), "inspection failed") {
-		t.Fatalf("fallback reasons = %v, want the failed inspection named", got.Settings.Reasons)
-	}
-	a.queue.Remove(auto.ID)
+	a.queue.Remove(tuned.ID)
 
+	// With no local encode a film uses the disc type's preset.
+	a.UpdateConfig(func(c *config.Config) { c.HandBrake.NoLocalEncode = true })
 	a.UpdateConfig(func(c *config.Config) { c.HandBrake.BluRay.PresetFile = "bluray.json" })
 	if err := a.EncodeRip(name); err != nil {
 		t.Fatalf("EncodeRip: %v", err)
