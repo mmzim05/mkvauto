@@ -617,7 +617,7 @@ type FinalResult struct {
 func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int,
 	res *TuningResult, denoisers []Denoiser, fd FinalDeps) (*FinalResult, error) {
 	if denoisers == nil {
-		denoisers = DefaultDenoisers
+		denoisers = AllDenoisers()
 	}
 	var plan *PresetPlan
 	for i := range res.Plans {
@@ -730,6 +730,9 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 	if o.Meter == nil {
 		o.Meter = PythonMeter{}
 	}
+	if o.Denoisers == nil {
+		o.Denoisers = ActiveDenoisers(context.Background())
+	}
 	if o.Preset == 0 {
 		o.Preset = 8
 	}
@@ -807,11 +810,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			if c.Denoiser == "" {
 				return copyFile(in, out)
 			}
-			denoisers := o.Denoisers
-			if denoisers == nil {
-				denoisers = DefaultDenoisers
-			}
-			for _, d := range denoisers {
+			for _, d := range append(append([]Denoiser(nil), o.Denoisers...), AllDenoisers()...) {
 				if d.Name == c.Denoiser {
 					return denoiseClip(ctx, in, out, d.Filter(c.Setting))
 				}

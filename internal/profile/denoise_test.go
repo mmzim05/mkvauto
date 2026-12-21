@@ -153,3 +153,20 @@ func TestTuneDenoiseOnARealClip(t *testing.T) {
 	}
 	t.Logf("%+v", choice)
 }
+
+func TestHwFilterSplitsTheDeviceFromTheGraph(t *testing.T) {
+	opts, vf := hwFilter(VulkanDenoiser.Filter(2))
+	if len(opts) != 4 || opts[0] != "-init_hw_device" || strings.HasPrefix(vf, hwVulkan) || !strings.Contains(vf, "nlmeans_vulkan=s=2,") {
+		t.Errorf("%v %q", opts, vf)
+	}
+	if opts, vf := hwFilter("hqdn3d=4:3:6:6"); opts != nil || vf != "hqdn3d=4:3:6:6" {
+		t.Errorf("a CPU filter must pass as it is: %v %q", opts, vf)
+	}
+	var found bool
+	for _, d := range AllDenoisers() {
+		found = found || d.Name == "nlmeans_vulkan"
+	}
+	if !found {
+		t.Error("a stored choice naming the Vulkan denoiser must resolve")
+	}
+}

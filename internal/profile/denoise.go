@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -164,6 +165,66 @@ var DefaultDenoisers = []Denoiser{
 		// and nlmeans costs 99% of a group's search time otherwise (#123).
 		Filter: func(s float64) string { return "nlmeans=s=" + g(s) + ":p=5:r=7" },
 		Map:    StrengthMap{{1, 0.02}, {1.5, 0.14}, {2, 0.44}, {2.5, 0.67}, {3, 0.76}, {3.5, 0.83}, {4, 0.88}, {5, 0.92}, {6, 0.94}, {8, 0.95}}},
+}
+
+// VulkanDenoiser is nlmeans on the GPU (ffmpeg's nlmeans_vulkan, default patch
+// and research sizes: on the GPU the full-size search costs about what the
+// reduced CPU one does, 3.7 s against 4.9 s for 36 frames). The planes go
+// through 16-bit 4:4:4, whatever the source's depth.
+var VulkanDenoiser = Denoiser{Name: "nlmeans_vulkan", Min: 1, Max: 8,
+	Filter: func(s float64) string {
+		return hwVulkan + "format=yuv444p16le,hwupload,nlmeans_vulkan=s=" + g(s) + ",hwdownload,format=yuv444p16le"
+	},
+	Map: StrengthMap{{1, 0.02}, {1.5, 0.14}, {2, 0.44}, {2.5, 0.67}, {3, 0.76}, {3.5, 0.83}, {4, 0.88}, {5, 0.92}, {6, 0.94}, {8, 0.95}}}
+
+// AllDenoisers is every denoiser a stored choice may name (the final encode
+// looks the choice up here), GPU or not.
+func AllDenoisers() []Denoiser {
+	return append(append([]Denoiser(nil), DefaultDenoisers...), VulkanDenoiser)
+}
+
+// hwVulkan starts a filter that needs ffmpeg's Vulkan device.
+const hwVulkan = "vulkan:"
+
+// hwFilter splits a denoiser's filter into the ffmpeg input options its
+// device needs and the filter graph itself.
+func hwFilter(filter string) (opts []string, vf string) {
+	if rest, ok := strings.CutPrefix(filter, hwVulkan); ok {
+		return []string{"-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"}, rest
+	}
+	return nil, filter
+}
+
+var (
+	gpuOnce sync.Once
+	gpuOK   bool
+	gpuWhy  string
+)
+
+// GPUDenoise says whether this machine's ffmpeg can run nlmeans_vulkan (a
+// one-frame test run, once); why is what failed when it cannot.
+func GPUDenoise(ctx context.Context) (ok bool, why string) {
+	gpuOnce.Do(func() {
+		opts, vf := hwFilter(VulkanDenoiser.Filter(2))
+		args := append([]string{"-nostdin", "-v", "error"}, opts...)
+		args = append(args, "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=1:duration=1", "-vf", vf, "-frames:v", "1", "-f", "null", "-")
+		if b, err := run(ctx, time.Minute, "ffmpeg", args...); err != nil {
+			gpuWhy = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(b)))
+		} else {
+			gpuOK = true
+		}
+	})
+	return gpuOK, gpuWhy
+}
+
+// ActiveDenoisers are the candidates the search tries on this machine: with
+// a usable GPU the Vulkan nlmeans replaces the CPU one (the search, the
+// denoised clips and the final encode then all use that one implementation).
+func ActiveDenoisers(ctx context.Context) []Denoiser {
+	if ok, _ := GPUDenoise(ctx); ok {
+		return []Denoiser{DefaultDenoisers[0], DefaultDenoisers[1], VulkanDenoiser}
+	}
+	return DefaultDenoisers
 }
 
 // DenoiseChoice is the result for one group.
@@ -406,8 +467,10 @@ func CheckMembers(ctx context.Context, choice DenoiseChoice, clips []string, opt
 
 // denoiseClip writes the clip denoised by filter as FFV1.
 func denoiseClip(ctx context.Context, in, out, filter string) error {
-	b, err := run(ctx, clipTimeout, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", in,
-		"-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filter, "-c:v", "ffv1", "-level", "3", out)
+	opts, vf := hwFilter(filter)
+	args := append([]string{"-nostdin", "-v", "error", "-y"}, opts...)
+	args = append(args, "-i", in, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf, "-c:v", "ffv1", "-level", "3", out)
+	b, err := run(ctx, clipTimeout, "ffmpeg", args...)
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, b)
 	}

@@ -114,13 +114,16 @@ func PipeFrames(ctx context.Context, src string, first, frames int, fps float64,
 	}
 	// start a quarter frame early so the seek lands on the wanted frame
 	start := math.Max(0, (float64(first)-0.25)/fps)
+	opts, filter := hwFilter(filter)
 	vf := "format=yuv420p10le"
 	if filter != "" {
 		vf = filter + "," + vf
 	}
-	return pipeCommands(ctx, []string{"-nostdin", "-v", "error", "-ss", g(start), "-i", src,
+	args := append([]string{"-nostdin", "-v", "error"}, opts...)
+	args = append(args, "-ss", g(start), "-i", src,
 		"-frames:v", fmt.Sprint(frames), "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
-		"-strict", "-1", "-f", "yuv4mpegpipe", "-"}, encoder)
+		"-strict", "-1", "-f", "yuv4mpegpipe", "-")
+	return pipeCommands(ctx, args, encoder)
 }
 
 // FinalSpec is what the final encode needs.
