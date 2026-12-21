@@ -54,7 +54,7 @@ func DetailKept(min float64) Criterion {
 }
 
 // DefaultDetailKept is the provisional limit of DetailKept.
-const DefaultDetailKept = 0.85
+const DefaultDetailKept = 0.95
 
 // StrengthPoint is one measurement: the setting and the share of noise it
 // removed (0..1).

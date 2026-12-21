@@ -70,12 +70,12 @@ func TestStrengthMapGoesBothWays(t *testing.T) {
 }
 
 func TestTuneDenoiseFindsTheStrongestSettingThatKeepsTheDetail(t *testing.T) {
-	// detail kept = 1 - s/12 >= .85 up to s = 1.8
+	// detail kept = 1 - s/12 >= .95 up to s = 0.6
 	choice, err := TuneDenoise(context.Background(), "clip.mkv", fakeOptions(t, fakeMeter{noise: 10, detail: 4}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if choice.Denoiser != "fft" || choice.Setting > 1.8+1e-9 || choice.Setting < 1.5 {
+	if choice.Denoiser != "fft" || choice.Setting > 0.6+1e-9 || choice.Setting < 0.5 {
 		t.Fatalf("choice %+v", choice)
 	}
 	if choice.Detail < DefaultDetailKept {

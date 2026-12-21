@@ -35,12 +35,12 @@ type Metric struct {
 // PROVISIONAL, loose guesses (deferred to the testing step, #123): they only
 // catch a sweep that went badly wrong.
 var DefaultMetrics = []Metric{
-	{Name: "cvvdp", Weight: 3, Floor: 8.0, HasFloor: true},
-	{Name: "detail_loss", Weight: 3, LowerBetter: true, Floor: 0.15, HasFloor: true},
-	{Name: "vmaf_mean", Weight: 2, Floor: 85, HasFloor: true},
-	{Name: "vmaf_low", Weight: 2, Floor: 70, HasFloor: true},
-	{Name: "cambi", Weight: 2, LowerBetter: true, Floor: 6, HasFloor: true},
-	{Name: "xpsnr", Weight: 1, Floor: 35, HasFloor: true},
+	{Name: "cvvdp", Weight: 3, Floor: 9.0, HasFloor: true},
+	{Name: "detail_loss", Weight: 3, LowerBetter: true, Floor: 0.08, HasFloor: true},
+	{Name: "vmaf_mean", Weight: 2, Floor: 93, HasFloor: true},
+	{Name: "vmaf_low", Weight: 2, Floor: 85, HasFloor: true},
+	{Name: "cambi", Weight: 2, LowerBetter: true, Floor: 4, HasFloor: true},
+	{Name: "xpsnr", Weight: 1, Floor: 38, HasFloor: true},
 	{Name: "softness", Weight: 1, LowerBetter: true},
 }
 
