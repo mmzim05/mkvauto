@@ -126,7 +126,9 @@ var DefaultDenoisers = []Denoiser{
 		Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
 		Map:    StrengthMap{{0, 0}, {1, 0.37}, {1.5, 0.45}, {2, 0.50}, {3, 0.58}, {4, 0.66}, {5, 0.72}, {6, 0.75}, {8, 0.77}, {10, 0.80}, {12, 0.83}, {16, 0.86}}},
 	{Name: "nlmeans", Min: 1, Max: 8,
-		Filter: func(s float64) string { return "nlmeans=s=" + g(s) },
+		// patch 5 and research 7 (the default 7 and 15): about 4.5 times faster
+		// and nlmeans costs 99% of a group's search time otherwise (#123).
+		Filter: func(s float64) string { return "nlmeans=s=" + g(s) + ":p=5:r=7" },
 		Map:    StrengthMap{{1, 0.02}, {1.5, 0.14}, {2, 0.44}, {2.5, 0.67}, {3, 0.76}, {3.5, 0.83}, {4, 0.88}, {5, 0.92}, {6, 0.94}, {8, 0.95}}},
 }
 
@@ -151,7 +153,7 @@ type DenoiseOptions struct {
 	StepShare float64                                                 // rough pass step, default 0.20
 	FineSteps int                                                     // bisections of the fine pass, default 3
 	// ExcerptFrames is how many frames from the middle of a clip every
-	// variant is made and measured on (default 48; negative: the whole
+	// variant is made and measured on (default 36; negative: the whole
 	// clip). A scene is on average 15 s, and the search makes 15 or more
 	// variants per group, so the whole clip cost ~20 min a group (#123).
 	ExcerptFrames int
@@ -175,7 +177,7 @@ func (o *DenoiseOptions) defaults() {
 		o.FineSteps = 3
 	}
 	if o.ExcerptFrames == 0 {
-		o.ExcerptFrames = 48
+		o.ExcerptFrames = 36
 	}
 	if o.MinGain == 0 {
 		o.MinGain = 0.10

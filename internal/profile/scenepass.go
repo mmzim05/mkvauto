@@ -128,6 +128,9 @@ func PassScenes(ctx context.Context, path, dir string, opt ScenePassOptions) (*S
 	if err != nil {
 		return nil, fmt.Errorf("scene pass: %w", err)
 	}
+	if pass := loadPass(dir, a.Duration, opt); pass != nil {
+		return pass, nil // a restart: the pass of an earlier run is whole
+	}
 	feats, err := sampleFeatures(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("scene pass: %w", err)
@@ -148,6 +151,31 @@ func PassScenes(ctx context.Context, path, dir string, opt ScenePassOptions) (*S
 		return pass, err
 	}
 	return pass, nil
+}
+
+// loadPass returns the pass an earlier run saved in dir when its scenes,
+// groups and every clip are there, else nil (the pass is made again).
+func loadPass(dir string, duration float64, opt ScenePassOptions) *ScenePass {
+	if opt.NoClips {
+		return nil
+	}
+	var pass ScenePass
+	for name, v := range map[string]any{"scenes.json": &pass.Scenes, "groups.json": &pass.Groups} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || json.Unmarshal(b, v) != nil {
+			return nil
+		}
+	}
+	if len(pass.Scenes) == 0 || len(pass.Groups) == 0 {
+		return nil
+	}
+	for _, sc := range pass.Scenes {
+		if st, err := os.Stat(filepath.Join(dir, sc.Clip)); err != nil || st.Size() == 0 {
+			return nil
+		}
+	}
+	pass.Duration = duration
+	return &pass
 }
 
 func writePassFiles(dir string, pass *ScenePass) error {
