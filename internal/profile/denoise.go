@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"bufio"
 	"context"
 	_ "embed"
 	"errors"
@@ -35,6 +36,39 @@ type NoiseDetail struct {
 // clip's optical flow.
 type NoiseMeter interface {
 	Measure(ctx context.Context, ref string, tests []string) (refM NoiseDetail, out []NoiseDetail, err error)
+}
+
+// MeterSession measures variants of one reference clip, whose flow was
+// computed once. Ref is the reference's own measure.
+type MeterSession struct {
+	Ref   NoiseDetail
+	Test  func(ctx context.Context, path string) (NoiseDetail, error)
+	Close func()
+}
+
+// SessionMeter is a NoiseMeter that can keep a reference's flow between
+// variants (the flow was most of a variant's measuring time, #123).
+type SessionMeter interface {
+	Open(ctx context.Context, ref string) (MeterSession, error)
+}
+
+// openMeter opens a session on the meter: its own when it has one, else one
+// that measures the reference again with every call.
+func openMeter(ctx context.Context, m NoiseMeter, ref string) (MeterSession, error) {
+	if sm, ok := m.(SessionMeter); ok {
+		return sm.Open(ctx, ref)
+	}
+	r, _, err := m.Measure(ctx, ref, nil)
+	if err != nil {
+		return MeterSession{}, err
+	}
+	return MeterSession{Ref: r, Close: func() {}, Test: func(ctx context.Context, path string) (NoiseDetail, error) {
+		_, out, err := m.Measure(ctx, ref, []string{path})
+		if err != nil || len(out) != 1 {
+			return NoiseDetail{}, fmt.Errorf("measure %s: %v", path, err)
+		}
+		return out[0], nil
+	}}, nil
 }
 
 // Criterion says whether a denoised clip lost no detail worth keeping.
@@ -185,17 +219,17 @@ func (o *DenoiseOptions) defaults() {
 }
 
 // variant makes the clip denoised by filter and measures it.
-func (o *DenoiseOptions) variant(ctx context.Context, clip, filter string, n int) (NoiseDetail, error) {
+func (o *DenoiseOptions) variant(ctx context.Context, ms MeterSession, clip, filter string, n int) (NoiseDetail, error) {
 	out := filepath.Join(o.WorkDir, fmt.Sprintf("variant-%d.mkv", n))
 	defer os.Remove(out)
 	if err := o.Denoise(ctx, clip, out, filter); err != nil {
 		return NoiseDetail{}, fmt.Errorf("denoise with %s: %w", filter, err)
 	}
-	_, m, err := o.Meter.Measure(ctx, clip, []string{out})
-	if err != nil || len(m) != 1 {
-		return NoiseDetail{}, fmt.Errorf("measure %s: %v", filter, err)
+	m, err := ms.Test(ctx, out)
+	if err != nil {
+		return NoiseDetail{}, fmt.Errorf("measure %s: %w", filter, err)
 	}
-	return m[0], nil
+	return m, nil
 }
 
 // excerpt cuts ExcerptFrames frames from the middle of clip into the work
@@ -254,10 +288,12 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 		return DenoiseChoice{}, err
 	}
 	defer done()
-	refM, _, err := opt.Meter.Measure(ctx, clip, nil)
+	ms, err := openMeter(ctx, opt.Meter, clip)
 	if err != nil {
 		return DenoiseChoice{}, err
 	}
+	defer ms.Close()
+	refM := ms.Ref
 	best := DenoiseChoice{Reason: fmt.Sprintf("no denoiser removed %.0f%% of the noise without losing detail", opt.MinGain*100)}
 	n := 0
 	var all []DenoiseSeries
@@ -277,7 +313,7 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 				break
 			}
 			n++
-			m, err := opt.variant(ctx, clip, d.Filter(setting), n)
+			m, err := opt.variant(ctx, ms, clip, d.Filter(setting), n)
 			if err != nil {
 				return best, err
 			}
@@ -295,7 +331,7 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 				break
 			}
 			n++
-			m, err := opt.variant(ctx, clip, d.Filter(mid), n)
+			m, err := opt.variant(ctx, ms, clip, d.Filter(mid), n)
 			if err != nil {
 				return best, err
 			}
@@ -352,12 +388,13 @@ func CheckMembers(ctx context.Context, choice DenoiseChoice, clips []string, opt
 		if err != nil {
 			return failed, err
 		}
-		refM, _, err := opt.Meter.Measure(ctx, clip, nil)
+		ms, err := openMeter(ctx, opt.Meter, clip)
 		if err == nil {
 			var m NoiseDetail
-			if m, err = opt.variant(ctx, clip, d.Filter(choice.Setting), 1000+i); err == nil && !opt.Criterion(refM, m) {
+			if m, err = opt.variant(ctx, ms, clip, d.Filter(choice.Setting), 1000+i); err == nil && !opt.Criterion(ms.Ref, m) {
 				failed = append(failed, whole)
 			}
+			ms.Close()
 		}
 		done()
 		if err != nil {
@@ -452,6 +489,62 @@ func (m PythonMeter) Measure(ctx context.Context, ref string, tests []string) (N
 		return NoiseDetail{}, nil, fmt.Errorf("measure %s: %w: %s", ref, err, strings.TrimSpace(stderr.String()))
 	}
 	return parseMeasure(string(out), len(tests))
+}
+
+// Open implements SessionMeter: one python process computes the reference's
+// flow, then measures each path written to its input.
+func (m PythonMeter) Open(ctx context.Context, ref string) (MeterSession, error) {
+	dir, err := os.MkdirTemp("", "mkvauto-measure-")
+	if err != nil {
+		return MeterSession{}, err
+	}
+	script := filepath.Join(dir, "denoise_measure.py")
+	if err := os.WriteFile(script, denoiseMeasureScript, 0o644); err != nil {
+		os.RemoveAll(dir)
+		return MeterSession{}, err
+	}
+	cmd := command(ctx, m.python(), "-I", script, "--serve", ref)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		os.RemoveAll(dir)
+		return MeterSession{}, err
+	}
+	outPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		os.RemoveAll(dir)
+		return MeterSession{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		os.RemoveAll(dir)
+		return MeterSession{}, err
+	}
+	rd := bufio.NewReader(outPipe)
+	closeAll := func() {
+		in.Close()
+		cmd.Wait()
+		os.RemoveAll(dir)
+	}
+	line := func() (NoiseDetail, error) {
+		l, err := rd.ReadString('\n')
+		if err != nil {
+			return NoiseDetail{}, fmt.Errorf("measure %s: %w: %s", ref, err, strings.TrimSpace(stderr.String()))
+		}
+		r, _, err := parseMeasure(l, 0)
+		return r, err
+	}
+	refM, err := line()
+	if err != nil {
+		closeAll()
+		return MeterSession{}, err
+	}
+	return MeterSession{Ref: refM, Close: closeAll, Test: func(ctx context.Context, path string) (NoiseDetail, error) {
+		if _, err := fmt.Fprintln(in, path); err != nil {
+			return NoiseDetail{}, fmt.Errorf("measure %s: %w: %s", path, err, strings.TrimSpace(stderr.String()))
+		}
+		return line()
+	}}, nil
 }
 
 func parseMeasure(out string, tests int) (NoiseDetail, []NoiseDetail, error) {

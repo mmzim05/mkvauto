@@ -68,7 +68,21 @@ def stats(fr, fm):
     return noise / max(count, 1), detail / max(count, 1), count / (len(fm) * fr.shape[1] * fr.shape[2])
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1] == "--serve":
+    # REF's flow once, then one TEST path per input line: one output line each
+    ref = frames(sys.argv[2])
+    if len(ref) < 2:
+        sys.exit("need at least 2 frames")
+    fm = masks(ref)
+    n, d, cov = stats(ref, fm)
+    print(f"{sys.argv[2]}\t{n:.6f}\t{d:.6f}\t{cov:.4f}", flush=True)
+    for line in sys.stdin:
+        path = line.strip()
+        if path:
+            t = frames(path)[:len(ref)]
+            n, d, _ = stats(t, fm)
+            print(f"{path}\t{n:.6f}\t{d:.6f}\t{cov:.4f}", flush=True)
+elif __name__ == "__main__":
     ref = frames(sys.argv[1])
     if len(ref) < 2:
         sys.exit("need at least 2 frames")
