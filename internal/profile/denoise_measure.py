@@ -53,7 +53,7 @@ def masks(src):
         g = dis.calc(src[t + 1], src[t], None)
         back = np.stack([warp(g[..., 0], f), warp(g[..., 1], f)], -1)
         ok = (np.linalg.norm(f + back, axis=-1) < 1.0) & (np.linalg.norm(f, axis=-1) < FAST)
-        out.append((f, ok))
+        out.append((f, ok, g))
     return out
 
 
@@ -71,7 +71,7 @@ def ghost(ref, test, fm):
     test - ref uncorrelated with that difference. Returns the share of the neighbour difference
     that leaked in (0 = none, 1 = the frame became the neighbour), over those pixels."""
     num = den = 0.0
-    for t, (f, ok) in enumerate(fm):
+    for t, (f, ok, _) in enumerate(fm):
         r = ref[t].astype(np.float32)
         res = test[t].astype(np.float32) - r
         for nb in (t + 1,):
@@ -84,8 +84,7 @@ def ghost(ref, test, fm):
                 den += (d * d).sum()
         if t > 0:
             n = ref[t - 1].astype(np.float32)
-            g = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(ref[t], ref[t - 1], None)
-            wn = warp(n, g)
+            wn = warp(n, fm[t - 1][2])
             sel = ok & (np.abs(n - r) > GHOST_MOVE) & (np.abs(wn - r) < GHOST_ALIGNED)
             if sel.any():
                 d = (n - r)[sel]
@@ -96,7 +95,7 @@ def ghost(ref, test, fm):
 
 def stats(fr, fm):
     noise = detail = count = 0.0
-    for t, (f, ok) in enumerate(fm):
+    for t, (f, ok, _) in enumerate(fm):
         a = band(fr[t])
         b = band(warp(fr[t + 1].astype(np.float32), f))
         noise += (((a - b) ** 2)[ok]).sum() / 2
