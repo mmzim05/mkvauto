@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/profile"
@@ -37,7 +38,7 @@ func runTune(args []string) error {
 	if *out == "" {
 		*out = filepath.Join(dir, "final.mkv")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	started := time.Now()
 	say := func(f string, a ...interface{}) {

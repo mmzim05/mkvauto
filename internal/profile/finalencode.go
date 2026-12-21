@@ -173,7 +173,10 @@ func EncodeChunks(ctx context.Context, s FinalSpec) ([]string, error) {
 				return
 			}
 			marker := paths[i] + ".done"
-			if _, err := os.Stat(marker); err != nil {
+			// the marker holds what the chunk was made with: a chunk of another
+			// CRF, filter or position is made again
+			made := fmt.Sprintf("crf %d filter %q first %d frames %d", s.CRF[c.Scene], s.Filter[c.Scene], c.First, c.Frames)
+			if b, err := os.ReadFile(marker); err != nil || string(b) != made {
 				crf, ok := s.CRF[c.Scene]
 				if !ok {
 					mu.Lock()
@@ -193,7 +196,7 @@ func EncodeChunks(ctx context.Context, s FinalSpec) ([]string, error) {
 					return
 				}
 				if err := os.Rename(part, paths[i]); err == nil {
-					err = os.WriteFile(marker, nil, 0o644)
+					err = os.WriteFile(marker, []byte(made), 0o644)
 				}
 			}
 			mu.Lock()

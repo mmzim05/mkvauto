@@ -74,9 +74,9 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	if _, err := parseGrainTable(res.FilmGrain); err != nil {
 		t.Errorf("film grain table: %v", err)
 	}
-	for _, f := range []string{"tuning.json", "reports/Tuning report.pdf", "denoised/scene-0001.mkv"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-			t.Errorf("%s: %v", f, err)
+	for _, f := range []string{"tuning.json", "reports/Tuning report.pdf", "ckpt-*/denoised/scene-0001.mkv"} {
+		if m, err := filepath.Glob(filepath.Join(dir, f)); err != nil || len(m) != 1 {
+			t.Errorf("%s: %v %v", f, m, err)
 		}
 	}
 	var saved TuningResult
@@ -199,5 +199,49 @@ func TestAMetricNobodyScoredIsOneWarningNotOneNotePerGroupAndPreset(t *testing.T
 	}
 	if n != 1 {
 		t.Fatalf("%d notes name xpsnr: %v", n, res.Notes)
+	}
+}
+
+func TestARestartRedoesNoFinishedUnitAndAChangedStampRedoesAll(t *testing.T) {
+	dir := t.TempDir()
+	var calls atomic.Int32
+	counting := func(stamp string) TuneDeps {
+		d := fakeDeps()
+		d.Stamp = stamp
+		d.Ask = func(context.Context, []PresetPlan) (string, error) { return "saver", nil }
+		dn, sw, gr, ap := d.Denoise, d.Sweep, d.Grain, d.Apply
+		d.Denoise = func(c context.Context, s string) (DenoiseChoice, error) { calls.Add(1); return dn(c, s) }
+		d.Sweep = func(c context.Context, g int, s []string) (GroupSweep, error) { calls.Add(1); return sw(c, g, s) }
+		d.Grain = func(c context.Context, a, b string) (SceneGrain, error) { calls.Add(1); return gr(c, a, b) }
+		d.Apply = func(c context.Context, ch DenoiseChoice, in, out string) error {
+			calls.Add(1)
+			return ap(c, ch, in, out)
+		}
+		return d
+	}
+	set := TuneSettings{Title: "Fake Film", Jobs: 2}
+	first, err := RunTuning(context.Background(), dir, set, counting("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := calls.Swap(0)
+	if made == 0 {
+		t.Fatal("the first run did nothing")
+	}
+	again, err := RunTuning(context.Background(), dir, set, counting("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Swap(0); n != 0 {
+		t.Errorf("a restart redid %d finished units", n)
+	}
+	if again.Chosen != first.Chosen || len(again.Decisions) != len(first.Decisions) {
+		t.Errorf("the restart gave another result: %v vs %v", again.Chosen, first.Chosen)
+	}
+	if _, err := RunTuning(context.Background(), dir, set, counting("b")); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Swap(0); n != made {
+		t.Errorf("a changed stamp redid %d units, want all %d", n, made)
 	}
 }

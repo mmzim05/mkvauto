@@ -2,9 +2,12 @@ package profile
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,10 +46,42 @@ type TuneSettings struct {
 // savedDenoise is one group's finished denoise search, kept so a restart
 // does not search it again.
 type savedDenoise struct {
+	Stamp   string        `json:"stamp"`
 	Leader  int           `json:"leader"`
 	Members int           `json:"members"` // scenes in the group
 	Choice  DenoiseChoice `json:"choice"`
 	Failed  []int         `json:"failed,omitempty"`
+}
+
+// savedGrain is one group's finished grain pass (its scenes' grain).
+type savedGrain struct {
+	Grains map[int]SceneGrain `json:"grains"`
+	Notes  []string           `json:"notes,omitempty"`
+}
+
+// runStamp names the settings and the groups with their denoise choices.
+func runStamp(stamp string, groups []PassGroup, choices map[int]DenoiseChoice) string {
+	h := sha256.New()
+	h.Write([]byte(stamp))
+	for _, g := range groups {
+		c := choices[g.ID]
+		fmt.Fprintf(h, "|%d:%v:%s:%g", g.ID, g.Scenes, c.Denoiser, c.Setting)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:10]
+}
+
+// readJSON loads a saved unit; false when it is not there or not whole.
+func readJSON(path string, v any) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && json.Unmarshal(b, v) == nil
+}
+
+// writeJSON saves a finished unit atomically; a failure only costs the
+// unit being done again after a restart.
+func writeJSON(path string, v any) {
+	if b, err := json.Marshal(v); err == nil {
+		fsutil.WriteFileAtomic(path, b, 0o644)
+	}
 }
 
 // forEach runs fn for 0..n-1 with up to jobs at a time. The first error
@@ -109,6 +144,10 @@ type TuneDeps struct {
 	Ask func(ctx context.Context, plans []PresetPlan) (string, error)
 	// Progress says which step runs.
 	Progress func(step string)
+	// Stamp names the settings and code the steps measure with. Finished
+	// units kept in the work folder are reused only when it is the same, so
+	// a changed setting or algorithm is never mixed with old results.
+	Stamp string
 }
 
 // SceneDecision is what the run decided for one scene.
@@ -179,7 +218,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		saved := filepath.Join(dir, "denoise-search", fmt.Sprintf("group-%d.json", grp.ID))
 		var memo savedDenoise
 		if b, err := os.ReadFile(saved); err == nil && json.Unmarshal(b, &memo) == nil &&
-			memo.Leader == leader.ID && memo.Members == len(grp.Scenes) {
+			memo.Stamp == deps.Stamp && memo.Leader == leader.ID && memo.Members == len(grp.Scenes) {
 			found[gi] = groupDenoise{choice: memo.Choice, failed: memo.Failed}
 		} else {
 			choice, err := deps.Denoise(ctx, abs(leader.Clip))
@@ -196,7 +235,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 					return fmt.Errorf("denoise members of group %d: %w", grp.ID, err)
 				}
 			}
-			if b, err := json.Marshal(savedDenoise{leader.ID, len(grp.Scenes), found[gi].choice, found[gi].failed}); err == nil {
+			if b, err := json.Marshal(savedDenoise{deps.Stamp, leader.ID, len(grp.Scenes), found[gi].choice, found[gi].failed}); err == nil {
 				if os.MkdirAll(filepath.Dir(saved), 0o755) == nil {
 					fsutil.WriteFileAtomic(saved, b, 0o644)
 				}
@@ -237,9 +276,11 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		}
 		choices[groups[gi].ID] = choice
 	}
-	// the denoised clips
+	// the denoised clips, and every later finished unit, are kept in a folder
+	// named by what they come from: this run's settings and denoise choices
+	ck := "ckpt-" + runStamp(deps.Stamp, groups, choices)
 	denoised := map[int]string{}
-	if err := os.MkdirAll(filepath.Join(dir, "denoised"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ck, "denoised"), 0o755); err != nil {
 		return nil, err
 	}
 	type applyJob struct{ id, group int }
@@ -247,7 +288,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	for _, grp := range groups {
 		for _, id := range grp.Scenes {
 			applies = append(applies, applyJob{id, grp.ID})
-			denoised[id] = filepath.Join("denoised", fmt.Sprintf("scene-%04d.mkv", id))
+			denoised[id] = filepath.Join(ck, "denoised", fmt.Sprintf("scene-%04d.mkv", id))
 		}
 	}
 	step("Denoised clips")
@@ -292,9 +333,14 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			for _, id := range grp.Scenes[:min(len(grp.Scenes), set.SweepClips)] {
 				clips = append(clips, abs(denoised[id]))
 			}
-			sw, err := deps.Sweep(ctx, grp.ID, clips)
-			if err != nil {
-				return fmt.Errorf("sweep group %d: %w", grp.ID, err)
+			var sw GroupSweep
+			saved := filepath.Join(dir, ck, fmt.Sprintf("sweep-%d.json", grp.ID))
+			if !readJSON(saved, &sw) {
+				var err error
+				if sw, err = deps.Sweep(ctx, grp.ID, clips); err != nil {
+					return fmt.Errorf("sweep group %d: %w", grp.ID, err)
+				}
+				writeJSON(saved, sw)
 			}
 			sweeps[gi] = sw
 			mu.Lock()
@@ -313,6 +359,16 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		return forEach(ctx, len(groups), set.Jobs, func(ctx context.Context, gi int) error {
 			grp := groups[gi]
 			leader := grp.Scenes[0]
+			var memo savedGrain
+			saved := filepath.Join(dir, ck, fmt.Sprintf("grain-%d.json", grp.ID))
+			if readJSON(saved, &memo) {
+				mu.Lock()
+				defer mu.Unlock()
+				maps.Copy(grains, memo.Grains)
+				res.Notes = append(res.Notes, memo.Notes...)
+				done++
+				return nil
+			}
 			sg, err := deps.Grain(ctx, abs(byID[leader].Clip), abs(denoised[leader]))
 			if err != nil {
 				return fmt.Errorf("grain group %d: %w", grp.ID, err)
@@ -345,6 +401,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 					notes = append(notes, fmt.Sprintf("scene %d has its own grain strength (group %d's did not fit)", id, grp.ID))
 				}
 			}
+			writeJSON(saved, savedGrain{Grains: own, Notes: notes})
 			mu.Lock()
 			defer mu.Unlock()
 			for id, g := range own {
@@ -683,6 +740,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		return g, err
 	}
 	return TuneDeps{
+		Stamp:    tuneStamp(o),
 		Progress: o.Progress,
 		Ask:      o.Ask,
 		Scenes: func(ctx context.Context, d string) (*ScenePass, error) {
@@ -804,3 +862,27 @@ func CheckSpots(duration float64) []float64 {
 // BytesText and TimeText are sizes and times for people (logs, dialogs).
 func BytesText(b float64) string      { return bytesText(b) }
 func TimeText(d time.Duration) string { return timeText(d) }
+
+// tuneStampVersion changes with an algorithm of the steps, so old finished
+// units are not reused.
+const tuneStampVersion = 1
+
+// tuneStamp names what the real steps measure with.
+func tuneStamp(o RealOptions) string {
+	d := o.Denoise
+	d.defaults()
+	names := ""
+	denoisers := o.Denoisers
+	if denoisers == nil {
+		denoisers = DefaultDenoisers
+	}
+	for _, dn := range denoisers {
+		names += fmt.Sprintf("%s(%s,%v);", dn.Name, dn.Filter(1.5), dn.Map)
+	}
+	return fmt.Sprintf("v%d|preset %d|crfs %v|metrics %+v|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain %+v|%v",
+		tuneStampVersion, o.Preset, o.CRFs, DefaultMetrics, DefaultDetailKept, d.StepShare, d.FineSteps,
+		d.MinGain, d.ExcerptFrames, names, struct {
+			L    bool
+			C, S float64
+		}{o.Grain.Lossless, o.Grain.CarrierCRF, o.Grain.Seconds}, o.NoClips)
+}
