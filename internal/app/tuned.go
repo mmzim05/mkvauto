@@ -84,6 +84,7 @@ func (a *App) encodeTuned(ctx context.Context, item *encode.QueueItem,
 		progressCh <- done * 100
 	}
 	// Tuning is the first 35% of the bar, the final encode the rest.
+	lastDone := 0.0
 	phase := map[string]float64{"Scenes": 0, "Denoise": 0.05, "Encoder sweeps": 0.15, "Grain": 0.25, "Presets": 0.32, "Report": 0.34}
 	res, err := profile.LoadTuning(dir)
 	if err != nil {
@@ -92,11 +93,17 @@ func (a *App) encodeTuned(ctx context.Context, item *encode.QueueItem,
 		if item.Extra {
 			set.ReportDir = ""
 		}
-		deps := profile.NewTuneDeps(profile.RealOptions{Src: item.SourcePath,
+		score := profile.NewScorer(ctx, func(msg string) { a.recordLog(logs.Warnf(source, "%s", msg)) })
+		deps := profile.NewTuneDeps(profile.RealOptions{Src: item.SourcePath, Score: score,
 			Grain: profile.GrainOptions{Lossless: true, Seconds: 4},
 			Ask:   a.askTunePreset(item.ID, title),
 			Progress: func(s string) {
-				step("Tuning: "+s, phase[s])
+				done, known := phase[s]
+				if !known { // a progress line inside a step: keep the bar
+					done = lastDone
+				}
+				lastDone = done
+				step("Tuning: "+s, done)
 				a.recordLog(logs.Infof(source, "Tuning: %s", s))
 			}})
 		if res, err = profile.RunTuning(ctx, dir, set, deps); err != nil {
@@ -119,6 +126,7 @@ func (a *App) encodeTuned(ctx context.Context, item *encode.QueueItem,
 	}
 	partial := encode.PartialPath(item.DestPath)
 	fd := profile.FinalDeps{Parallel: 2, CheckSpots: profile.CheckSpots(float64(frames) / fps),
+		Score: profile.NewScorer(ctx, func(msg string) { a.recordLog(logs.Warnf(source, "%s", msg)) }),
 		Progress: func(done, total int) {
 			if total > 0 {
 				step(fmt.Sprintf("Encoding scenes %d of %d", done, total), 0.35+0.65*float64(done)/float64(total))

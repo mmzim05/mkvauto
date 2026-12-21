@@ -43,23 +43,7 @@ func runTune(args []string) error {
 	say := func(f string, a ...interface{}) {
 		fmt.Printf("[%s] %s\n", time.Since(started).Round(time.Second), fmt.Sprintf(f, a...))
 	}
-	var cv *profile.CVVDP
-	c := profile.CVVDP{}
-	if n := os.Getenv("MKVAUTO_CVVDP_FRAMES"); n != "" {
-		fmt.Sscan(n, &c.MaxFrames)
-	}
-	if err := c.Check(ctx); err != nil {
-		say("ColorVideoVDP not scored: %v", err)
-	} else {
-		cv = &c
-	}
-	missing := map[string]bool{}
-	score := profile.FullScore(cv, func(m string, err error) {
-		if !missing[m] {
-			missing[m] = true
-			say("%s not scored: %v", m, err)
-		}
-	})
+	score := profile.NewScorer(ctx, func(msg string) { say("%s", msg) })
 	if *stage == "tune" || *stage == "all" {
 		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, DenoiseJobs: *jobs,
 			ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}

@@ -518,6 +518,33 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 	return result, nil
 }
 
+// NewScorer is the score the sweeps and the final check use: every metric
+// (VMAF, CAMBI, XPSNR, softness, detail loss) and ColorVideoVDP when python
+// has torch and pycvvdp (MKVAUTO_CVVDP_PYTHON, MKVAUTO_CVVDP_FRAMES). What
+// cannot be scored is said once through warn and left out of the fit.
+func NewScorer(ctx context.Context, warn func(msg string)) ScoreFunc {
+	var cv *CVVDP
+	c := CVVDP{}
+	if n := os.Getenv("MKVAUTO_CVVDP_FRAMES"); n != "" {
+		fmt.Sscan(n, &c.MaxFrames)
+	}
+	if err := c.Check(ctx); err != nil {
+		warn(fmt.Sprintf("ColorVideoVDP not scored: %v", err))
+	} else {
+		cv = &c
+	}
+	missing := map[string]bool{}
+	var mu sync.Mutex
+	return FullScore(cv, func(m string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !missing[m] {
+			missing[m] = true
+			warn(fmt.Sprintf("%s not scored: %v", m, err))
+		}
+	})
+}
+
 // RealOptions are the settings of the real steps (NewTuneDeps).
 type RealOptions struct {
 	Src       string
