@@ -403,3 +403,17 @@ First 24 frames of four 2 s cuts, SVT-AV1 preset 8 at CRF 18 to 48 by 6, against
   reason to score both with weights, not to pick one.
 - The 8.0 floor only ever binds on the Home Alone 2 cut here. Not judged by eye; the floors stay provisional.
 - XPSNR was not read (regex on ffmpeg's output matched nothing); not part of this table.
+
+## 2026-12-20 ColorVideoVDP against the flow measure on the denoise variants (#123, #125)
+
+gandalf (GPU), four 2 s cuts (Home Alone 2 at 20 s and 70 s, Taken at 20 s and 70 s), ten variants each, JOD of the
+variant against the noisy lossless cut, next to the flow-aligned noise removed / detail kept of the same pair:
+
+- JOD follows detail kept (Spearman 0.87, 0.82, 0.78, 0.92 per cut; 0.81 over the 40 variants) and falls as noise
+  removed rises (-0.90, -0.89, -0.75, -0.93): CVVDP judges against the noisy original, so removing noise costs JOD
+  by itself. As a "this denoise is too strong" criterion it is blunter than detail kept.
+- Every variant with detail kept >= 0.85 has JOD >= 9.04 (25 of 25); of the 15 with detail kept < 0.85, JOD is
+  up to 9.81. A JOD floor therefore cannot reproduce the detail rule; at 9.0 it vetoes nothing the detail rule lets
+  through. It only bites on the strongest settings (nlmeans 4 on Home Alone 2: 7.62 and 8.23; fftdnoiz 8: 8.82).
+- Decision: the denoise criterion stays detail kept >= 0.85 (provisional). CVVDP is kept as a veto in the encoder
+  weighting (#126), not the denoise search. No by-eye check done; the 0.85 is unproved.
