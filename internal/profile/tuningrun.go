@@ -898,7 +898,7 @@ func TimeText(d time.Duration) string { return timeText(d) }
 
 // tuneStampVersion changes with an algorithm of the steps, so old finished
 // units are not reused.
-const tuneStampVersion = 2
+const tuneStampVersion = 3
 
 // tuneStamp names what the real steps measure with.
 func tuneStamp(o RealOptions) string {

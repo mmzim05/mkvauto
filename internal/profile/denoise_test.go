@@ -194,3 +194,22 @@ func TestTheSmallestEncodeWinsAmongCandidatesThatKeepTheDetail(t *testing.T) {
 		t.Errorf("want the smaller encode: %+v", choice)
 	}
 }
+
+func TestGhostingFailsTheDefaultCriterionAndTheFifthColumnIsRead(t *testing.T) {
+	ref, tests, err := parseMeasure("r\t1\t2\t0.9\t0\nt\t0.5\t1.95\t0.9\t0.14\n", 1)
+	if err != nil || tests[0].Ghost != 0.14 {
+		t.Fatalf("%v %+v", err, tests)
+	}
+	o := DenoiseOptions{}
+	o.defaults()
+	if o.Criterion(ref, tests[0]) {
+		t.Error("a ghosting clip must fail even when it keeps the detail")
+	}
+	tests[0].Ghost = 0.02
+	if !o.Criterion(ref, tests[0]) {
+		t.Error("a clean clip that keeps the detail must pass")
+	}
+	if _, _, err := parseMeasure("r\t1\t2\t0.9\n", 0); err != nil {
+		t.Error("the old four-column line still reads")
+	}
+}

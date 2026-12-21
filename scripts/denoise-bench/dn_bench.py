@@ -3,9 +3,9 @@ flow-aligned detail (rough steps up, then 3 bisections), its noise removed, time
 quick fixed-CRF encode of the denoised excerpt. One json per group in ~/mkvauto-dev/ai/bench/.
 usage: dn_bench.py WORKERS [group ids...]"""
 import sys, os, json, subprocess, time, shutil, multiprocessing as mp
-H=os.path.expanduser('~/mkvauto-dev'); AI=H+'/ai'; PY=H+'/venv/bin/python'; OUT=AI+'/bench'
+H=os.path.expanduser('~/mkvauto-dev'); AI=H+'/ai'; PY=H+'/venv/bin/python'; OUT=AI+'/bench2'   # bench/ is the run without the ghosting check, kept
 env=dict(os.environ, PATH=H+'/bin/ffmpeg:'+os.environ['PATH'])
-KEPT=95.0
+KEPT=95.0; MAXGHOST=0.08
 VKF='vulkan'; 
 def f_hq(s): return ('ff',f'hqdn3d={s:g}:{0.75*s:g}:{1.5*s:g}:{1.5*s:g}')
 def f_fft(s): return ('ff',f'fftdnoiz=sigma={s:g}')
@@ -54,7 +54,7 @@ def group(args):
         builder=ALGOS[name][0]; kind,arg=builder(s); o=f'{w}/v.mkv'; t=time.time()
         make(kind,arg,ex,o); td=time.time()-t
         p.stdin.write(o+'\n'); p.stdin.flush(); l=p.stdout.readline().split('\t')
-        return round((1-float(l[1])/rn)*100,1), round(float(l[2])/rd*100,1), td
+        return round((1-float(l[1])/rn)*100,1), round(float(l[2])/rd*100,1), td, float(l[4])
     for name in todo:
         builder,lo,hi,dev=ALGOS[name]; t0=time.time(); pts=[]
         try:
@@ -63,14 +63,14 @@ def group(args):
             grid=[lo*(hi/lo)**(i/4) for i in range(5)]
             ok=None; fail=None
             for s in grid:
-                r,k,td=variant(name,s); pts.append((s,r,k,td))
-                if k>=KEPT: ok=(s,r,k)
+                r,k,td,gh=variant(name,s); pts.append((s,r,k,td))
+                if k>=KEPT and gh<=MAXGHOST: ok=(s,r,k)
                 else: fail=s; break
             if ok and fail:
                 a,b=ok[0],fail
                 for _ in range(3):
-                    m=(a+b)/2; r,k,td=variant(name,m); pts.append((m,r,k,td))
-                    if k>=KEPT: a=m; ok=(m,r,k)
+                    m=(a+b)/2; r,k,td,gh=variant(name,m); pts.append((m,r,k,td))
+                    if k>=KEPT and gh<=MAXGHOST: a=m; ok=(m,r,k)
                     else: b=m
             total=time.time()-t0
             if ok:

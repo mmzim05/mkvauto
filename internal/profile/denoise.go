@@ -31,6 +31,10 @@ var denoiseMeasureScript []byte
 // pixels the flow mask kept.
 type NoiseDetail struct {
 	Noise, Detail, Coverage float64
+	// Ghost is how far the frames were pulled toward their unaligned
+	// neighbours: trails and doubled edges from temporal denoising
+	// (0: none; see ghost() in denoise_measure.py). 0 for the reference.
+	Ghost float64
 }
 
 // NoiseMeter measures a reference clip and variants of it against that
@@ -85,6 +89,28 @@ type Criterion func(ref, test NoiseDetail) bool
 func DetailKept(min float64) Criterion {
 	return func(ref, test NoiseDetail) bool {
 		return ref.Detail <= 0 || test.Detail/ref.Detail >= min
+	}
+}
+
+// DefaultMaxGhost is the most ghosting a denoised clip may show. On Home Alone
+// 2 (#125): the clip whose moving text was smeared into trails measured .14,
+// spatial and motion-compensated denoisers .00 to .04.
+const DefaultMaxGhost = 0.08
+
+// NoGhost accepts a clip whose ghosting is at most max.
+func NoGhost(max float64) Criterion {
+	return func(_, test NoiseDetail) bool { return test.Ghost <= max }
+}
+
+// Both accepts what every criterion accepts.
+func Both(cs ...Criterion) Criterion {
+	return func(ref, test NoiseDetail) bool {
+		for _, c := range cs {
+			if !c(ref, test) {
+				return false
+			}
+		}
+		return true
 	}
 }
 
@@ -284,7 +310,7 @@ func quickSize(ctx context.Context, clip string) (int64, error) {
 
 func (o *DenoiseOptions) defaults() {
 	if o.Criterion == nil {
-		o.Criterion = DetailKept(DefaultDetailKept)
+		o.Criterion = Both(DetailKept(DefaultDetailKept), NoGhost(DefaultMaxGhost))
 	}
 	if o.Denoisers == nil {
 		o.Denoisers = DefaultDenoisers
@@ -673,7 +699,7 @@ func parseMeasure(out string, tests int) (NoiseDetail, []NoiseDetail, error) {
 	var rows []NoiseDetail
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 4 {
+		if len(f) != 4 && len(f) != 5 {
 			return NoiseDetail{}, nil, fmt.Errorf("measure output %q", line)
 		}
 		var r NoiseDetail
@@ -682,6 +708,9 @@ func parseMeasure(out string, tests int) (NoiseDetail, []NoiseDetail, error) {
 			if r.Detail, err = strconv.ParseFloat(f[2], 64); err == nil {
 				r.Coverage, err = strconv.ParseFloat(f[3], 64)
 			}
+		}
+		if err == nil && len(f) == 5 {
+			r.Ghost, err = strconv.ParseFloat(f[4], 64)
 		}
 		if err != nil {
 			return NoiseDetail{}, nil, fmt.Errorf("measure output %q: %w", line, err)
