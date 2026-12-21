@@ -184,6 +184,14 @@ func (a *App) Startup(ctx context.Context, emitFn func(string, interface{})) err
 	if err := a.queue.LoadState(); err != nil {
 		return fmt.Errorf("failed to load queue state: %w", err)
 	}
+	// Items an older version queued for its settings selector.
+	a.queue.Retarget(func(item *encode.QueueItem) (string, string, bool) {
+		if !item.Extra && a.useTuned() {
+			return "", "Tuned", true
+		}
+		file := a.presetFor(item.DiscType)
+		return file, strings.TrimSuffix(file, ".json"), false
+	})
 	a.logSystemProblems()
 
 	logFile, err := openSessionLog(dir)

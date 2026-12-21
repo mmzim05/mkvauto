@@ -81,3 +81,24 @@ func TestAnEncodingExtraHoldsBackTheRenameAndTheRemoval(t *testing.T) {
 		t.Error("the film's item went with the extras")
 	}
 }
+
+func TestRetargetChangesOnlyWaitingItemsWithNoChoice(t *testing.T) {
+	q := NewQueue(filepath.Join(t.TempDir(), "queue.json"))
+	q.Add(&QueueItem{ID: "auto", Status: StatusQueued})
+	q.Add(&QueueItem{ID: "preset", Status: StatusQueued, PresetFile: "x.json"})
+	q.Add(&QueueItem{ID: "tuned", Status: StatusQueued, Tuned: true})
+	q.Add(&QueueItem{ID: "done", Status: StatusComplete})
+	n := q.Retarget(func(*QueueItem) (string, string, bool) { return "", "Tuned", true })
+	if n != 1 {
+		t.Fatalf("changed %d items, want 1", n)
+	}
+	if got, _ := q.Get("auto"); !got.Tuned || got.PresetLabel != "Tuned" {
+		t.Errorf("auto item = %+v", got)
+	}
+	if got, _ := q.Get("preset"); got.Tuned || got.PresetFile != "x.json" {
+		t.Errorf("preset item changed: %+v", got)
+	}
+	if got, _ := q.Get("done"); got.Tuned {
+		t.Errorf("finished item changed: %+v", got)
+	}
+}

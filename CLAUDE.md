@@ -60,9 +60,9 @@ internal/fsutil/          Small file helpers (atomic write)
 internal/library/         Jellyfin movie library on disk (layout, listing, renames)
 internal/worker/          `mkvauto worker`: takes encode jobs from a main server
 workercmd.go              Flags/env (`MKVAUTO_WORKER_*`) for worker mode
-internal/profile/         Movie inspection (ffprobe/ffmpeg), grain measuring/matching, grain tables + rules that pick encoder settings
+internal/profile/         Movie inspection (ffprobe/ffmpeg), the tuner (scenes, denoise, encoder sweeps, grain tables, report, final encode)
 internal/tools/           Helper programs embedded in the binary (grav1synth); pinned downloads (Fetch)
-analyzecmd.go             `mkvauto analyze FILE...`: show the classification and chosen settings
+tunecmd.go                `mkvauto tune SRC DIR`: tune and encode one film outside the queue
 internal/setup/system.go  Startup checks (programs, sg module, drive access) and one-click fixes (pkexec)
 internal/ui/              API: methods bound to the frontend (window.go.ui.API)
 internal/rescue/          Recovery of a damaged disc: ddrescue image, damage finder, segment rips, join, gap report
@@ -93,7 +93,6 @@ scripts/release.sh        Builds and publishes a release (gh)
 | `~/.mkvauto/jobs/<kind>-<ref>.json` | The job registry (`detach.Registry`): one record per detached process (`encode`, `upload`, `recovery`) so the next session follows it; the kind keeps what it needs in `data`. Older versions kept `encoding.json` and `upload.json`; they are imported at start |
 | `~/.mkvauto/upload-plan.json`, `upload-progress.json`, `upload.log`, `upload.exit` | The running upload: plan, progress, output, exit code |
 | `<worker dir>/worker.json` | On a worker: its server, token and current job |
-| `<clips_dir>/<film>.mkv`, `.json` | The encoder test clips of each film and their manifest (`clips_dir` in settings.json, default `~/.local/share/mkvauto/clips`, `<repo>/testclips/` on the development machine, git-ignored) |
 | `~/.MakeMKV/settings.conf` | MakeMKV license key (never in config.yaml) |
 
 ## Key Design Constraints
@@ -104,11 +103,11 @@ The long design notes live in `docs/`; read the file for the area you change:
 - `docs/recovery.md`: ddrescue, damage finder, segment rips, join, reports.
 - `docs/workers.md`: the worker API, leases, updates, per-worker settings, machine stats.
 - `docs/target-drive.md`: sending to the target drive, network folders, movie tasks, listing.
-- `docs/profile.md`: how encoder settings are chosen: samples, grain, subtitles, OCR.
+- `docs/profile.md`: how encoder settings are chosen: the tuned pipeline (scenes, denoise, sweeps, grain, final encode).
 
 - **`interactionMu`** — serializes all UI prompts (title selection, already-ripped, TMDB movie/artwork) across concurrent drives; every prompt goes through `askUser` and times out to a safe default.
 - **One card per title, queued when the disc is done** (#98): while a disc rips (film and extras) the title lives on the drive's card only; nothing is queued for detection or encoding until the whole disc's rip is over (`discRip.queueFiled`, from the library, so a rip an earlier session started is queued by the one that finishes it, and a failed or cancelled extra still queues what was filed). `GetRippedMovies` flags a movie of a disc still ripping (`Movie.Ripping`) and the page hides it, and hides any queue item of a title a busy drive shows (`boardEntries`); `rip:complete` resets the drive card at once, so the card moves from the drive to the queue. A crash mid-disc leaves the filed film unqueued: **Scan for missing** queues it.
-- **No transcode question:** every rip is queued for encoding (with the disc type's preset, or the profile selector when none is set). Whether it encodes right away is per worker: **Auto encode** on a worker card (`WorkerSettings.AutoEncode`, stored inverted as `hub.Worker.Manual`) lets it take queued jobs by itself; off, it finishes its job and `Claim` returns 204 (the local encoder checks `encode.Worker.TakeJobs`). The Workers panel button sets all (`SetAutoEncodeAll`). The Ripped card's **Encode** (`EncodeRip`) queues older rips; its badge reads **Encoded** once the encode exists. **Edit** (`SetRipMovie`) names an earlier rip after a TMDB movie: renames its folder/files, saves artwork, and moves its queue items (`Queue.Relocate`). Changing a disc's movie before its rip lands removes the artwork-only folder of the earlier choice (`Library.RemoveArtworkOnly`, also when the lookup finishes after the edit).
+- **No transcode question:** every rip is queued for encoding (films by the tuned pipeline, extras with the disc type's preset). Whether it encodes right away is per worker: **Auto encode** on a worker card (`WorkerSettings.AutoEncode`, stored inverted as `hub.Worker.Manual`) lets it take queued jobs by itself; off, it finishes its job and `Claim` returns 204 (the local encoder checks `encode.Worker.TakeJobs`). The Workers panel button sets all (`SetAutoEncodeAll`). The Ripped card's **Encode** (`EncodeRip`) queues older rips; its badge reads **Encoded** once the encode exists. **Edit** (`SetRipMovie`) names an earlier rip after a TMDB movie: renames its folder/files, saves artwork, and moves its queue items (`Queue.Relocate`). Changing a disc's movie before its rip lands removes the artwork-only folder of the earlier choice (`Library.RemoveArtworkOnly`, also when the lookup finishes after the edit).
 - **Problem report** (`internal/report`, `App.CreateReport`, `internal/app/problem.go`, `frontend/js/report.js`): the header's **Report a problem** button and the flag icon on a failed drive, encode or recovery card and on ripped movie cards collect one Markdown file in `~/.mkvauto/reports/` (also `latest.md`): versions of the program and its tools, setup checks, settings, drives, queue, workers, tasks, recoveries, detached jobs, then what belongs to the card (its log, the encoder's own output, the movie folder's listing and notes, ffprobe of the raw and the encode, the recovery's plan, progress and report) and the logs (the warnings and errors of every session, stderr, this and the last session's log). Secrets (TMDB key, webhook, ntfy URL, vision key, MakeMKV key, tokens, URL logins) are removed by `report.Redact`. Nothing is sent: the user tells Claude "read the latest report".
 - **Logs:** every entry is a `logs.Entry` (`internal/logs`: time, source, level, message); the source is a drive (`/dev/srN`) or `encode:<item id>`. `logStore` (`internal/app/logs.go`) keeps them per source for the card log popups (`GetLogs`, which the page filters by level), the file log gets `[source] message` lines, and each movie folder gets its rip log as `.mkvauto.log` (`GetMovieLog`).
 - **Edit while ripping:** `driveRip` (`internal/app/driverip.go`) holds the disc's movie; a user edit cancels the TMDB lookup's questions and wins over its result; after the rip reaches the library it renames the folder instead.
@@ -137,14 +136,14 @@ See `example.config.txt` for full reference. Key fields:
 - `handbrake.{bluray,dvd,uhd4k}.subtitle_languages` — set together by the Settings **Subtitle language** dropdown (one language or All; a list set in the file shows as its own choice); audio languages stay per disc type
 - `handbrake.threads` — core limit for HandBrake, applied with `taskset` (0 = all)
 - `handbrake.adaptive` — encodes and detections at idle CPU/I/O priority (default true)
-- `handbrake.auto_profile`, `handbrake.encoder_preset`, `handbrake.no_local_encode`, `worker_listen` — see the sections above
+- `handbrake.tune_preset`, `handbrake.tune_parallel`, `handbrake.no_local_encode`, `worker_listen` — see the sections above
 - `web_listen` — web UI address (default `127.0.0.1:8080`: the page has no login, so only this computer; `MKVAUTO_LISTEN` wins; `tailscale serve --bg 8080` shows it on the tailnet; `:8080` opens it to the network). The desktop build serves it too (same `App`, events fan out to the window and the SSE hub; `off` = window only), so the window and every browser share one app, queue and worker list. Prompts emit `prompt:expired` once answered so the other UIs close them
 - `thresholds.movie_min_minutes` / `episode_min_minutes` — title auto-selection cutoffs
 - `discord_webhook` / `ntfy_url` — optional notifications
 
 ## Dependencies
 
-External binaries required at runtime: `makemkvcon`, `HandBrakeCLI`, `ffmpeg`/`ffprobe` (the profile selector; without them the settings fall back to the disc type). MakeMKV also needs the `sg` kernel module (the window offers to load it and make it permanent).
+External binaries required at runtime: `makemkvcon`, `HandBrakeCLI`, `ffmpeg`/`ffprobe`, `SvtAv1EncApp`, `grav1synth` and Python with OpenCV/numpy (the tuned encode; without them it fails with the missing tools named). MakeMKV also needs the `sg` kernel module (the window offers to load it and make it permanent).
 
 Go deps (key): `wailsapp/wails/v2`, `spf13/viper`, `google/uuid`.
 

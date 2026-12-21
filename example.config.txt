@@ -70,10 +70,6 @@ handbrake:
   binary_path: "HandBrakeCLI"
   presets_dir: "/path/to/presets"  # Directory containing HandBrake preset JSON files
   threads: 0                       # CPU cores HandBrake may use (0 = all, e.g. 8 pins it to cores 0-7)
-  # auto_profile: true             # Pick encoder settings per movie by inspecting it
-                                   # (also used for any disc type with no preset set)
-  # encoder_preset: "4"            # Override the SVT-AV1 speed the profile picks (0 slowest, 13 fastest)
-  # tune_pipeline: true            # Encode films scene by scene with their own denoise, CRF and grain (#128); false = selector + HandBrake
   # tune_preset: "balanced"        # quality, balanced, saver, or ask (asked after tuning)
   # tune_parallel: false           # Tune the grain at the same time as the encoder sweeps
   # tune_dir: "/path/to/tune"      # Work folders of the tuned pipeline (default ~/.local/share/mkvauto/tune)

@@ -782,3 +782,24 @@ func (q *Queue) SetHeld(id string, held bool) error {
 	}
 	return fmt.Errorf("no queue item %s", id)
 }
+
+// Retarget gives each waiting item that has neither a preset file nor the
+// tuned pipeline (an item of the old settings selector, which an earlier
+// version queued as "Auto") the choice pick makes for it. It returns how
+// many items it changed.
+func (q *Queue) Retarget(pick func(*QueueItem) (presetFile, label string, tuned bool)) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	changed := 0
+	for _, item := range q.items {
+		if item.Status != StatusQueued || item.PresetFile != "" || item.Tuned {
+			continue
+		}
+		item.PresetFile, item.PresetLabel, item.Tuned = pick(item)
+		changed++
+	}
+	if changed > 0 {
+		q.persistence.Save(q.items)
+	}
+	return changed
+}
