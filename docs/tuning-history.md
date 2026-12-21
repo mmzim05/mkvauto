@@ -1,7 +1,7 @@
 # Encoder tuning history
 
 > Since #129 the selector, `MatchDetail`, the knowledge ledger and `mkvauto clips`/`analyze` named in older entries
-> are removed; their code is in git history (before commit 648b4e8).
+> are removed; their code is in git history (before commit 0696027).
 
 Append-only: each tuning experiment is one dated entry (what changed, why, the
 numbers before and after, the frames looked at, the verdict, the ledger
