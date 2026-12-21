@@ -25,6 +25,7 @@ var subcommands = []subcommand{
 	{"analyze", "Analyze", 1, runAnalyze},
 	{"scenes", "Scenes", 2, runScenes},
 	{"sweep", "Sweep", 2, runSweep},
+	{"tune", "Tune", 2, runTune},
 }
 
 // runSubcommand runs the subcommand args names and reports whether there
