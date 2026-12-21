@@ -787,6 +787,9 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 				return DenoiseChoice{}, err
 			}
 			defer os.RemoveAll(opt.WorkDir)
+			if opt.Size == nil && opt.Meter != nil && o.Denoise.Denoise == nil {
+				opt.Size = quickSize // the winner is the smallest encode, not the strongest denoise
+			}
 			return TuneDenoise(ctx, clip, opt)
 		},
 		Members: func(ctx context.Context, c DenoiseChoice, clips []string) ([]int, error) {
@@ -895,7 +898,7 @@ func TimeText(d time.Duration) string { return timeText(d) }
 
 // tuneStampVersion changes with an algorithm of the steps, so old finished
 // units are not reused.
-const tuneStampVersion = 1
+const tuneStampVersion = 2
 
 // tuneStamp names what the real steps measure with.
 func tuneStamp(o RealOptions) string {

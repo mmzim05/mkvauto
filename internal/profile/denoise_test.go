@@ -170,3 +170,27 @@ func TestHwFilterSplitsTheDeviceFromTheGraph(t *testing.T) {
 		t.Error("a stored choice naming the Vulkan denoiser must resolve")
 	}
 }
+
+func TestTheSmallestEncodeWinsAmongCandidatesThatKeepTheDetail(t *testing.T) {
+	o := fakeOptions(t, fakeMeter{noise: 10, detail: 4})
+	o.Denoisers = append(o.Denoisers, Denoiser{Name: "small", Max: 12,
+		Filter: func(s float64) string { return "small:sigma=" + g(s) },
+		Map:    StrengthMap{{0, 0}, {3, 0.63}, {12, 0.98}}})
+	o.Size = func(_ context.Context, clip string) (int64, error) {
+		b, err := os.ReadFile(clip)
+		switch {
+		case err != nil:
+			return 1000, nil // the undenoised clip
+		case strings.HasPrefix(string(b), "small:"):
+			return 500, nil
+		}
+		return 800, nil
+	}
+	choice, err := TuneDenoise(context.Background(), "clip.mkv", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choice.Denoiser != "small" || math.Abs(choice.SizeRatio-0.5) > 1e-9 {
+		t.Errorf("want the smaller encode: %+v", choice)
+	}
+}

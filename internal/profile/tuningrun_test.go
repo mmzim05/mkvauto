@@ -153,7 +153,7 @@ func TestTuningRunEndToEndOnARealFilm(t *testing.T) {
 	deps := NewTuneDeps(RealOptions{Src: film,
 		Meter:     PythonMeter{Python: os.Getenv("MKVAUTO_TEST_PYTHON")},
 		Denoise:   DenoiseOptions{StepShare: 0.25, FineSteps: 2},
-		Denoisers: DefaultDenoisers[:2], // hqdn3d and fftdnoiz: nlmeans is too slow for a test
+		Denoisers: []Denoiser{DefaultDenoisers[0], FFTDenoiser}, // hqdn3d and fftdnoiz: nlmeans is too slow for a test
 		Grain:     GrainOptions{Lossless: true, Seconds: 4},
 		CRFs:      []float64{24, 32, 40},
 		Progress:  func(s string) { t.Log("step:", s) }})
@@ -166,7 +166,7 @@ func TestTuningRunEndToEndOnARealFilm(t *testing.T) {
 		t.Logf("%s: %s, %s %s", pl.Name, bytesText(pl.EstBytes), hoursMinutes(pl.EstTime), pl.Warning)
 	}
 	out := filepath.Join(dir, "final.mkv")
-	fr, err := RunFinal(ctx, film, dir, out, a.FPS, frames, res, DefaultDenoisers[:2],
+	fr, err := RunFinal(ctx, film, dir, out, a.FPS, frames, res, []Denoiser{DefaultDenoisers[0], FFTDenoiser},
 		FinalDeps{Parallel: 2, CheckSpots: []float64{2, a.Duration / 2}, Encode: SvtAv1App("", 8, nil)})
 	if err != nil {
 		t.Fatal(err)

@@ -157,15 +157,19 @@ var DefaultDenoisers = []Denoiser{
 	{Name: "hqdn3d", Max: 16,
 		Filter: func(s float64) string { return fmt.Sprintf("hqdn3d=%s:%s:%s:%s", g(s), g(0.75*s), g(1.5*s), g(1.5*s)) },
 		Map:    StrengthMap{{0, 0}, {1.5, 0.04}, {2, 0.10}, {3, 0.23}, {4, 0.36}, {5, 0.48}, {6, 0.57}, {8, 0.66}, {10, 0.73}, {12, 0.79}, {16, 0.85}}},
-	{Name: "fftdnoiz", Max: 16,
-		Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
-		Map:    StrengthMap{{0, 0}, {1, 0.37}, {1.5, 0.45}, {2, 0.50}, {3, 0.58}, {4, 0.66}, {5, 0.72}, {6, 0.75}, {8, 0.77}, {10, 0.80}, {12, 0.83}, {16, 0.86}}},
 	{Name: "nlmeans", Min: 1, Max: 8,
 		// patch 5 and research 7 (the default 7 and 15): about 4.5 times faster
 		// and nlmeans costs 99% of a group's search time otherwise (#123).
 		Filter: func(s float64) string { return "nlmeans=s=" + g(s) + ":p=5:r=7" },
 		Map:    StrengthMap{{1, 0.02}, {1.5, 0.14}, {2, 0.44}, {2.5, 0.67}, {3, 0.76}, {3.5, 0.83}, {4, 0.88}, {5, 0.92}, {6, 0.94}, {8, 0.95}}},
 }
+
+// FFTDenoiser (fftdnoiz) is cut from the search: on the Home Alone 2 benchmark
+// (#125) it never gave the smallest encode of a group. Kept so a stored choice
+// naming it still resolves (AllDenoisers).
+var FFTDenoiser = Denoiser{Name: "fftdnoiz", Max: 16,
+	Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
+	Map:    StrengthMap{{0, 0}, {1, 0.37}, {1.5, 0.45}, {2, 0.50}, {3, 0.58}, {4, 0.66}, {5, 0.72}, {6, 0.75}, {8, 0.77}, {10, 0.80}, {12, 0.83}, {16, 0.86}}}
 
 // VulkanDenoiser is nlmeans on the GPU (ffmpeg's nlmeans_vulkan, default patch
 // and research sizes: on the GPU the full-size search costs about what the
@@ -180,7 +184,7 @@ var VulkanDenoiser = Denoiser{Name: "nlmeans_vulkan", Min: 1, Max: 8,
 // AllDenoisers is every denoiser a stored choice may name (the final encode
 // looks the choice up here), GPU or not.
 func AllDenoisers() []Denoiser {
-	return append(append([]Denoiser(nil), DefaultDenoisers...), VulkanDenoiser)
+	return append(append([]Denoiser(nil), DefaultDenoisers...), VulkanDenoiser, FFTDenoiser)
 }
 
 // hwVulkan starts a filter that needs ffmpeg's Vulkan device.
@@ -222,7 +226,7 @@ func GPUDenoise(ctx context.Context) (ok bool, why string) {
 // denoised clips and the final encode then all use that one implementation).
 func ActiveDenoisers(ctx context.Context) []Denoiser {
 	if ok, _ := GPUDenoise(ctx); ok {
-		return []Denoiser{DefaultDenoisers[0], DefaultDenoisers[1], VulkanDenoiser}
+		return []Denoiser{DefaultDenoisers[0], VulkanDenoiser}
 	}
 	return DefaultDenoisers
 }
@@ -233,7 +237,10 @@ type DenoiseChoice struct {
 	Setting  float64 `json:"setting"`
 	Strength float64 `json:"strength"` // share of noise removed, 0..100
 	Detail   float64 `json:"detail"`   // detail kept, 0..1
-	Reason   string  `json:"reason"`
+	// SizeRatio is the quick fixed-CRF encode of the denoised excerpt over the
+	// same encode of the undenoised one (0: not measured).
+	SizeRatio float64 `json:"size_ratio,omitempty"`
+	Reason    string  `json:"reason"`
 	// Series are the variants measured, per denoiser, for the report.
 	Series []DenoiseSeries `json:"series,omitempty"`
 }
@@ -253,6 +260,26 @@ type DenoiseOptions struct {
 	// variants per group, so the whole clip cost ~20 min a group (#123).
 	ExcerptFrames int
 	MinGain       float64 // least share removed worth a denoise, default 0.10
+	// Size encodes a clip quickly at a fixed CRF and returns the file size
+	// (nil: the pick is the strongest denoise). With it, the winner among the
+	// candidates that keep the detail is the one with the smallest encode:
+	// the goal is size at kept detail, not the amount of noise removed.
+	Size func(ctx context.Context, clip string) (int64, error)
+}
+
+// quickSize is DenoiseOptions.Size by SVT-AV1 at CRF 30, preset 10, 10-bit.
+func quickSize(ctx context.Context, clip string) (int64, error) {
+	out := clip + ".size.ivf"
+	defer os.Remove(out)
+	if b, err := run(ctx, clipTimeout, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", clip, "-map", "0:v:0", "-an",
+		"-pix_fmt", "yuv420p10le", "-c:v", "libsvtav1", "-crf", "30", "-preset", "10", out); err != nil {
+		return 0, fmt.Errorf("size test: %w: %s", err, strings.TrimSpace(string(b)))
+	}
+	st, err := os.Stat(out)
+	if err != nil {
+		return 0, err
+	}
+	return st.Size(), nil
 }
 
 func (o *DenoiseOptions) defaults() {
@@ -358,6 +385,13 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 	best := DenoiseChoice{Reason: fmt.Sprintf("no denoiser removed %.0f%% of the noise without losing detail", opt.MinGain*100)}
 	n := 0
 	var all []DenoiseSeries
+	var rawSize int64
+	if opt.Size != nil {
+		if rawSize, err = opt.Size(ctx, clip); err != nil || rawSize <= 0 {
+			opt.Size = nil // no size test on this machine: fall back to the strongest denoise
+		}
+	}
+	bestSize := 0.0
 	for _, d := range opt.Denoisers {
 		series := DenoiseSeries{Denoiser: d.Name}
 		var lastPoint *DenoisePoint
@@ -406,11 +440,36 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 		}
 		series.Chosen = lastPoint
 		all = append(all, series)
-		if lastShare >= opt.MinGain && lastShare*100 > best.Strength {
-			best = DenoiseChoice{Denoiser: d.Name, Setting: lastOK, Strength: lastShare * 100,
-				Detail: lastDetail,
-				Reason: fmt.Sprintf("%s %s removes %.0f%% of the noise and keeps %.0f%% of the detail",
-					d.Name, g(lastOK), lastShare*100, lastDetail*100)}
+		if lastShare < opt.MinGain {
+			continue
+		}
+		cand := DenoiseChoice{Denoiser: d.Name, Setting: lastOK, Strength: lastShare * 100, Detail: lastDetail}
+		if opt.Size == nil {
+			if lastShare*100 > best.Strength {
+				cand.Reason = fmt.Sprintf("%s %s removes %.0f%% of the noise and keeps %.0f%% of the detail",
+					d.Name, g(lastOK), lastShare*100, lastDetail*100)
+				best = cand
+			}
+			continue
+		}
+		out := filepath.Join(opt.WorkDir, "size-variant.mkv")
+		sz, err := func() (int64, error) {
+			defer os.Remove(out)
+			if err := opt.Denoise(ctx, clip, out, d.Filter(lastOK)); err != nil {
+				return 0, err
+			}
+			return opt.Size(ctx, out)
+		}()
+		if err != nil || sz <= 0 {
+			continue
+		}
+		ratio := float64(sz) / float64(rawSize)
+		// a smaller encode wins; within 1% the stronger denoise does
+		if best.Denoiser == "" || ratio < bestSize*0.99 || (ratio <= bestSize*1.01 && cand.Strength > best.Strength) {
+			cand.SizeRatio = ratio
+			cand.Reason = fmt.Sprintf("%s %s: encode %.0f%% of the undenoised size, removes %.0f%% of the noise, keeps %.0f%% of the detail",
+				d.Name, g(lastOK), ratio*100, lastShare*100, lastDetail*100)
+			best, bestSize = cand, ratio
 		}
 	}
 	best.Series = all
