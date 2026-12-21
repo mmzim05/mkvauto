@@ -148,9 +148,14 @@ type DenoiseOptions struct {
 	Denoisers []Denoiser
 	WorkDir   string                                                  // scratch for variants; removed after
 	Denoise   func(ctx context.Context, in, out, filter string) error // nil: ffmpeg to FFV1
-	StepShare float64                                                 // rough pass step, default 0.10
-	FineSteps int                                                     // bisections of the fine pass, default 4
-	MinGain   float64                                                 // least share removed worth a denoise, default 0.10
+	StepShare float64                                                 // rough pass step, default 0.20
+	FineSteps int                                                     // bisections of the fine pass, default 3
+	// ExcerptFrames is how many frames from the middle of a clip every
+	// variant is made and measured on (default 48; negative: the whole
+	// clip). A scene is on average 15 s, and the search makes 15 or more
+	// variants per group, so the whole clip cost ~20 min a group (#123).
+	ExcerptFrames int
+	MinGain       float64 // least share removed worth a denoise, default 0.10
 }
 
 func (o *DenoiseOptions) defaults() {
@@ -164,10 +169,13 @@ func (o *DenoiseOptions) defaults() {
 		o.Denoise = denoiseClip
 	}
 	if o.StepShare == 0 {
-		o.StepShare = 0.10
+		o.StepShare = 0.20
 	}
 	if o.FineSteps == 0 {
-		o.FineSteps = 4
+		o.FineSteps = 3
+	}
+	if o.ExcerptFrames == 0 {
+		o.ExcerptFrames = 48
 	}
 	if o.MinGain == 0 {
 		o.MinGain = 0.10
@@ -186,6 +194,32 @@ func (o *DenoiseOptions) variant(ctx context.Context, clip, filter string, n int
 		return NoiseDetail{}, fmt.Errorf("measure %s: %v", filter, err)
 	}
 	return m[0], nil
+}
+
+// excerpt cuts ExcerptFrames frames from the middle of clip into the work
+// folder (a copy of the intra-coded clip, no re-encode) and returns its path;
+// a clip no longer than that, or a negative ExcerptFrames, is used as it is.
+func (o *DenoiseOptions) excerpt(ctx context.Context, clip, name string) (path string, cleanup func(), err error) {
+	none := func() {}
+	if o.ExcerptFrames < 0 {
+		return clip, none, nil
+	}
+	a, err := probe(ctx, clip)
+	if err != nil || a.FPS <= 0 {
+		return clip, none, err
+	}
+	length := float64(o.ExcerptFrames) / a.FPS
+	if a.Duration <= length*1.25 {
+		return clip, none, nil
+	}
+	out := filepath.Join(o.WorkDir, name)
+	start := (a.Duration - length) / 2
+	b, err := run(ctx, clipTimeout, "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", g(start), "-i", clip,
+		"-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", strconv.Itoa(o.ExcerptFrames), "-c", "copy", out)
+	if err != nil {
+		return "", none, fmt.Errorf("excerpt of %s: %w: %s", clip, err, b)
+	}
+	return out, func() { os.Remove(out) }, nil
 }
 
 // share is the share of the reference's noise a variant removed.
@@ -213,6 +247,11 @@ func TuneDenoise(ctx context.Context, clip string, opt DenoiseOptions) (DenoiseC
 	if err := os.MkdirAll(opt.WorkDir, 0o755); err != nil {
 		return DenoiseChoice{}, err
 	}
+	clip, done, err := opt.excerpt(ctx, clip, "excerpt.mkv")
+	if err != nil {
+		return DenoiseChoice{}, err
+	}
+	defer done()
 	refM, _, err := opt.Meter.Measure(ctx, clip, nil)
 	if err != nil {
 		return DenoiseChoice{}, err
@@ -306,17 +345,21 @@ func CheckMembers(ctx context.Context, choice DenoiseChoice, clips []string, opt
 	if err := os.MkdirAll(opt.WorkDir, 0o755); err != nil {
 		return nil, err
 	}
-	for i, clip := range clips {
+	for i, whole := range clips {
+		clip, done, err := opt.excerpt(ctx, whole, "excerpt.mkv")
+		if err != nil {
+			return failed, err
+		}
 		refM, _, err := opt.Meter.Measure(ctx, clip, nil)
+		if err == nil {
+			var m NoiseDetail
+			if m, err = opt.variant(ctx, clip, d.Filter(choice.Setting), 1000+i); err == nil && !opt.Criterion(refM, m) {
+				failed = append(failed, whole)
+			}
+		}
+		done()
 		if err != nil {
 			return failed, err
-		}
-		m, err := opt.variant(ctx, clip, d.Filter(choice.Setting), 1000+i)
-		if err != nil {
-			return failed, err
-		}
-		if !opt.Criterion(refM, m) {
-			failed = append(failed, clip)
 		}
 	}
 	return failed, nil

@@ -49,7 +49,11 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	var asked atomic.Int32
 	deps.Ask = func(_ context.Context, plans []PresetPlan) (string, error) { asked.Add(1); return "saver", nil }
 	var steps []string
-	deps.Progress = func(s string) { steps = append(steps, s) }
+	deps.Progress = func(s string) {
+		if !strings.HasPrefix(s, "Denoise group") { // the per-group progress lines
+			steps = append(steps, s)
+		}
+	}
 	res, err := RunTuning(context.Background(), dir, TuneSettings{Title: "Fake Film", ReportDir: filepath.Join(dir, "reports")}, deps)
 	if err != nil {
 		t.Fatal(err)

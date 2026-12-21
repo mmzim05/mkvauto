@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/mmzim/mkvauto/internal/profile"
@@ -25,6 +26,7 @@ func runTune(args []string) error {
 	stage := fs.String("stage", "all", "tune, final or all")
 	out := fs.String("out", "", "final encode (default DIR/final.mkv)")
 	parallel := fs.Bool("parallel", false, "grain pass beside the encoder sweeps")
+	jobs := fs.Int("denoise-jobs", max(1, runtime.NumCPU()/6), "groups whose denoise search runs side by side")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -59,7 +61,7 @@ func runTune(args []string) error {
 		}
 	})
 	if *stage == "tune" || *stage == "all" {
-		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel,
+		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, DenoiseJobs: *jobs,
 			ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
 		deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score,
 			Grain:    profile.GrainOptions{Lossless: true, Seconds: 4},

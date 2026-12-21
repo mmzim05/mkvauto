@@ -28,6 +28,9 @@ type TuneSettings struct {
 	// ParallelWithEncoder runs the grain pass (phase 4) at the same time as
 	// the encoder sweeps (phase 3): the grain needs only phases 1 and 2.
 	ParallelWithEncoder bool
+	// DenoiseJobs is how many groups' denoise searches run side by side
+	// (default 1).
+	DenoiseJobs int
 	// SweepClips is how many of a group's clips its CRF sweep encodes
 	// (default 3: the leader and the next two).
 	SweepClips int
@@ -114,25 +117,84 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	step("Denoise")
 	choices := map[int]DenoiseChoice{} // by group
 	groups := append([]PassGroup(nil), pass.Groups...)
-	for gi := 0; gi < len(groups); gi++ {
-		grp := groups[gi]
-		leader := byID[grp.Scenes[0]]
-		choice, err := deps.Denoise(ctx, abs(leader.Clip))
-		if err != nil {
-			return nil, fmt.Errorf("denoise group %d: %w", grp.ID, err)
+	type groupDenoise struct {
+		choice DenoiseChoice
+		failed []int // positions among the group's other scenes
+	}
+	found := make([]groupDenoise, len(groups))
+	// Each group's search is independent of the others, so DenoiseJobs of
+	// them run side by side; the splits are applied below, in order.
+	jobs := max(1, set.DenoiseJobs)
+	var mu sync.Mutex
+	started := time.Now()
+	finished := 0
+	egctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var firstErr error
+	sem := make(chan struct{}, jobs)
+	fail := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
 		}
+		mu.Unlock()
+	}
+	for gi := range groups {
+		grp := groups[gi]
+		sem <- struct{}{}
+		if egctx.Err() != nil {
+			<-sem
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := func() error {
+				leader := byID[grp.Scenes[0]]
+				choice, err := deps.Denoise(egctx, abs(leader.Clip))
+				if err != nil {
+					return fmt.Errorf("denoise group %d: %w", grp.ID, err)
+				}
+				found[gi].choice = choice
+				if len(grp.Scenes) > 1 && choice.Denoiser != "" {
+					var clips []string
+					for _, id := range grp.Scenes[1:] {
+						clips = append(clips, abs(byID[id].Clip))
+					}
+					if found[gi].failed, err = deps.Members(egctx, choice, clips); err != nil {
+						return fmt.Errorf("denoise members of group %d: %w", grp.ID, err)
+					}
+				}
+				mu.Lock()
+				finished++
+				per := time.Since(started) / time.Duration(finished)
+				step(fmt.Sprintf("Denoise group %d done (%d of %d, scene %d): %s, %s per group, ends in about %s",
+					grp.ID, finished, len(groups), grp.Scenes[0], choice.Reason, timeText(per),
+					timeText(per*time.Duration(len(groups)-finished))))
+				mu.Unlock()
+				return nil
+			}(); err != nil {
+				fail(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for gi := 0; gi < len(found); gi++ {
+		grp := groups[gi]
+		choice := found[gi].choice
 		if len(grp.Scenes) > 1 && choice.Denoiser != "" {
-			var clips []string
-			for _, id := range grp.Scenes[1:] {
-				clips = append(clips, abs(byID[id].Clip))
-			}
-			failed, err := deps.Members(ctx, choice, clips)
-			if err != nil {
-				return nil, fmt.Errorf("denoise members of group %d: %w", grp.ID, err)
-			}
 			keep := []int{grp.Scenes[0]}
 			isFailed := map[int]bool{}
-			for _, f := range failed {
+			for _, f := range found[gi].failed {
 				isFailed[f] = true
 			}
 			for i, id := range grp.Scenes[1:] {
@@ -497,6 +559,16 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		}
 		return d
 	}
+	// dnOwn is dn with a work folder of its own, for searches side by side.
+	dnOwn := func(sub string) (DenoiseOptions, error) {
+		d := dn(sub)
+		if err := os.MkdirAll(filepath.Dir(d.WorkDir), 0o755); err != nil {
+			return d, err
+		}
+		var err error
+		d.WorkDir, err = os.MkdirTemp(filepath.Dir(d.WorkDir), sub+"-")
+		return d, err
+	}
 	grain := func(sub string) GrainOptions {
 		g := o.Grain
 		g.WorkDir = work(dir, sub)
@@ -510,10 +582,20 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			return PassScenes(ctx, o.Src, d, ScenePassOptions{NoClips: o.NoClips})
 		},
 		Denoise: func(ctx context.Context, clip string) (DenoiseChoice, error) {
-			return TuneDenoise(ctx, clip, dn("denoise"))
+			opt, err := dnOwn("denoise")
+			if err != nil {
+				return DenoiseChoice{}, err
+			}
+			defer os.RemoveAll(opt.WorkDir)
+			return TuneDenoise(ctx, clip, opt)
 		},
 		Members: func(ctx context.Context, c DenoiseChoice, clips []string) ([]int, error) {
-			failed, err := CheckMembers(ctx, c, clips, dn("denoise-members"))
+			opt, err := dnOwn("denoise-members")
+			if err != nil {
+				return nil, err
+			}
+			defer os.RemoveAll(opt.WorkDir)
+			failed, err := CheckMembers(ctx, c, clips, opt)
 			var idx []int
 			for _, f := range failed {
 				for i, c := range clips {

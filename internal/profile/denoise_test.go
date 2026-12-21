@@ -45,8 +45,9 @@ func atof(s string) float64 {
 
 func fakeOptions(t *testing.T, m NoiseMeter) DenoiseOptions {
 	return DenoiseOptions{
-		Meter:   m,
-		WorkDir: t.TempDir(),
+		Meter:         m,
+		ExcerptFrames: -1,
+		WorkDir:       t.TempDir(),
 		Denoisers: []Denoiser{{Name: "fft", Max: 12,
 			Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
 			Map:    StrengthMap{{0, 0}, {3, 0.63}, {12, 0.98}}}},
