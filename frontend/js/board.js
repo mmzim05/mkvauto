@@ -26,10 +26,9 @@ export const STAGES = {
   ripping: { rank: 1, label: 'Ripping' },
   ripped: { rank: 2, label: 'Ripped' },
   queued: { rank: 3, label: 'Queued' },
-  analyzing: { rank: 4, label: 'Detecting Settings' },
-  encoding: { rank: 5, label: 'Encoding' },
-  failed: { rank: 6, label: 'Failed' },
-  encoded: { rank: 7, label: 'Done' }
+  encoding: { rank: 4, label: 'Encoding' },
+  failed: { rank: 5, label: 'Failed' },
+  encoded: { rank: 6, label: 'Done' }
 };
 // queueOrder is an entry's place in the queue, which workers follow; rips
 // that are not queued come after.
@@ -106,11 +105,7 @@ export function boardEntries(withWorking = false) {
           ? 'failed'
           : status === 'encoding' || status === 'paused'
             ? 'encoding'
-            : item.analyzing
-              ? working
-                ? 'analyzing'
-                : 'ripped'
-              : 'queued';
+            : 'queued';
     entries.push({
       stage,
       held: !!item.held,
@@ -262,7 +257,6 @@ export function setBoardTitle(text) {
 export const KANBAN_STAGES = [
   'ripped',
   'queued',
-  'analyzing',
   'encoding',
   'failed',
   'encoded'

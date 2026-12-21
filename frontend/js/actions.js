@@ -5,7 +5,6 @@ import { openLogs } from './logs.js';
 import { showModal } from './modal.js';
 import { openEditModal } from './movies.js';
 import { queueStatus } from './queue.js';
-import { openQuality } from './quality.js';
 import { openReport, subjectOf } from './report.js';
 import { go, state } from './state.js';
 import { copyText, onThisComputer } from './util.js';
@@ -63,9 +62,6 @@ export async function cardAction(kind, id, action) {
     }
     if (action === 'report') {
       return openReport(subjectOf(kind, id));
-    }
-    if (action === 'quality') {
-      return openQuality(id);
     }
     if (action === 'folder') {
       return showLocation(kind, id);

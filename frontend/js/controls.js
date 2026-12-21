@@ -29,14 +29,12 @@ import {
   searchTMDB
 } from './movies.js';
 import { refreshQueue, refreshRips } from './queue.js';
-import { setupQuality } from './quality.js';
 import { setupReport } from './report.js';
 import {
   openSettingsModal,
   setupSettingsTabs,
   setupVisionControls,
   subtitleLanguages,
-  tuningForm,
   visionForm
 } from './settings.js';
 import { checkSetup } from './setup.js';
@@ -86,7 +84,6 @@ async function toggleFullscreen() {
 // The header, the card icons and the log dialog.
 export function setupHeaderControls() {
   setupReport();
-  setupQuality();
   // Header buttons
   setupPromptHold();
   document
@@ -386,20 +383,8 @@ export function setupSettingsDialog() {
         tmdbEnabled: document.getElementById('setting-tmdb-enabled').checked,
         tmdbAPIKey: document.getElementById('setting-tmdb-key').value.trim(),
         ...visionForm(),
-        tuningSpots:
-          parseInt(document.getElementById('setting-tuning-spots').value) || 8,
-        tuningPasses:
-          parseInt(document.getElementById('setting-tuning-passes').value) ||
-          3,
-        tuningTolerance:
-          (parseFloat(
-            document.getElementById('setting-tuning-tolerance').value
-          ) || 10) / 100,
-        clipsDir: document.getElementById('setting-clips-dir').value.trim(),
-        tunePipeline: document.getElementById('setting-tune-pipeline').checked,
         tuneParallel: document.getElementById('setting-tune-parallel').checked,
-        tunePreset: document.getElementById('setting-tune-preset').value,
-        ...tuningForm()
+        tunePreset: document.getElementById('setting-tune-preset').value
       };
       try {
         await go()?.UpdateAllSettings(s);
@@ -435,14 +420,8 @@ export function setupSettingsDialog() {
           visionURL: s.visionURL,
           visionModel: s.visionModel,
           visionAPIKey: s.visionAPIKey,
-          tuningSpots: s.tuningSpots,
-          tuningPasses: s.tuningPasses,
-          tuningTolerance: s.tuningTolerance,
-          clipsDir: s.clipsDir,
-          tunePipeline: s.tunePipeline,
           tuneParallel: s.tuneParallel,
-          tunePreset: s.tunePreset,
-          ...tuningForm()
+          tunePreset: s.tunePreset
         };
         hideModal();
         appendLog('Settings saved.');

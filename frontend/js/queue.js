@@ -2,7 +2,6 @@
 
 import { scheduleBoard, view } from './board.js';
 import { lostPercent, mediaCard } from './card.js';
-import { STEP_TABS } from './icons.js';
 import { appendLog } from './logs.js';
 import { go, state } from './state.js';
 import { renderNetworkCard } from './target.js';
@@ -61,23 +60,7 @@ export function renderQueueCard(item) {
   actions.push({ name: 'folder', title: 'File location' });
   actions.push({ name: 'logs', title: 'Logs' });
   const paused = status === 'encoding' && state.encodePaused;
-  // A movie is Queued only once its settings are detected; until a worker
-  // takes the detection it is still just Ripped. Inspection and grain
-  // trials take minutes: the card says which step, and a remote worker
-  // first downloads the movie.
-  const waiting = status === 'queued' && item.analyzing && !item.worker;
-  const detecting = status === 'queued' && item.analyzing && !!item.worker;
   const working = !!workerOf(item);
-  const detectLine = waiting
-    ? 'Waiting for a worker to detect settings'
-    : !detecting
-      ? ''
-      : item.stage === 'downloading'
-        ? 'Downloading the movie'
-        : item.analysis_step || 'Detecting optimal encoder settings';
-  // A slow step of its own (reading the subtitles, writing the grain
-  // table) gets a second tab beside the stage's.
-  const step = working ? STEP_TABS[item.analysis_step] || '' : '';
   const stageLine =
     status === 'encoding' && item.stage && item.stage !== 'encoding'
       ? stageLabel(item.stage)
@@ -88,27 +71,16 @@ export function renderQueueCard(item) {
     id: item.id,
     state: cardState,
     label: resolutionLabel(item.disc_type),
-    badge: paused
-      ? 'Paused'
-      : detecting
-        ? 'Detecting Settings'
-        : waiting
-          ? 'Ripped'
-          : badge,
-    badgeClass: paused
-      ? 'badge-input'
-      : detecting
-        ? 'badge-detecting'
-        : badgeClass,
+    badge: paused ? 'Paused' : badge,
+    badgeClass: paused ? 'badge-input' : badgeClass,
     title,
-    lines: [detectLine, stageLine],
-    step,
+    lines: [item.analysis_step || '', stageLine],
     error: status === 'failed' ? item.error : '',
     progress: working ? progress : null,
     progressText:
       `${progress.toFixed(1)}%` +
       timeLeft(
-        `${item.id}:${step || (item.analyzing ? 'detect' : item.stage)}`,
+        `${item.id}:${item.stage}`,
         progress
       ),
     artwork: item.artwork,
@@ -118,16 +90,12 @@ export function renderQueueCard(item) {
     draggable: status === 'queued' && !item.worker && view.sort === 'stage'
   });
 }
-// workerOf is the worker holding a queue item, detecting its settings or
-// encoding it, if any. This machine encodes items with no worker id and
-// detects as "local"; a worker holds one item at a time.
+// workerOf is the worker encoding a queue item, if any. This machine
+// encodes items with no worker id; a worker holds one item at a time.
 export function workerOf(item) {
   const status = queueStatus(item);
   if (status === 'encoding' || status === 'paused') {
     return item.worker ? workerById(item.worker) : localWorker();
-  }
-  if (status === 'queued' && item.analyzing && item.worker) {
-    return workerById(item.worker);
   }
   return null;
 }
@@ -195,9 +163,6 @@ export function renderRipCard(rip) {
   }
   actions.push({ name: 'delete', title: 'Delete from disk' });
   actions.push({ name: 'folder', title: 'File location' });
-  if (rip.encoded_path && rip.path) {
-    actions.push({ name: 'quality', title: 'Quality: the encode against the raw' });
-  }
   actions.push({ name: 'report', title: 'Report a problem with this movie' });
   actions.push({ name: 'logs', title: 'Logs' });
   const tags = [];
@@ -212,13 +177,6 @@ export function renderRipCard(rip) {
   }
   if (status === 'Encoded' && rip.path) {
     tags.push({ text: 'Raw', kind: 'raw', title: `Raw rip kept: ${rip.path}` });
-  }
-  if (rip.clips) {
-    tags.push({
-      text: 'Clips',
-      kind: 'clips',
-      title: 'Test clips of this film are saved for tuning the encoder'
-    });
   }
   if (rip.extras?.length) {
     tags.push({

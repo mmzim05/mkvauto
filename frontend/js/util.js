@@ -65,8 +65,7 @@ export function stageLabel(stage) {
       downloading: 'Downloading',
       encoding: 'Encoding',
       uploading: 'Uploading',
-      paused: 'Paused',
-      detecting: 'Detecting Settings'
+      paused: 'Paused'
     }[stage] || 'Encoding'
   );
 }

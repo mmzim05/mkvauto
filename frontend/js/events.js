@@ -1,6 +1,5 @@
 // events.js: events from the backend.
 
-import { refreshQuality } from './quality.js';
 import { renderPauseAll } from './actions.js';
 import { refreshArchiveMovies, view } from './board.js';
 import { openLicenseModal, showKeyDBBanner } from './dialogs.js';
@@ -144,9 +143,7 @@ export function setupWorkEvents() {
       if (stage) {
         item.stage = stage;
       }
-      if (!item.analyzing) {
-        item.status = QUEUE_STATUSES.indexOf('encoding');
-      }
+      item.status = QUEUE_STATUSES.indexOf('encoding');
       renderQueue();
     } else {
       refreshQueue();
@@ -179,7 +176,6 @@ export function setupWorkEvents() {
   });
   onEvent('rips:update', () => {
     refreshRips();
-    refreshQuality();
   });
 
   onEvent('log', entry => {

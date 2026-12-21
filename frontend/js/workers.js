@@ -195,7 +195,6 @@ export async function saveWorker(id, changes, errorEl) {
     threads: w.threads || 0,
     enabled: w.enabled,
     auto_encode: w.auto_encode,
-    encode_first: !!w.encode_first,
     adaptive: !!w.adaptive,
     ...changes
   };
@@ -226,7 +225,6 @@ export function openWorkerSettings(id) {
   const threads = document.getElementById('ws-threads');
   threads.value = w.threads || 0;
   threads.max = w.cores || '';
-  document.getElementById('ws-encode-first').checked = !!w.encode_first;
   document.getElementById('ws-adaptive').checked = !!w.adaptive;
   document.getElementById('ws-cores-tip').innerHTML = infoTip(
     (w.cores ? `This machine has ${w.cores} cores. ` : '') +
@@ -239,10 +237,6 @@ export function openWorkerSettings(id) {
   showModal('modal-worker-settings');
 }
 export function setupWorkerSettings() {
-  document.getElementById('ws-encode-first-tip').innerHTML = infoTip(
-    'Encode queued movies before detecting the settings of ripped ' +
-      'movies. Off: detects settings first.'
-  );
   document.getElementById('ws-adaptive-tip').innerHTML = infoTip(
     'Encodes at the lowest priority: other programs get the cores and ' +
       'disk first, and the encode uses what is left, all of it when the ' +
@@ -260,7 +254,6 @@ export function setupWorkerSettings() {
         color: document.getElementById('ws-color').value,
         threads:
           parseInt(document.getElementById('ws-threads').value, 10) || 0,
-        encode_first: document.getElementById('ws-encode-first').checked,
         adaptive: document.getElementById('ws-adaptive').checked
       },
       document.getElementById('ws-error')
@@ -272,7 +265,6 @@ export function updateWorkerCard(entry, w) {
   const { el, ref } = entry;
   // The movie it works on lives in its card, not on the board.
   const job = state.queue.find(i => workerOf(i)?.id === w.id);
-  const detecting = !!job?.analyzing;
   el.style.setProperty('--worker-color', w.color || '#4fc3f7');
   el.classList.toggle('online', w.online);
   el.classList.toggle('offline', !w.online);
@@ -288,7 +280,7 @@ export function updateWorkerCard(entry, w) {
   ref.pause.setAttribute('aria-label', ref.pause.title);
   // Pausing only matters for a running encode; a paused worker keeps the
   // button so it can be resumed.
-  ref.pause.hidden = (!job || detecting) && w.enabled;
+  ref.pause.hidden = !job && w.enabled;
   ref.name.textContent = w.name;
   const where = w.local ? 'This machine \u00b7 ' : '';
   ref.status.textContent =
@@ -298,9 +290,7 @@ export function updateWorkerCard(entry, w) {
       : job && !w.enabled && job.stage !== 'paused'
         ? 'Pausing\u2026'
         : job
-          ? stageLabel(
-              detecting && job.stage !== 'downloading' ? 'detecting' : job.stage
-            )
+          ? stageLabel(job.stage)
           : !w.enabled
             ? 'Paused'
             : w.auto_encode
@@ -308,7 +298,7 @@ export function updateWorkerCard(entry, w) {
               : 'Idle, auto encode off');
   renderWorkerUpdate(ref, w);
   const card = job ? renderQueueCard(job) : null;
-  card?.classList.add(detecting ? 'stage-analyzing' : 'stage-encoding');
+  card?.classList.add('stage-encoding');
   morphChildren(ref.slot, card ? [card] : []);
   if (document.activeElement !== ref.inAuto) {
     ref.inAuto.checked = !!w.auto_encode;

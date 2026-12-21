@@ -188,10 +188,6 @@ header h1 {
   background: #263238;
   color: #90a4ae;
 }
-.badge-detecting {
-  background: #3a3500;
-  color: #fff176;
-}
 
 .drive-disc-name {
   font-size: 12px;
@@ -1706,9 +1702,6 @@ a {
 }
 .stage-queued {
   --stage: #ffb74d;
-}
-.stage-analyzing {
-  --stage: #fff176;
 }
 .stage-encoding {
   --stage: #ce93d8;
