@@ -434,3 +434,27 @@ the four cuts; the range over cuts in brackets.
   the same detail budget nlmeans removes the most noise, then hqdn3d, then fftdnoiz (cost: nlmeans is by far the slowest).
 - `DefaultDenoisers` maps now hold these medians. Not settled: other film types (animation, old film not in the set),
   the combined hqdn3d ratios (only one ratio set tried), whole-film timing.
+
+## 2026-12-20 Denoise speed on gandalf, for the whole-film limit (#125)
+
+240 frames of a 1080p lossless Home Alone 2 cut (looped) through ffmpeg to null, gandalf (24 cores, GPU idle), nice 10.
+The limit is half the film's length: a 2 h film at 24 fps (172,800 frames) must denoise in 1 h or less, i.e. at least
+48 fps.
+
+| filter | fps | 2 h film | within the limit |
+|---|---|---|---|
+| hqdn3d 4 or 8 | 194 to 198 (decoding the lossless cut is part of it) | 15 min | yes |
+| fftdnoiz sigma 4 or 8 | 136 | 21 min | yes |
+| nlmeans s 2 or 4, p 7, r 15 (default), CPU | 1.5 | 32 h | no |
+| nlmeans s 3, p 5, r 9, CPU | 4.3 | 11 h | no |
+| nlmeans s 3, p 3, r 7, CPU | 7.7 | 6.2 h | no |
+| nlmeans_vulkan s 3, p 7, r 15 (GPU) | 29 | 99 min | no (close) |
+| nlmeans_vulkan s 3, p 5 to 7, r 11 | 51 | 56 min | yes |
+| nlmeans_vulkan s 3, p 3, r 7 | 97 | 30 min | yes |
+
+- CPU nlmeans cannot denoise a whole film in time at any window size tried: it can only be used where a vetted GPU
+  version is missing on scenes that are short (the search runs on 4 s clips, where it takes minutes, #125).
+- ffmpeg's `nlmeans_vulkan` runs the same filter 20 to 60 times faster on the GPU and meets the limit at p 5 / r 11 or
+  smaller. Its strength is not known to equal the CPU filter's `s`: a strength map for it still has to be measured, and the
+  search would need a Vulkan device check (`-init_hw_device vulkan`, `hwupload`, `hwdownload`) and a fallback when there is
+  none. Not built yet; the default denoisers are unchanged.
