@@ -50,7 +50,7 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	deps.Ask = func(_ context.Context, plans []PresetPlan) (string, error) { asked.Add(1); return "saver", nil }
 	var steps []string
 	deps.Progress = func(s string) {
-		if !strings.HasPrefix(s, "Denoise group") { // the per-group progress lines
+		if !strings.Contains(s, " group ") && !strings.HasPrefix(s, "Denoised clips") { // the progress lines inside a step
 			steps = append(steps, s)
 		}
 	}
