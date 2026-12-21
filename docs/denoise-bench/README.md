@@ -39,3 +39,14 @@ Cut by the owner's order: no win in 28 groups, and in none of them a smaller enc
 
 DRUNet removes the most noise but gives big files. Not tested: owdenoise (27 s for 36 frames),
 SVT-AV1's own denoising (gives no denoised clip to measure).
+
+The CSV's error rows are CUDA out-of-memory on the two AI models in 6 groups (parallel workers shared the GPU); they count as not run.
+
+## By eye (raw left, denoised right, 1:1 crops of the winners)
+
+Pairs: gandalf `~/mkvauto-dev/pairs/ha2-size-winners/` (two per algorithm, `pairs.json` lists them).
+- nlmeans_vulkan, fastdvdnet, hqdn3d_temporal (dark scene): grain gone, detail intact, no artifacts.
+- **atadenoise (40 wins) ghosts on motion**: group 121 (setting 8) smears the moving text into trails and group 57
+  shows a faint trail on the moving hands. The flow-aligned detail criterion does not see temporal ghosting, so an
+  atadenoise win is not yet a safe win. Needs a ghosting check (difference between the denoised frame and the raw
+  frame warped along the flow) before it can be a candidate.
