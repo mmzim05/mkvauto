@@ -119,7 +119,13 @@ worker (`Queue.claim`). Items an earlier version queued for the selector (no pre
 `RunTuning` into `<tune_dir>/<item id>/` (default `~/.local/share/mkvauto/tune`; scene clips and denoised clips take
 tens of GB per film), then `RunFinal` into the hidden partial file, renamed over the film's encode when done; the work
 folder is then removed. `tuning.json` survives a restart, which skips tuning and goes on with the chunks that are not
-done. Stop and Delete cancel it (`ErrKilled`); Pause does nothing to it. The PDF report lands in the movie's folder.
+done. Inside tuning every finished unit is kept (#130): the scene pass, each group's denoise search
+(`denoise-search/group-N.json`), the denoised clips, each group's sweep and grain result
+(`ckpt-<stamp>/`); a restart or `mkvauto tune` on the same folder skips them and redoes only the unit that was
+running (SIGINT/SIGTERM drop it cleanly). The stamp (`TuneDeps.Stamp`, `tuneStamp`) covers the settings, the algorithm
+version (`tuneStampVersion`) and the denoise choices, so a changed setting redoes the units instead of mixing
+results; chunk markers hold the CRF, filter and frames of the chunk. `mkvauto tune -jobs N` (default cores/6) runs
+groups or scenes side by side in every phase. Stop and Delete cancel it (`ErrKilled`); Pause does nothing to it. The PDF report lands in the movie's folder.
 
 `handbrake.tune_preset`: `balanced` (default), `quality`, `saver`, or `ask`: after tuning the page asks
 (`tune:preset`, `SubmitTunePreset`, the usual countdown; no answer takes balanced). `handbrake.tune_parallel`
