@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,36 @@ type savedDenoise struct {
 	Members int           `json:"members"` // scenes in the group
 	Choice  DenoiseChoice `json:"choice"`
 	Failed  []int         `json:"failed,omitempty"`
+}
+
+// sweepTimes says where a group's sweep time went, per CRF point: the
+// encoder's wall time (per second of footage) and each metric's seconds per
+// clip (the "t_" scores FullScore adds).
+func sweepTimes(sw GroupSweep) string {
+	if len(sw.Points) == 0 {
+		return "none"
+	}
+	n := float64(len(sw.Points))
+	enc := 0.0
+	sums := map[string]float64{}
+	for _, p := range sw.Points {
+		enc += p.Seconds
+		for k, v := range p.Scores {
+			if strings.HasPrefix(k, "t_") {
+				sums[k] += v
+			}
+		}
+	}
+	keys := make([]string, 0, len(sums))
+	for k := range sums {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := fmt.Sprintf("%d points, encode %.1f s per s of footage", len(sw.Points), enc/n)
+	for _, k := range keys {
+		out += fmt.Sprintf(", %s %.0f s", strings.TrimPrefix(k, "t_"), sums[k]/n)
+	}
+	return out
 }
 
 // savedGrain is one group's finished grain pass (its scenes' grain).
@@ -347,8 +378,8 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			defer mu.Unlock()
 			done++
 			per := time.Since(started) / time.Duration(done)
-			step(fmt.Sprintf("Encoder sweeps group %d done (%d of %d), %s per group, ends in about %s",
-				grp.ID, done, len(groups), timeText(per), timeText(per*time.Duration(len(groups)-done))))
+			step(fmt.Sprintf("Encoder sweeps group %d done (%d of %d), %s per group, ends in about %s; per point: %s",
+				grp.ID, done, len(groups), timeText(per), timeText(per*time.Duration(len(groups)-done)), sweepTimes(sw)))
 			return nil
 		})
 	}

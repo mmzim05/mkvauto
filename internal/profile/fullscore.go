@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed cvvdp_score.py
@@ -93,20 +94,28 @@ func FullScore(cv *CVVDP, onError func(metric string, err error)) ScoreFunc {
 		}
 	}
 	return func(ctx context.Context, ref, dist string) (map[string]float64, error) {
+		t := time.Now()
+		lap := func(name string, scores map[string]float64) { // "t_<metric>": seconds it took, for the time budget
+			scores["t_"+name] = time.Since(t).Seconds()
+			t = time.Now()
+		}
 		scores, err := VMAFScore(ctx, ref, dist)
 		if err != nil {
 			return nil, err // VMAF is the base: without it the point is no use
 		}
+		lap("vmaf", scores)
 		if x, err := xpsnrOf(ctx, ref, dist, 0, 0); err == nil {
 			scores["xpsnr"] = x
 		} else {
 			fail("xpsnr", err)
 		}
+		lap("xpsnr", scores)
 		if d, err := DetailLoss(ctx, ref, dist); err == nil {
 			scores["detail_loss"] = d
 		} else {
 			fail("detail_loss", err)
 		}
+		lap("detail_loss", scores)
 		src, e1 := edgeEnergy(ctx, ref)
 		enc, e2 := edgeEnergy(ctx, dist)
 		if e1 == nil && e2 == nil {
@@ -114,12 +123,14 @@ func FullScore(cv *CVVDP, onError func(metric string, err error)) ScoreFunc {
 		} else {
 			fail("softness", fmt.Errorf("%v %v", e1, e2))
 		}
+		lap("softness", scores)
 		if cv != nil {
 			if j, err := cv.Score(ctx, ref, dist); err == nil {
 				scores["cvvdp"] = j["cvvdp"]
 			} else {
 				fail("cvvdp", err)
 			}
+			lap("cvvdp", scores)
 		}
 		return scores, nil
 	}
