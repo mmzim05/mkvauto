@@ -121,13 +121,13 @@ func g(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 var DefaultDenoisers = []Denoiser{
 	{Name: "hqdn3d", Max: 16,
 		Filter: func(s float64) string { return fmt.Sprintf("hqdn3d=%s:%s:%s:%s", g(s), g(0.75*s), g(1.5*s), g(1.5*s)) },
-		Map:    StrengthMap{{0, 0}, {2, 0.125}, {4, 0.36}, {8, 0.65}}},
+		Map:    StrengthMap{{0, 0}, {1.5, 0.04}, {2, 0.10}, {3, 0.23}, {4, 0.36}, {5, 0.48}, {6, 0.57}, {8, 0.66}, {10, 0.73}, {12, 0.79}, {16, 0.85}}},
 	{Name: "fftdnoiz", Max: 16,
 		Filter: func(s float64) string { return "fftdnoiz=sigma=" + g(s) },
-		Map:    StrengthMap{{0, 0}, {2, 0.55}, {4, 0.68}, {8, 0.78}}},
+		Map:    StrengthMap{{0, 0}, {1, 0.37}, {1.5, 0.45}, {2, 0.50}, {3, 0.58}, {4, 0.66}, {5, 0.72}, {6, 0.75}, {8, 0.77}, {10, 0.80}, {12, 0.83}, {16, 0.86}}},
 	{Name: "nlmeans", Min: 1, Max: 8,
 		Filter: func(s float64) string { return "nlmeans=s=" + g(s) },
-		Map:    StrengthMap{{1, 0.13}, {2, 0.44}, {4, 0.89}}},
+		Map:    StrengthMap{{1, 0.02}, {1.5, 0.14}, {2, 0.44}, {2.5, 0.67}, {3, 0.76}, {3.5, 0.83}, {4, 0.88}, {5, 0.92}, {6, 0.94}, {8, 0.95}}},
 }
 
 // DenoiseChoice is the result for one group.

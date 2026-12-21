@@ -417,3 +417,20 @@ variant against the noisy lossless cut, next to the flow-aligned noise removed /
   through. It only bites on the strongest settings (nlmeans 4 on Home Alone 2: 7.62 and 8.23; fftdnoiz 8: 8.82).
 - Decision: the denoise criterion stays detail kept >= 0.85 (provisional). CVVDP is kept as a veto in the encoder
   weighting (#126), not the denoise search. No by-eye check done; the 0.85 is unproved.
+
+## 2026-12-20 Strength maps per denoiser, from a dense sweep (#125)
+
+gandalf, the same four 2 s cuts (Home Alone 2 and Taken, 20 s and 70 s), 32 settings each (hqdn3d x 1 to 16 with the
+ratios 1:.75:1.5:1.5, fftdnoiz sigma 1 to 16, nlmeans s 1 to 8), flow measure (noise removed / detail kept), medians over
+the four cuts; the range over cuts in brackets.
+
+- hqdn3d: 2 0.10/0.98, 4 0.36/0.94, 6 0.57/0.90, 8 0.66/0.85, 12 0.79/0.78, 16 0.85/0.72 (ranges narrow: .05-.24 at 2,
+  .61-.73 at 8). The map predicts well.
+- fftdnoiz: already 0.37/0.90 at sigma 1 (no mild end, it always removes a third); 2 0.50/0.86, 4 0.66/0.80, 8 0.77/0.72,
+  16 0.86/0.63; tops out near 0.86.
+- nlmeans: steep and cut dependent: s 1 0.02, 2 0.44 (cuts 0.12 to 0.77), 2.5 0.67 (0.28 to 0.81), 3 0.76/0.86, 4 0.88/0.78,
+  8 0.95/0.59. A map from medians is only a first guess for nlmeans: the fine pass has to find the setting.
+- Detail kept at the same removed share: hqdn3d 0.85 at 66% removed, nlmeans 0.86 at 76%, fftdnoiz 0.83 at 58%: for
+  the same detail budget nlmeans removes the most noise, then hqdn3d, then fftdnoiz (cost: nlmeans is by far the slowest).
+- `DefaultDenoisers` maps now hold these medians. Not settled: other film types (animation, old film not in the set),
+  the combined hqdn3d ratios (only one ratio set tried), whole-film timing.
