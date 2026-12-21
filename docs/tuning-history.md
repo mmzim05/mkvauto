@@ -458,3 +458,21 @@ The limit is half the film's length: a 2 h film at 24 fps (172,800 frames) must 
   smaller. Its strength is not known to equal the CPU filter's `s`: a strength map for it still has to be measured, and the
   search would need a Vulkan device check (`-init_hw_device vulkan`, `hwupload`, `hwdownload`) and a fallback when there is
   none. Not built yet; the default denoisers are unchanged.
+
+## 2026-12-20 First real sweep with every metric; the knee rule had no knee (#126)
+
+`mkvauto sweep DIR CLIP...` (new): AdaptiveSweep with `FullScore` (VMAF mean and 1% low, CAMBI, XPSNR, detail loss,
+softness, ColorVideoVDP on the GPU). gandalf, two denoised cuts as one group (Home Alone 2 20 s fftdnoiz 4, Taken 20 s
+hqdn3d 8), SVT-AV1 preset 8, coarse CRFs 18 to 46 by 4 then single steps around the pick (11 points, 6 minutes):
+
+- Every metric falls smoothly with CRF; goodness against ln(size) is close to a straight line (cvvdp gains 0.27 to 0.38
+  JOD per unit of ln size, no falling returns). The old rule (knee of goodness against ln size, preset = a factor of the
+  slope there) found no bend: per-metric CRFs were the sweep's ends (18 or 46) and the three presets all fell back to
+  the vmaf_mean floor (CRF 32 for all).
+- Fix: knee and slope in goodness per byte (size scaled linearly 0 to 1 for the knee, slope = d goodness / d ln size
+  over size). Then the per-metric CRFs agree: balanced 29.3 to 31.3 on all seven metrics (cvvdp 29.4, vmaf_mean 30.2,
+  detail loss 31.3), quality 19.7 to 27.9, saver 34.4 to 36.1. Chosen: quality 23, balanced 30, saver 32 (saver lifted
+  from 35 by the vmaf_mean floor 85: vmaf_mean 82.6 there).
+- Sizes: CRF 18 1376 kB/s, 23 about 950, 30 452, 32 328, 46 58. The sweep scored against the denoised clips themselves.
+- Not settled: the floors (vmaf_mean 85 binds saver here; the clips are not typical), the weights, other film types,
+  encoder screening (preset, tune and other SVT-AV1 parameters), CVVDP on a CPU-only machine (0.7 s a frame).
