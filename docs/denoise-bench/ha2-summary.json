@@ -1,0 +1,10 @@
+{
+ "groups": 123,
+ "complete_active": 117,
+ "greedy": [
+  "hqdn3d",
+  "nlmeans_vulkan",
+  "atadenoise",
+  "fastdvdnet"
+ ]
+}
