@@ -221,3 +221,27 @@ func TestAdaptiveSweepAddsPointsAroundEachPresetsCRFAndNoRepeats(t *testing.T) {
 		}
 	}
 }
+
+func TestAStraightLineAgainstLnSizeStillGivesThreeDifferentPresetsInsideTheSweep(t *testing.T) {
+	// goodness = 20 + 3 ln(size): no bend in ln size (real sweeps look like this),
+	// a knee in size itself.
+	var sw GroupSweep
+	sw.Group = 1
+	for crf := 18.0; crf <= 46; crf += 4 {
+		b := 2e6 * math.Exp(-0.13*(crf-18))
+		sw.Points = append(sw.Points, SweepPoint{CRF: crf, BytesPerSecond: b,
+			Scores: map[string]float64{"vmaf_mean": 20 + 3*math.Log(b/1e3)}})
+	}
+	m := []Metric{{Name: "vmaf_mean", Weight: 1}}
+	var got []int
+	for _, ps := range PresetSlope {
+		c, err := ChooseCRF(sw, m, ps.Slope, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, c.CRF)
+	}
+	if !(got[0] < got[1] && got[1] < got[2]) || got[0] <= 18 || got[2] >= 46 {
+		t.Fatalf("quality, balanced, saver CRFs %v: want increasing and inside 18..46", got)
+	}
+}

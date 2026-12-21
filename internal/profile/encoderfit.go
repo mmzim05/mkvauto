@@ -61,9 +61,8 @@ type GroupSweep struct {
 }
 
 // PresetSlope are the three presets: the point on each metric's line where
-// its slope (goodness gained per ln of size) is this factor of the slope at
-// the knee. Below 1 spends more bytes (quality), above 1 stops sooner
-// (saver). PROVISIONAL: the "slope rule for stricter" is deferred (#123).
+// its slope (goodness gained per byte) is this factor of the slope at the
+// knee. Below 1 spends more bytes (quality), above 1 stops sooner (saver). PROVISIONAL: the "slope rule for stricter" is deferred (#123).
 var PresetSlope = []struct {
 	Name  string
 	Slope float64
@@ -168,18 +167,26 @@ func solve3(n, sx, sx2, sx3, sx4, sy, sxy, sx2y float64) (a, b, c float64, ok bo
 
 const curveGrid = 200
 
+// perByte is the goodness gained per byte per second at x: the slope per
+// ln(size) divided by the size. Goodness against ln(size) is close to a
+// straight line on real sweeps (no bend to find), but against size itself
+// it is the familiar curve of falling returns, which has a knee.
+func (k metricCurve) perByte(x float64) float64 { return k.slope(x) / math.Exp(x) }
+
 // knee is the x on the fitted line farthest above the chord between its
-// ends (the point of greatest bend), after both axes are scaled to 0..1.
+// ends, with size (not ln size) and goodness both scaled to 0..1: the point
+// of greatest bend of the falling-returns curve.
 func (k metricCurve) knee() float64 {
 	g0, g1 := k.g(k.lo), k.g(k.hi)
 	span := g1 - g0
-	if math.Abs(span) < 1e-12 {
+	b0, b1 := math.Exp(k.lo), math.Exp(k.hi)
+	if math.Abs(span) < 1e-12 || b1-b0 < 1e-12 {
 		return k.lo
 	}
 	best, bestX := math.Inf(-1), k.lo
 	for i := 0; i <= curveGrid; i++ {
-		t := float64(i) / curveGrid
-		x := k.lo + t*(k.hi-k.lo)
+		x := k.lo + float64(i)/curveGrid*(k.hi-k.lo)
+		t := (math.Exp(x) - b0) / (b1 - b0)
 		if d := (k.g(x)-g0)/span - t; d > best {
 			best, bestX = d, x
 		}
@@ -187,14 +194,16 @@ func (k metricCurve) knee() float64 {
 	return bestX
 }
 
-// atSlope is the x where the slope falls to factor times the slope at the
-// knee (the nearest grid point; the ends hold when it never gets there).
+// atSlope is the x where the goodness gained per byte falls to factor times
+// its value at the knee (the nearest grid point; the ends hold when it never
+// gets there). A factor of 2 sits where a byte buys twice what it does at
+// the knee, so less size than the knee; 0.5 spends more.
 func (k metricCurve) atSlope(factor float64) float64 {
-	target := factor * k.slope(k.knee())
+	target := factor * k.perByte(k.knee())
 	best, bestX := math.Inf(1), k.lo
 	for i := 0; i <= curveGrid; i++ {
 		x := k.lo + float64(i)/curveGrid*(k.hi-k.lo)
-		if d := math.Abs(k.slope(x) - target); d < best {
+		if d := math.Abs(k.perByte(x) - target); d < best {
 			best, bestX = d, x
 		}
 	}
