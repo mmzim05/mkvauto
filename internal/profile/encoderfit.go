@@ -89,6 +89,13 @@ type GroupSweep struct {
 	Points []SweepPoint
 }
 
+// DefaultMaxCRF: on the 12 and 25 subset groups of Home Alone 2, CRF 30 was
+// already visible on three clean face close-ups and 36 slight on nine more
+// (by eye, #123). With the loosened floors the balanced plan's median CRF is
+// 27 (max 33): the cap 28 costs 3% of the size, 30 costs 1%. PROVISIONAL: the
+// owner decides at the end (#95).
+var DefaultMaxCRF = map[string]int{"balanced": 28, "saver": 32}
+
 // PresetSlope are the three presets: the point on each metric's line where
 // its slope (goodness gained per byte) is this factor of the slope at the
 // knee. Below 1 spends more bytes (quality), above 1 stops sooner (saver). PROVISIONAL: the "slope rule for stricter" is deferred (#123).
@@ -381,6 +388,10 @@ type PresetPlan struct {
 type PlanOptions struct {
 	Metrics []Metric // nil: DefaultMetrics
 	MinCRF  int      // default 10
+	// MaxCRF caps the CRF per preset name (nil: DefaultMaxCRF; an empty map
+	// caps nothing). No metric tells the smoothing the eye sees on clean
+	// faces from what it does not (#123), so the cap is a plain guard.
+	MaxCRF map[string]int
 	// MaxStep is the most the CRFs of adjacent scenes may differ; 0 leaves
 	// them alone. PROVISIONAL: the adjacency test is deferred (#123).
 	MaxStep int
@@ -394,6 +405,9 @@ type PlanOptions struct {
 func PlanPresets(scenes []PassScene, sweeps []GroupSweep, opt PlanOptions) ([]PresetPlan, error) {
 	if opt.Metrics == nil {
 		opt.Metrics = DefaultMetrics
+	}
+	if opt.MaxCRF == nil {
+		opt.MaxCRF = DefaultMaxCRF
 	}
 	if opt.MinCRF == 0 {
 		opt.MinCRF = 10
@@ -420,6 +434,10 @@ func PlanPresets(scenes []PassScene, sweeps []GroupSweep, opt PlanOptions) ([]Pr
 			c, err := ChooseCRF(sw, opt.Metrics, ps.Slope, opt.MinCRF)
 			if err != nil {
 				return nil, err
+			}
+			if m := opt.MaxCRF[ps.Name]; m > 0 && c.CRF > m {
+				c.Reasons = append(c.Reasons, fmt.Sprintf("CRF %d capped at %d", c.CRF, m))
+				c.CRF = m
 			}
 			choices[sc.Group] = c
 			for _, r := range c.Reasons {

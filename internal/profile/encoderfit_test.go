@@ -288,3 +288,24 @@ func TestFloorsFromReplacesTheFloorsOfTheNamedMetrics(t *testing.T) {
 		t.Error("an unknown metric must fail")
 	}
 }
+
+func TestThePresetCapsLimitTheChosenCRF(t *testing.T) {
+	scenes := []PassScene{{ID: 1, Group: 1, Start: 0, End: 100}}
+	sweeps := []GroupSweep{syntheticSweep(1, 1)}
+	free, err := PlanPresets(scenes, sweeps, PlanOptions{MaxCRF: map[string]int{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capped, err := PlanPresets(scenes, sweeps, PlanOptions{MaxCRF: map[string]int{"balanced": 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, pl := range capped {
+		if pl.Name == "balanced" && pl.Scenes[0].CRF != 20 && free[i].Scenes[0].CRF > 20 {
+			t.Errorf("balanced CRF %d, want the cap 20 (uncapped %d)", pl.Scenes[0].CRF, free[i].Scenes[0].CRF)
+		}
+		if pl.Name != "balanced" && pl.Scenes[0].CRF != free[i].Scenes[0].CRF {
+			t.Errorf("%s changed by a cap on balanced", pl.Name)
+		}
+	}
+}
