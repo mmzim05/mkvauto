@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -42,6 +44,30 @@ var DefaultMetrics = []Metric{
 	{Name: "cambi", Weight: 2, LowerBetter: true, Floor: 4, HasFloor: true},
 	{Name: "xpsnr", Weight: 1, Floor: 38, HasFloor: true},
 	{Name: "softness", Weight: 1, LowerBetter: true},
+}
+
+// FloorsFrom is DefaultMetrics with the floors of "name=value,..." replaced
+// (a metric named that has no floor gets one), for trying floors on saved
+// sweeps.
+func FloorsFrom(spec string) ([]Metric, error) {
+	out := append([]Metric(nil), DefaultMetrics...)
+	for _, kv := range strings.Split(spec, ",") {
+		name, val, ok := strings.Cut(strings.TrimSpace(kv), "=")
+		v, err := strconv.ParseFloat(val, 64)
+		if !ok || err != nil {
+			return nil, fmt.Errorf("floor %q: want name=value", kv)
+		}
+		found := false
+		for i := range out {
+			if out[i].Name == name {
+				out[i].Floor, out[i].HasFloor, found = v, true, true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("floor %q: no metric %q", kv, name)
+		}
+	}
+	return out, nil
 }
 
 // SweepPoint is one encode of a group's clips at one CRF.

@@ -25,13 +25,22 @@ import (
 func runTune(args []string) error {
 	fs := flag.NewFlagSet("tune", flag.ContinueOnError)
 	preset := fs.String("preset", "balanced", "quality, balanced or saver")
-	stage := fs.String("stage", "all", "tune, final or all")
+	stage := fs.String("stage", "all", "tune, final, all, or plan (new plans from the saved sweeps)")
 	out := fs.String("out", "", "final encode (default DIR/final.mkv)")
 	parallel := fs.Bool("parallel", false, "grain pass beside the encoder sweeps")
 	jobs := fs.Int("jobs", max(1, runtime.NumCPU()/6), "groups or scenes handled side by side in each phase")
+	floors := fs.String("floors", "", "metric floors for the plans, name=value,... (e.g. cvvdp=8.5,vmaf_mean=88): replaces the defaults")
 	subset := fs.String("subset", "", "subset.json (a {\"groups\": [...]} file): tune only these groups, no final encode")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var planOpt profile.PlanOptions
+	if *floors != "" {
+		m, err := profile.FloorsFrom(*floors)
+		if err != nil {
+			return err
+		}
+		planOpt.Metrics = m
 	}
 	var only []int
 	if *subset != "" {
@@ -65,7 +74,7 @@ func runTune(args []string) error {
 	}
 	score := profile.NewScorer(ctx, func(msg string) { say("%s", msg) })
 	if *stage == "tune" || *stage == "all" {
-		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, Jobs: *jobs, Only: only,
+		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, Jobs: *jobs, Only: only, Plan: planOpt,
 			ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
 		deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score,
 			Grain:    profile.GrainOptions{Lossless: true, Seconds: 4},
@@ -79,6 +88,23 @@ func runTune(args []string) error {
 		}
 		for _, pl := range res.Plans {
 			say("preset %s: about %s, %s", pl.Name, profile.BytesText(pl.EstBytes), profile.TimeText(pl.EstTime))
+		}
+	}
+	if *stage == "plan" { // new plans from the saved sweeps (other floors), printed, nothing written
+		res, err := profile.LoadTuning(dir)
+		if err != nil {
+			return err
+		}
+		plans, err := profile.PlanPresets(res.Scenes, res.Sweeps, planOpt)
+		if err != nil {
+			return err
+		}
+		for _, pl := range plans {
+			crf := map[int]int{}
+			for _, sc := range pl.Scenes {
+				crf[sc.Group] = sc.CRF
+			}
+			say("preset %s: about %s, %s; CRF by group %v", pl.Name, profile.BytesText(pl.EstBytes), profile.TimeText(pl.EstTime), crf)
 		}
 	}
 	if *stage == "final" || *stage == "all" {

@@ -270,3 +270,21 @@ func TestAFloorTheBestPointMissesIsLeftOut(t *testing.T) {
 		t.Errorf("no reason: %v", c.Reasons)
 	}
 }
+
+func TestFloorsFromReplacesTheFloorsOfTheNamedMetrics(t *testing.T) {
+	m, err := FloorsFrom("cvvdp=8.5, vmaf_mean=88")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range m {
+		if x.Name == "cvvdp" && x.Floor != 8.5 || x.Name == "vmaf_mean" && x.Floor != 88 || x.Name == "xpsnr" && x.Floor != 38 {
+			t.Errorf("%+v", x)
+		}
+	}
+	if DefaultMetrics[0].Floor != 9 {
+		t.Error("the defaults must not change")
+	}
+	if _, err := FloorsFrom("nope=1"); err == nil {
+		t.Error("an unknown metric must fail")
+	}
+}
