@@ -57,8 +57,13 @@ def masks(src):
     return out
 
 
-GHOST_MOVE = 12.0   # raw neighbour differs this much from the frame (grey levels): something moved here
-GHOST_ALIGNED = 6.0  # but the flow-warped neighbour agrees: the motion is real and tracked
+GHOST_MOVE = 3.0    # raw neighbour differs this much from the frame (grey levels): something moved here
+GHOST_ALIGNED = 2.0  # but the flow-warped neighbour agrees: the motion is real and tracked
+
+
+def lp(f):
+    """Noise-free view for the ghost check: faint trails are well below the grain."""
+    return cv2.GaussianBlur(f.astype(np.float32), (0, 0), 2.0)
 
 
 def ghost(ref, test, fm):
@@ -72,10 +77,10 @@ def ghost(ref, test, fm):
     that leaked in (0 = none, 1 = the frame became the neighbour), over those pixels."""
     num = den = 0.0
     for t, (f, ok, _) in enumerate(fm):
-        r = ref[t].astype(np.float32)
-        res = test[t].astype(np.float32) - r
+        r = lp(ref[t])
+        res = lp(test[t]) - r
         for nb in (t + 1,):
-            n = ref[nb].astype(np.float32)
+            n = lp(ref[nb])
             wn = warp(n, f)
             sel = ok & (np.abs(n - r) > GHOST_MOVE) & (np.abs(wn - r) < GHOST_ALIGNED)
             if sel.any():
@@ -83,7 +88,7 @@ def ghost(ref, test, fm):
                 num += (res[sel] * d).sum()
                 den += (d * d).sum()
         if t > 0:
-            n = ref[t - 1].astype(np.float32)
+            n = lp(ref[t - 1])
             wn = warp(n, fm[t - 1][2])
             sel = ok & (np.abs(n - r) > GHOST_MOVE) & (np.abs(wn - r) < GHOST_ALIGNED)
             if sel.any():

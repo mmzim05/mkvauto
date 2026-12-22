@@ -5,7 +5,7 @@ usage: dn_bench.py WORKERS [group ids...]"""
 import sys, os, json, subprocess, time, shutil, multiprocessing as mp
 H=os.path.expanduser('~/mkvauto-dev'); AI=H+'/ai'; PY=H+'/venv/bin/python'; OUT=AI+'/bench2'   # bench/ is the run without the ghosting check, kept
 env=dict(os.environ, PATH=H+'/bin/ffmpeg:'+os.environ['PATH'])
-KEPT=95.0; MAXGHOST=0.08
+KEPT=95.0; MAXGHOST=0.05
 VKF='vulkan'; 
 def f_hq(s): return ('ff',f'hqdn3d={s:g}:{0.75*s:g}:{1.5*s:g}:{1.5*s:g}')
 def f_fft(s): return ('ff',f'fftdnoiz=sigma={s:g}')

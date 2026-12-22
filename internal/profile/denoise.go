@@ -92,10 +92,11 @@ func DetailKept(min float64) Criterion {
 	}
 }
 
-// DefaultMaxGhost is the most ghosting a denoised clip may show. On Home Alone
-// 2 (#125): the clip whose moving text was smeared into trails measured .14,
-// spatial and motion-compensated denoisers .00 to .04.
-const DefaultMaxGhost = 0.08
+// DefaultMaxGhost is the most ghosting a denoised clip may show (on the
+// noise-free view, see ghost() in denoise_measure.py). Home Alone 2 (#125):
+// atadenoise that smeared a faint watermark and moving text into trails
+// measured .09 to .14; spatial and motion-compensated denoisers .00 to .03.
+const DefaultMaxGhost = 0.05
 
 // NoGhost accepts a clip whose ghosting is at most max.
 func NoGhost(max float64) Criterion {
