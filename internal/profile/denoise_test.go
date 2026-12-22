@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeMeter reads the filter a fake denoise wrote into the "clip" and
@@ -139,19 +140,27 @@ func TestPipeChunkFeedsTheEncoderWithoutAFile(t *testing.T) {
 // MKVAUTO_TEST_CLIP is a clip to tune on for real (with MKVAUTO_TEST_PYTHON,
 // a Python that has opencv and numpy); ffmpeg and ffprobe come from the PATH.
 func TestTuneDenoiseOnARealClip(t *testing.T) {
-	clip := os.Getenv("MKVAUTO_TEST_CLIP")
-	if clip == "" {
+	clips := os.Getenv("MKVAUTO_TEST_CLIP") // one or more, comma separated
+	if clips == "" {
 		t.Skip("MKVAUTO_TEST_CLIP not set")
 	}
+	ctx := context.Background()
 	meter := PythonMeter{Python: os.Getenv("MKVAUTO_TEST_PYTHON")}
-	if err := meter.Check(context.Background()); err != nil {
+	if err := meter.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	choice, err := TuneDenoise(context.Background(), clip, DenoiseOptions{Meter: meter, WorkDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
+	ok, why := GPUDenoise(ctx)
+	t.Logf("GPU denoise: %v %s", ok, why)
+	for _, clip := range strings.Split(clips, ",") {
+		start := time.Now()
+		choice, err := TuneDenoise(ctx, clip, DenoiseOptions{Meter: meter, WorkDir: t.TempDir(),
+			Denoisers: ActiveDenoisers(ctx), Size: quickSize})
+		if err != nil {
+			t.Fatal(err)
+		}
+		choice.Series = nil
+		t.Logf("%s: %+v in %s", clip, choice, time.Since(start).Round(time.Second))
 	}
-	t.Logf("%+v", choice)
 }
 
 func TestHwFilterSplitsTheDeviceFromTheGraph(t *testing.T) {
