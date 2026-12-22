@@ -94,6 +94,18 @@ func TestSmoothScalesPullsAJumpDown(t *testing.T) {
 	}
 }
 
+func TestASceneWithoutGrainDoesNotZeroItsNeighbours(t *testing.T) {
+	// #132: one grainless scene pulled the whole film to strength 0.
+	s := []float64{1.2, 1.4, 0, 1.05, 3, 0}
+	SmoothScales(s, 1.5)
+	want := []float64{1.2, 1.4, 0, 1.05, 1.575, 0}
+	for i := range want {
+		if math.Abs(s[i]-want[i]) > 1e-9 {
+			t.Fatalf("got %v, want %v", s, want)
+		}
+	}
+}
+
 func TestJoinGrainTablesRunsEachSceneFromItsStart(t *testing.T) {
 	joined, err := JoinGrainTables([]SceneTable{
 		{Start: 0, Table: testTable(100), Scale: 1},

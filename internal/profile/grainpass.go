@@ -272,17 +272,23 @@ func CheckGrainMembers(ctx context.Context, group SceneGrain, members []GrainCli
 
 // SmoothScales keeps the strengths of neighbouring scenes within maxRatio
 // of each other (default 1.5), pulling the stronger one down, so the grain
-// does not jump at a cut. It changes the slice and returns how many it moved.
+// does not jump at a cut. A scene without grain (0) is a boundary, never a
+// neighbour to match: matching it pulled a whole film to 0 (#132). It
+// changes the slice and returns how many it moved.
 func SmoothScales(scales []float64, maxRatio float64) int {
 	if maxRatio <= 1 {
 		maxRatio = 1.5
 	}
 	before := append([]float64(nil), scales...)
 	for i := 1; i < len(scales); i++ {
-		scales[i] = math.Min(scales[i], scales[i-1]*maxRatio)
+		if scales[i-1] > 0 {
+			scales[i] = math.Min(scales[i], scales[i-1]*maxRatio)
+		}
 	}
 	for i := len(scales) - 2; i >= 0; i-- {
-		scales[i] = math.Min(scales[i], scales[i+1]*maxRatio)
+		if scales[i+1] > 0 {
+			scales[i] = math.Min(scales[i], scales[i+1]*maxRatio)
+		}
 	}
 	moved := 0
 	for i := range scales {
