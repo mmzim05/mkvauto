@@ -1,0 +1,16 @@
+0
+12 groups, 98 members measured (groups with a denoiser; strengths in shares of noise removed)
+option                                          ejected  groups size loss  film groups  sweeps h
+now (leader at 95%)                             56/98        68      0.0%          275      11.5
+(c) leader margin 96%                           50/98        62      1.2%          259      10.8
+(c) leader margin 97%                           29/98        41      4.0%          202       8.4
+(c) leader margin 98%                           19/98        31      8.0%          175       7.3
+(e) group strength lowered until all pass       18/98        30      8.1%          172       7.2
+(e3) lowered, <= 3% size loss, rest ejected     32/98        44      2.3%          210       8.7
+(f) failed members regrouped in bands <= 3% size bands13         25      0.7%          158       6.6
+(f) failed members regrouped in bands <= 5% size bands9          21      1.0%          147       6.1
+(f) failed members regrouped in bands <= 8% size bands7          19      2.0%          142       5.9
+(f) failed members regrouped in bands <= 12% size bands5          17      2.9%          137       5.7
+(f) failed members regrouped in bands <= 20% size bands4          16      3.5%          134       5.6
+(a/b) members >= 92% (not adopted)              23/98        35       n/a          185       7.7
+(a/b) members >= 90% (not adopted)              14/98        26       n/a          161       6.7
