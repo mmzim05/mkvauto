@@ -1,0 +1,11 @@
+size at matched quality vs default (mean over groups of the weighted ln ratio -> ratio), groups better, time ratio
+tune0-tf2-qm4          size 0.918  better in 10/12  time 1.00
+   per metric: cvvdp=0.826 detail_loss=0.900 vmaf_mean=1.038 vmaf_low=0.962 cambi=1.031 xpsnr=0.989 softness=0.696
+tune0                  size 0.958  better in 8/12  time 0.99
+   per metric: cvvdp=0.845 detail_loss=0.975 vmaf_mean=1.030 vmaf_low=0.945 cambi=1.229 xpsnr=0.978 softness=0.730
+tune0-tf2              size 0.962  better in 10/12  time 0.98
+   per metric: cvvdp=0.864 detail_loss=0.938 vmaf_mean=1.107 vmaf_low=1.002 cambi=1.152 xpsnr=1.002 softness=0.714
+tune0-tf0              size 0.969  better in 9/12  time 0.99
+   per metric: cvvdp=0.835 detail_loss=0.907 vmaf_mean=1.143 vmaf_low=1.024 cambi=1.192 xpsnr=1.046 softness=0.807
+tune0-tf2-dlf2-aq0     size 1.014  better in 6/12  time 0.98
+   per metric: cvvdp=0.957 detail_loss=1.075 vmaf_mean=1.125 vmaf_low=0.963 cambi=1.172 xpsnr=0.983 softness=0.760

@@ -26,6 +26,20 @@ type EncodeParams struct {
 	Extra map[string]string
 }
 
+// EncoderSetup is the SVT-AV1 preset and settings an encode uses.
+type EncoderSetup struct {
+	Preset int               `json:"preset"`
+	Extra  map[string]string `json:"extra,omitempty"`
+}
+
+// DefaultEncoderExtra are the SVT-AV1 settings (besides the preset and CRF)
+// of the sweeps and the final encode. From the screening and the matched-
+// quality comparison on the 12-group Home Alone 2 subset (#123): tune 0
+// (VQ), temporal filtering 2 and quantisation matrices at qm-min 4 need
+// about 8% fewer bytes than the defaults for the same scores, 10 of 12
+// groups better, no visible difference at equal size, same encode time.
+var DefaultEncoderExtra = map[string]string{"tune": "0", "enable-tf": "2", "enable-qm": "1", "qm-min": "4"}
+
 // EncodeResult is what one encode cost.
 type EncodeResult struct {
 	Bytes   int64
@@ -156,6 +170,9 @@ type ScreenResult struct {
 	Name, Value string
 	SizeRatio   float64 // its size over the default's
 	TimeRatio   float64
+	// Err is why the value could not be tried (the encoder refused it); the
+	// other fields are then 0 and the next value goes on.
+	Err string `json:",omitempty"`
 	// Gain is the effect in ln-size units: the size saved plus the quality
 	// change expressed as the size the default's own curve would trade for it
 	// (positive: the value is more efficient than the default). Weighted
@@ -194,7 +211,15 @@ func (r SweepRunner) Screen(ctx context.Context, clips []string, base EncodePara
 			}
 			pt, err := r.one(ctx, clips, p)
 			if err != nil {
-				return results, fmt.Errorf("%s=%s: %w", sp.Name, v, err)
+				if ctx.Err() != nil {
+					return results, fmt.Errorf("%s=%s: %w", sp.Name, v, err)
+				}
+				msg := err.Error()
+				if len(msg) > 300 {
+					msg = msg[len(msg)-300:]
+				}
+				results = append(results, ScreenResult{Name: sp.Name, Value: v, Err: msg})
+				continue
 			}
 			res := ScreenResult{Name: sp.Name, Value: v, SizeRatio: pt.BytesPerSecond / ref.BytesPerSecond,
 				TimeRatio: pt.Seconds / math.Max(ref.Seconds, 1e-9)}

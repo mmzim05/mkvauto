@@ -55,6 +55,7 @@ parameter names as SvtAv1EncApp, `EncodeParams.Extra`); `VMAFScore` gives VMAF m
   limit) when the time is over `Ideal` (default 6 h).
 - **Screening** (`SweepRunner.Screen`): each value of each parameter against the default at one CRF; ranked by
   `Gain`, the size saved plus the quality change valued at the default's own curve.
+- **Encoder settings** (`DefaultEncoderExtra`, saved in `tuning.json` as `encoder`, used by the sweeps and the final encode): tune 0, enable-tf 2, enable-qm 1 with qm-min 4, found by screening each SVT-AV1 setting on the Home Alone 2 subset and comparing configs at matched quality (`scripts/denoise-bench/config_compare.py`): about 8% fewer bytes for the same scores, no visible difference at equal size. Preset 8 default; presets 6 and 10 are a time/size choice (6: about 12% smaller at 1.4x the time).
 - PROVISIONAL, all to be set by the testing step (#123): the floors, the slope factors, `MaxStep`, the weights.
 
 ## Grain pass (phase 4, #121, #127)

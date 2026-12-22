@@ -157,6 +157,8 @@ func forEach(ctx context.Context, n, jobs int, fn func(ctx context.Context, i in
 
 // TuneDeps are the heavy steps of the run.
 type TuneDeps struct {
+	// Encoder is the preset and SVT-AV1 settings of the sweeps and the final encode.
+	Encoder EncoderSetup
 	// Scenes is phase 1: scenes, groups and one raw clip per scene (Clip is
 	// the path relative to dir).
 	Scenes func(ctx context.Context, dir string) (*ScenePass, error)
@@ -196,6 +198,8 @@ type SceneDecision struct {
 
 // TuningResult is the run's output, saved as tuning.json.
 type TuningResult struct {
+	// Encoder is what the sweeps encoded with; the final encode uses the same.
+	Encoder    EncoderSetup    `json:"encoder"`
 	Title      string          `json:"title"`
 	Made       time.Time       `json:"made"`
 	Duration   float64         `json:"duration"`
@@ -228,7 +232,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	if len(set.Only) > 0 {
 		pass = pass.subset(set.Only)
 	}
-	res := &TuningResult{Title: set.Title, Made: time.Now(), Duration: pass.Duration}
+	res := &TuningResult{Encoder: deps.Encoder, Title: set.Title, Made: time.Now(), Duration: pass.Duration}
 	abs := func(rel string) string { return filepath.Join(dir, rel) }
 	byID := map[int]*PassScene{}
 	for i := range pass.Scenes {
@@ -602,7 +606,7 @@ func groupSeconds(p *ScenePass) map[int]float64 {
 
 // FinalDeps are the parts of the final encode a caller can replace.
 type FinalDeps struct {
-	Encode   EncoderCommand // nil: SvtAv1App("", 6, nil)
+	Encode   EncoderCommand // nil: SvtAv1App("", res.Encoder.Preset, res.Encoder.Extra)
 	Grav1    string         // grav1synth ("" : the one found by tools)
 	Parallel int
 	Progress func(done, total int)
@@ -657,7 +661,11 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 	}
 	enc := fd.Encode
 	if enc == nil {
-		enc = SvtAv1App("", 6, nil)
+		preset := res.Encoder.Preset
+		if preset == 0 { // a tuning.json from before the setup was saved
+			preset = 6
+		}
+		enc = SvtAv1App("", preset, res.Encoder.Extra)
 	}
 	work := filepath.Join(dir, "final")
 	chunks, err := EncodeChunks(ctx, FinalSpec{Src: src, WorkDir: work, FPS: fps, Frames: frames, Scenes: res.Scenes,
@@ -721,9 +729,10 @@ type RealOptions struct {
 	Meter     NoiseMeter // nil: PythonMeter{}
 	Denoise   DenoiseOptions
 	Grain     GrainOptions
-	Preset    int       // SVT-AV1 preset of the sweeps (default 8)
-	CRFs      []float64 // the coarse sweep's CRFs (default 18 to 46 in steps of 4)
-	Score     ScoreFunc // nil: VMAFScore
+	Preset    int               // SVT-AV1 preset of the sweeps and the final encode (default 8)
+	Extra     map[string]string // further SVT-AV1 settings (nil: DefaultEncoderExtra)
+	CRFs      []float64         // the coarse sweep's CRFs (default 18 to 46 in steps of 4)
+	Score     ScoreFunc         // nil: VMAFScore
 	Ask       func(ctx context.Context, plans []PresetPlan) (string, error)
 	Progress  func(step string)
 	NoClips   bool
@@ -742,6 +751,9 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 	}
 	if o.Preset == 0 {
 		o.Preset = 8
+	}
+	if o.Extra == nil {
+		o.Extra = DefaultEncoderExtra
 	}
 	if len(o.CRFs) == 0 {
 		o.CRFs = []float64{18, 22, 26, 30, 34, 38, 42, 46}
@@ -781,6 +793,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		return g, err
 	}
 	return TuneDeps{
+		Encoder:  EncoderSetup{Preset: o.Preset, Extra: o.Extra},
 		Stamp:    tuneStamp(o),
 		Progress: o.Progress,
 		Ask:      o.Ask,
@@ -834,7 +847,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			for _, c := range o.CRFs {
 				lo, hi = min(lo, c), max(hi, c)
 			}
-			return r.AdaptiveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset}, o.CRFs, DefaultMetrics, lo, hi)
+			return r.AdaptiveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset, Extra: o.Extra}, o.CRFs, DefaultMetrics, lo, hi)
 		},
 		Grain: func(ctx context.Context, raw, den string) (SceneGrain, error) {
 			opt, err := grain("grain")
@@ -905,7 +918,7 @@ func TimeText(d time.Duration) string { return timeText(d) }
 
 // tuneStampVersion changes with an algorithm of the steps, so old finished
 // units are not reused.
-const tuneStampVersion = 3
+const tuneStampVersion = 4
 
 // tuneStamp names what the real steps measure with.
 func tuneStamp(o RealOptions) string {
@@ -919,8 +932,8 @@ func tuneStamp(o RealOptions) string {
 	for _, dn := range denoisers {
 		names += fmt.Sprintf("%s(%s,%v);", dn.Name, dn.Filter(1.5), dn.Map)
 	}
-	return fmt.Sprintf("v%d|preset %d|crfs %v|metrics %+v|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain %+v|%v",
-		tuneStampVersion, o.Preset, o.CRFs, DefaultMetrics, DefaultDetailKept, d.StepShare, d.FineSteps,
+	return fmt.Sprintf("v%d|preset %d %v|crfs %v|metrics %+v|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain %+v|%v",
+		tuneStampVersion, o.Preset, o.Extra, o.CRFs, DefaultMetrics, DefaultDetailKept, d.StepShare, d.FineSteps,
 		d.MinGain, d.ExcerptFrames, names, struct {
 			L    bool
 			C, S float64

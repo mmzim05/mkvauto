@@ -21,7 +21,7 @@ var screenParams = []ScreenParam{
 	{Name: "variance-boost-strength", Values: []string{"1", "3", "4"}, With: map[string]string{"enable-variance-boost": "1"}},
 	{Name: "variance-octile", Values: []string{"3", "7"}, With: map[string]string{"enable-variance-boost": "1"}},
 	{Name: "variance-boost-curve", Values: []string{"1", "2"}, With: map[string]string{"enable-variance-boost": "1"}},
-	{Name: "tune", Values: []string{"0", "2", "3", "4"}},
+	{Name: "tune", Values: []string{"0", "2", "4"}},
 	{Name: "enable-qm", Values: []string{"1"}},
 	{Name: "qm-min", Values: []string{"0", "4", "12"}, With: map[string]string{"enable-qm": "1"}},
 	{Name: "tf-strength", Values: []string{"1", "2", "4"}},
@@ -86,6 +86,15 @@ func TestScreenRealGroups(t *testing.T) {
 	if len(list) == 0 {
 		t.Fatalf("no plan %q", preset)
 	}
+	params := screenParams
+	if only := os.Getenv("MKVAUTO_TEST_ONLY"); only != "" { // comma list of setting names
+		params = nil
+		for _, sp := range screenParams {
+			if strings.Contains(","+only+",", ","+sp.Name+",") {
+				params = append(params, sp)
+			}
+		}
+	}
 	ctx := context.Background()
 	score := NewScorer(ctx, func(msg string) { t.Log(msg) })
 	type groupOut struct {
@@ -108,7 +117,7 @@ func TestScreenRealGroups(t *testing.T) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			r := SweepRunner{Encode: SVTEncode, Score: score, WorkDir: t.TempDir()}
-			rs, err := r.Screen(ctx, []string{clip}, EncodeParams{CRF: j.crf, Preset: 8}, screenParams, sweeps[j.group], DefaultMetrics)
+			rs, err := r.Screen(ctx, []string{clip}, EncodeParams{CRF: j.crf, Preset: 8}, params, sweeps[j.group], DefaultMetrics)
 			if err != nil {
 				t.Errorf("group %d: %v", j.group, err)
 			}
@@ -186,4 +195,93 @@ func TestGrainPreview(t *testing.T) {
 			t.Logf("group %d scene %d crf %d grain x%.2f -> %s", s.Group, s.Scene, s.CRF, g.Scale, withGrain)
 		}
 	}
+}
+
+// compareConfigs are the SVT-AV1 settings sets swept at several CRFs and
+// compared at matched quality (phase 3, #123); the default is added.
+var compareConfigs = map[string]map[string]string{
+	"default":            {},
+	"tune0":              {"tune": "0"},
+	"tune0-tf2":          {"tune": "0", "enable-tf": "2"},
+	"tune0-tf0":          {"tune": "0", "enable-tf": "0"},
+	"tune0-tf2-dlf2-aq0": {"tune": "0", "enable-tf": "2", "enable-dlf": "2", "aq-mode": "0"},
+	"tune0-tf2-qm4":      {"tune": "0", "enable-tf": "2", "enable-qm": "1", "qm-min": "4"},
+}
+
+// TestCompareConfigs sweeps each config of compareConfigs on each group's
+// denoised leader clip at the chosen CRF -6, -3, 0, +3, +6 and writes every
+// point (MKVAUTO_TEST_TUNE, MKVAUTO_TEST_OUT, MKVAUTO_TEST_JOBS as for
+// TestScreenRealGroups). scripts/denoise-bench/config_compare.py reads it.
+func TestCompareConfigs(t *testing.T) {
+	dir, out := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_OUT")
+	if dir == "" || out == "" {
+		t.Skip("set MKVAUTO_TEST_TUNE and MKVAUTO_TEST_OUT")
+	}
+	jobs, _ := strconv.Atoi(os.Getenv("MKVAUTO_TEST_JOBS"))
+	if jobs < 1 {
+		jobs = 2
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "tuning.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res TuningResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	score := NewScorer(ctx, func(msg string) { t.Log(msg) })
+	type groupOut struct {
+		Group   int
+		CRF     float64
+		Configs map[string][]SweepPoint
+	}
+	var mu sync.Mutex
+	var all []groupOut
+	sem := make(chan struct{}, jobs)
+	var wg sync.WaitGroup
+	seen := map[int]bool{}
+	for _, pl := range res.Plans {
+		if pl.Name != "balanced" {
+			continue
+		}
+		for _, s := range pl.Scenes {
+			if seen[s.Group] {
+				continue
+			}
+			seen[s.Group] = true
+			name := "scene-" + strings.Repeat("0", 4-len(strconv.Itoa(s.Scene))) + strconv.Itoa(s.Scene) + ".mkv"
+			clips, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "denoised", name))
+			if len(clips) == 0 {
+				clips = []string{filepath.Join(dir, "clips", name)}
+			}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(group int, crf float64, clip string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				r := SweepRunner{Encode: SVTEncode, Score: score, WorkDir: t.TempDir()}
+				g := groupOut{Group: group, CRF: crf, Configs: map[string][]SweepPoint{}}
+				var crfs []float64
+				for _, d := range []float64{-6, -3, 0, 3, 6} {
+					crfs = append(crfs, crf+d)
+				}
+				for name, extra := range compareConfigs {
+					sw, err := r.Sweep(ctx, group, []string{clip}, EncodeParams{Preset: 8, Extra: extra}, crfs)
+					if err != nil {
+						t.Errorf("group %d %s: %v", group, name, err)
+						continue
+					}
+					g.Configs[name] = sw.Points
+				}
+				mu.Lock()
+				all = append(all, g)
+				bb, _ := json.MarshalIndent(all, "", " ")
+				os.WriteFile(out, bb, 0o644)
+				mu.Unlock()
+				t.Logf("group %d compared", group)
+			}(s.Group, float64(s.CRF), clips[0])
+		}
+	}
+	wg.Wait()
 }
