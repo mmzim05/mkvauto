@@ -50,3 +50,20 @@ Pairs: gandalf `~/mkvauto-dev/pairs/ha2-size-winners/` (two per algorithm, `pair
   shows a faint trail on the moving hands. The flow-aligned detail criterion does not see temporal ghosting, so an
   atadenoise win is not yet a safe win. Needs a ghosting check (difference between the denoised frame and the raw
   frame warped along the flow) before it can be a candidate.
+
+## With the ghosting check (limit .05), 123 groups: `ha2-ghost.csv`
+
+| algorithm | wins | mean size/raw | gap to best | search s/group |
+|---|---|---|---|---|
+| nlmeans_vulkan | 46 | 0.665 | 0.087 | 51.5 |
+| atadenoise | 34 | 0.675 | 0.096 | 29.9 |
+| fastdvdnet | 15 | 0.842 | 0.264 | 73.3 |
+| hqdn3d | 14 | 0.644 | 0.066 | 31.3 |
+| hqdn3d_temporal | 8 | 0.745 | 0.167 | 23.1 |
+| nlmeans_opencl | 5 | 0.906 | 0.328 | 27.6 |
+| nlmeans_p5r7 | 1 | 0.721 | 0.143 | 72.1 |
+
+Best of all seven: 0.5781. Shortlist hqdn3d + nlmeans_vulkan + fastdvdnet: 0.5955 (+0.017); CPU fallback hqdn3d +
+nlmeans_p5r7: 0.6231 (+0.045). Atadenoise gated to low-motion groups adds only 0.006 (motion share < .05) to
+0.015 (ungated, ghosting) on top of that: dropped. Search time of the shortlist is 156 s per group against 309 s for
+all seven.
