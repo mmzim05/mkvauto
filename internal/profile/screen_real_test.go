@@ -1,0 +1,189 @@
+package profile
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/mmzim/mkvauto/internal/tools"
+)
+
+// screenParams are the SVT-AV1 settings screened one at a time against the
+// default (phase 3, #126). The default of each is in its comment.
+var screenParams = []ScreenParam{
+	{Name: "preset", Values: []string{"6", "7", "10"}}, // 8
+	{Name: "enable-variance-boost", Values: []string{"1"}},
+	{Name: "variance-boost-strength", Values: []string{"1", "3", "4"}, With: map[string]string{"enable-variance-boost": "1"}},
+	{Name: "variance-octile", Values: []string{"3", "7"}, With: map[string]string{"enable-variance-boost": "1"}},
+	{Name: "variance-boost-curve", Values: []string{"1", "2"}, With: map[string]string{"enable-variance-boost": "1"}},
+	{Name: "tune", Values: []string{"0", "2", "3", "4"}},
+	{Name: "enable-qm", Values: []string{"1"}},
+	{Name: "qm-min", Values: []string{"0", "4", "12"}, With: map[string]string{"enable-qm": "1"}},
+	{Name: "tf-strength", Values: []string{"1", "2", "4"}},
+	{Name: "enable-tf", Values: []string{"0", "2"}},
+	{Name: "sharpness", Values: []string{"-3", "3"}},
+	{Name: "luminance-qp-bias", Values: []string{"20", "50", "80"}},
+	{Name: "aq-mode", Values: []string{"0", "1"}},
+	{Name: "enable-cdef", Values: []string{"0"}},
+	{Name: "enable-restoration", Values: []string{"0"}},
+	{Name: "enable-dlf", Values: []string{"0", "2"}},
+	{Name: "hierarchical-levels", Values: []string{"4"}},
+	{Name: "keyint", Values: []string{"-1", "120"}},
+}
+
+// TestScreenRealGroups screens the encoder settings on real clips. Env:
+// MKVAUTO_TEST_TUNE a tune folder with tuning.json and its denoised clips,
+// MKVAUTO_TEST_OUT the result file (JSON), MKVAUTO_TEST_JOBS groups side by
+// side (default 2), MKVAUTO_TEST_PRESET the plan whose CRFs are used
+// (default balanced). Each group's leader clip, denoised, at its chosen CRF.
+func TestScreenRealGroups(t *testing.T) {
+	dir, out := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_OUT")
+	if dir == "" || out == "" {
+		t.Skip("set MKVAUTO_TEST_TUNE and MKVAUTO_TEST_OUT")
+	}
+	jobs, _ := strconv.Atoi(os.Getenv("MKVAUTO_TEST_JOBS"))
+	if jobs < 1 {
+		jobs = 2
+	}
+	preset := os.Getenv("MKVAUTO_TEST_PRESET")
+	if preset == "" {
+		preset = "balanced"
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "tuning.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res TuningResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	sweeps := map[int]GroupSweep{}
+	for _, s := range res.Sweeps {
+		sweeps[s.Group] = s
+	}
+	type job struct {
+		group, scene int
+		crf          float64
+	}
+	var list []job
+	seen := map[int]bool{}
+	for _, pl := range res.Plans {
+		if pl.Name != preset {
+			continue
+		}
+		for _, s := range pl.Scenes {
+			if !seen[s.Group] {
+				seen[s.Group] = true
+				list = append(list, job{s.Group, s.Scene, float64(s.CRF)})
+			}
+		}
+	}
+	if len(list) == 0 {
+		t.Fatalf("no plan %q", preset)
+	}
+	ctx := context.Background()
+	score := NewScorer(ctx, func(msg string) { t.Log(msg) })
+	type groupOut struct {
+		Group   int
+		CRF     float64
+		Results []ScreenResult
+	}
+	var mu sync.Mutex
+	var all []groupOut
+	sem := make(chan struct{}, jobs)
+	var wg sync.WaitGroup
+	for _, j := range list {
+		clips, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "denoised", "scene-"+strings.Repeat("0", 4-len(strconv.Itoa(j.scene)))+strconv.Itoa(j.scene)+".mkv"))
+		if len(clips) == 0 { // no denoiser chosen: the raw clip
+			clips = []string{filepath.Join(dir, "clips", "scene-"+strings.Repeat("0", 4-len(strconv.Itoa(j.scene)))+strconv.Itoa(j.scene)+".mkv")}
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(j job, clip string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			r := SweepRunner{Encode: SVTEncode, Score: score, WorkDir: t.TempDir()}
+			rs, err := r.Screen(ctx, []string{clip}, EncodeParams{CRF: j.crf, Preset: 8}, screenParams, sweeps[j.group], DefaultMetrics)
+			if err != nil {
+				t.Errorf("group %d: %v", j.group, err)
+			}
+			mu.Lock()
+			all = append(all, groupOut{j.group, j.crf, rs})
+			bb, _ := json.MarshalIndent(all, "", " ")
+			os.WriteFile(out, bb, 0o644)
+			mu.Unlock()
+			t.Logf("group %d screened (%d results)", j.group, len(rs))
+		}(j, clips[0])
+	}
+	wg.Wait()
+}
+
+// TestGrainPreview writes, for each group of MKVAUTO_TEST_GROUPS (comma
+// list), the denoised leader clip encoded at the group's chosen CRF with and
+// without the group's grain table, into MKVAUTO_TEST_OUT (a folder), to look
+// at the grain on the encode (phase 3 and 4, #123).
+func TestGrainPreview(t *testing.T) {
+	dir, out, groups := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_PREVIEW"), os.Getenv("MKVAUTO_TEST_GROUPS")
+	if dir == "" || out == "" || groups == "" {
+		t.Skip("set MKVAUTO_TEST_TUNE, MKVAUTO_TEST_PREVIEW and MKVAUTO_TEST_GROUPS")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "tuning.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res TuningResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	gs, err := tools.Grav1synth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(out, 0o755)
+	want := map[int]bool{}
+	for _, g := range strings.Split(groups, ",") {
+		n, _ := strconv.Atoi(g)
+		want[n] = true
+	}
+	for _, pl := range res.Plans {
+		if pl.Name != "balanced" {
+			continue
+		}
+		done := map[int]bool{}
+		for _, s := range pl.Scenes {
+			if !want[s.Group] || done[s.Group] {
+				continue
+			}
+			done[s.Group] = true
+			name := "scene-" + strings.Repeat("0", 4-len(strconv.Itoa(s.Scene))) + strconv.Itoa(s.Scene) + ".mkv"
+			clips, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "denoised", name))
+			if len(clips) == 0 {
+				clips = []string{filepath.Join(dir, "clips", name)}
+			}
+			plain := filepath.Join(out, "g"+strconv.Itoa(s.Group)+"-nograin.mkv")
+			if _, err := SVTEncode(context.Background(), clips[0], EncodeParams{CRF: float64(s.CRF), Preset: 8}, plain); err != nil {
+				t.Fatal(err)
+			}
+			var sg savedGrain
+			gb, _ := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(clips[0])), "grain-"+strconv.Itoa(s.Group)+".json"))
+			if err := json.Unmarshal(gb, &sg); err != nil {
+				t.Fatalf("grain of group %d: %v", s.Group, err)
+			}
+			g := sg.Grains[s.Scene]
+			if g.Table == "" {
+				t.Logf("group %d has no grain", s.Group)
+				continue
+			}
+			withGrain := filepath.Join(out, "g"+strconv.Itoa(s.Group)+"-grain.mkv")
+			if err := applyGrainTable(context.Background(), gs, plain, withGrain, scaleGrainTable(g.Table, g.Scale)); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("group %d scene %d crf %d grain x%.2f -> %s", s.Group, s.Scene, s.CRF, g.Scale, withGrain)
+		}
+	}
+}

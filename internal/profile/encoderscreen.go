@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -145,6 +146,9 @@ func (r SweepRunner) Sweep(ctx context.Context, group int, clips []string, base 
 type ScreenParam struct {
 	Name   string
 	Values []string
+	// With are settings set along with each value, for a parameter that does
+	// nothing alone (variance-octile needs enable-variance-boost=1).
+	With map[string]string
 }
 
 // ScreenResult is one tried value against the default encode.
@@ -178,7 +182,16 @@ func (r SweepRunner) Screen(ctx context.Context, clips []string, base EncodePara
 			for k, val := range base.Extra {
 				p.Extra[k] = val
 			}
-			p.Extra[sp.Name] = v
+			for k, val := range sp.With {
+				p.Extra[k] = val
+			}
+			if sp.Name == "preset" { // the encoder preset is not an -svtav1-params option
+				if n, err := strconv.Atoi(v); err == nil {
+					p.Preset = n
+				}
+			} else {
+				p.Extra[sp.Name] = v
+			}
 			pt, err := r.one(ctx, clips, p)
 			if err != nil {
 				return results, fmt.Errorf("%s=%s: %w", sp.Name, v, err)
