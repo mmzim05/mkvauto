@@ -30,6 +30,7 @@ func runTune(args []string) error {
 	out := fs.String("out", "", "final encode (default DIR/final.mkv)")
 	parallel := fs.Bool("parallel", false, "grain pass beside the encoder sweeps")
 	jobs := fs.Int("jobs", max(1, runtime.NumCPU()/6), "groups or scenes handled side by side in each phase")
+	finalJobs := fs.Int("final-jobs", max(2, runtime.NumCPU()/4), "scenes the final encode makes side by side (each runs an encoder and a decoder)")
 	floors := fs.String("floors", "", "metric floors for the plans, name=value,... (e.g. cvvdp=8.5,vmaf_mean=88): replaces the defaults")
 	denoisers := fs.String("denoisers", "", "the denoiser candidates by name (e.g. hqdn3d,nlmeans_vulkan), to match another machine's folder; default: this machine's")
 	subset := fs.String("subset", "", "subset.json (a {\"groups\": [...]} file): tune only these groups, no final encode")
@@ -128,7 +129,7 @@ func runTune(args []string) error {
 		if err != nil {
 			return err
 		}
-		fd := profile.FinalDeps{Parallel: 2, CheckSpots: profile.CheckSpots(float64(frames) / fps), Score: score,
+		fd := profile.FinalDeps{Parallel: *finalJobs, CheckSpots: profile.CheckSpots(float64(frames) / fps), Score: score,
 			Progress: func(done, total int) { say("encoding scenes %d of %d", done, total) }}
 		r, err := profile.RunFinal(ctx, src, dir, *out, fps, frames, res, nil, fd)
 		if r != nil {
