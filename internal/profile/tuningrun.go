@@ -410,16 +410,20 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		}
 		choices[groups[gi].ID] = choice
 	}
-	// the denoised clips, and every later finished unit, are kept in a folder
-	// named by what they come from: this run's settings and denoise choices
-	ck := "ckpt-" + runStamp(deps.Stamp, groups, choices)
+	// a group's denoised clips and every later finished unit of it are kept
+	// in a folder named by what they come from: the settings, the group's
+	// scenes and its denoise choice, so a run over more groups (the widening,
+	// #123) reuses the groups it already did
+	ckOf := map[int]string{}
 	denoised := map[int]string{}
-	if err := os.MkdirAll(filepath.Join(dir, ck, "denoised"), 0o755); err != nil {
-		return nil, err
-	}
 	type applyJob struct{ id, group int }
 	var applies []applyJob
 	for _, grp := range groups {
+		ck := "ckpt-" + runStamp(deps.Stamp, []PassGroup{grp}, choices)
+		ckOf[grp.ID] = ck
+		if err := os.MkdirAll(filepath.Join(dir, ck, "denoised"), 0o755); err != nil {
+			return nil, err
+		}
 		for _, id := range grp.Scenes {
 			applies = append(applies, applyJob{id, grp.ID})
 			denoised[id] = filepath.Join(ck, "denoised", fmt.Sprintf("scene-%04d.mkv", id))
@@ -468,7 +472,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 				clips = append(clips, abs(denoised[id]))
 			}
 			var sw GroupSweep
-			saved := filepath.Join(dir, ck, fmt.Sprintf("sweep-%d.json", grp.ID))
+			saved := filepath.Join(dir, ckOf[grp.ID], fmt.Sprintf("sweep-%d.json", grp.ID))
 			if !readJSON(saved, &sw) {
 				var err error
 				if sw, err = deps.Sweep(ctx, grp.ID, clips); err != nil {
@@ -494,7 +498,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			grp := groups[gi]
 			leader := grp.Scenes[0]
 			var memo savedGrain
-			saved := filepath.Join(dir, ck, fmt.Sprintf("grain-%d.json", grp.ID))
+			saved := filepath.Join(dir, ckOf[grp.ID], fmt.Sprintf("grain-%d.json", grp.ID))
 			if readJSON(saved, &memo) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -1010,12 +1014,16 @@ func TimeText(d time.Duration) string { return timeText(d) }
 
 // tuneStampVersion changes with an algorithm of the steps, so old finished
 // units are not reused.
-const tuneStampVersion = 4
+const tuneStampVersion = 5
 
 // tuneStamp names what the real steps measure with.
 func tuneStamp(o RealOptions) string {
 	d := o.Denoise
 	d.defaults()
+	metricNames := ""
+	for _, m := range DefaultMetrics {
+		metricNames += m.Name + "," // floors and weights only affect the plan, not the measuring
+	}
 	names := ""
 	denoisers := o.Denoisers
 	if denoisers == nil {
@@ -1024,8 +1032,8 @@ func tuneStamp(o RealOptions) string {
 	for _, dn := range denoisers {
 		names += fmt.Sprintf("%s(%s,%v);", dn.Name, dn.Filter(1.5), dn.Map)
 	}
-	return fmt.Sprintf("v%d|preset %d %v|crfs %v|metrics %+v|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain %+v|%v",
-		tuneStampVersion, o.Preset, o.Extra, o.CRFs, DefaultMetrics, DefaultDetailKept, d.StepShare, d.FineSteps,
+	return fmt.Sprintf("v%d|preset %d %v|crfs %v|metrics %s|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain %+v|%v",
+		tuneStampVersion, o.Preset, o.Extra, o.CRFs, metricNames, DefaultDetailKept, d.StepShare, d.FineSteps,
 		d.MinGain, d.ExcerptFrames, names, struct {
 			L    bool
 			C, S float64

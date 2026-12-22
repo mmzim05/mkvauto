@@ -277,11 +277,11 @@ func TestFloorsFromReplacesTheFloorsOfTheNamedMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, x := range m {
-		if x.Name == "cvvdp" && x.Floor != 8.5 || x.Name == "vmaf_mean" && x.Floor != 88 || x.Name == "xpsnr" && x.Floor != 38 {
+		if x.Name == "cvvdp" && x.Floor != 8.5 || x.Name == "vmaf_mean" && x.Floor != 88 || x.Name == "xpsnr" && x.Floor != DefaultMetrics[5].Floor {
 			t.Errorf("%+v", x)
 		}
 	}
-	if DefaultMetrics[0].Floor != 9 {
+	if DefaultMetrics[2].Name == "vmaf_mean" && DefaultMetrics[2].Floor == 88 {
 		t.Error("the defaults must not change")
 	}
 	if _, err := FloorsFrom("nope=1"); err == nil {

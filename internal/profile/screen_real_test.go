@@ -285,3 +285,61 @@ func TestCompareConfigs(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestEncodeDetailKept encodes each group's denoised leader clip at several
+// CRFs and measures with the denoise meter how much of the clip's own detail
+// (flow-aligned, the denoise criterion) the encode keeps: a candidate for the
+// metric that tells a visibly smoothed encode from an invisible one (#123).
+// MKVAUTO_TEST_TUNE the tune folder, MKVAUTO_TEST_CASES "116:27,30,32;120:23,33".
+func TestEncodeDetailKept(t *testing.T) {
+	dir, cases := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_CASES")
+	if dir == "" || cases == "" {
+		t.Skip("set MKVAUTO_TEST_TUNE and MKVAUTO_TEST_CASES")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "tuning.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res TuningResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	sceneOf := map[int]int{}
+	for _, pl := range res.Plans {
+		if pl.Name == "balanced" {
+			for _, s := range pl.Scenes {
+				if _, ok := sceneOf[s.Group]; !ok {
+					sceneOf[s.Group] = s.Scene
+				}
+			}
+		}
+	}
+	ctx := context.Background()
+	meter := PythonMeter{Python: os.Getenv("MKVAUTO_PYTHON")}
+	for _, c := range strings.Split(cases, ";") {
+		gs, list, _ := strings.Cut(c, ":")
+		g, _ := strconv.Atoi(gs)
+		name := "scene-" + strings.Repeat("0", 4-len(strconv.Itoa(sceneOf[g]))) + strconv.Itoa(sceneOf[g]) + ".mkv"
+		clips, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "denoised", name))
+		if len(clips) == 0 {
+			clips = []string{filepath.Join(dir, "clips", name)}
+		}
+		ms, err := openMeter(ctx, meter, clips[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cs := range strings.Split(list, ",") {
+			crf, _ := strconv.ParseFloat(cs, 64)
+			out := filepath.Join(t.TempDir(), "e.mkv")
+			if _, err := SVTEncode(ctx, clips[0], EncodeParams{CRF: crf, Preset: res.Encoder.Preset, Extra: res.Encoder.Extra}, out); err != nil {
+				t.Fatal(err)
+			}
+			m, err := ms.Test(ctx, out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("group %d crf %g: detail kept %.4f noise %.4f ghost %.4f", g, crf, m.Detail/ms.Ref.Detail, m.Noise/max(ms.Ref.Noise, 1e-9), m.Ghost)
+		}
+		ms.Close()
+	}
+}

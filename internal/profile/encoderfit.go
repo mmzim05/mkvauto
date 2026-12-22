@@ -34,15 +34,18 @@ type Metric struct {
 }
 
 // DefaultMetrics are the planned metrics with their weights. The floors are
-// PROVISIONAL, loose guesses (deferred to the testing step, #123): they only
-// catch a sweep that went badly wrong.
+// loosened by eye on the 12 subset groups (#123): the earlier 9 / 93 / 85 / 38
+// lifted the CRF by up to 10 steps on dark or grainy scenes where the eye saw
+// no change (g120, g115, g57) at twice the size. They catch a sweep that went
+// badly wrong; they cannot tell smoothing the eye sees on clean faces from
+// what it does not, so the quality preset, not these, guards near-lossless.
 var DefaultMetrics = []Metric{
-	{Name: "cvvdp", Weight: 3, Floor: 9.0, HasFloor: true},
+	{Name: "cvvdp", Weight: 3, Floor: 8.5, HasFloor: true},
 	{Name: "detail_loss", Weight: 3, LowerBetter: true, Floor: 0.08, HasFloor: true},
-	{Name: "vmaf_mean", Weight: 2, Floor: 93, HasFloor: true},
-	{Name: "vmaf_low", Weight: 2, Floor: 85, HasFloor: true},
+	{Name: "vmaf_mean", Weight: 2, Floor: 91, HasFloor: true},
+	{Name: "vmaf_low", Weight: 2, Floor: 80, HasFloor: true},
 	{Name: "cambi", Weight: 2, LowerBetter: true, Floor: 4, HasFloor: true},
-	{Name: "xpsnr", Weight: 1, Floor: 38, HasFloor: true},
+	{Name: "xpsnr", Weight: 1, Floor: 36, HasFloor: true},
 	{Name: "softness", Weight: 1, LowerBetter: true},
 }
 
