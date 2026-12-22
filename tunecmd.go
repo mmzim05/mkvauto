@@ -130,7 +130,8 @@ func runTune(args []string) error {
 			return err
 		}
 		fd := profile.FinalDeps{Parallel: *finalJobs, CheckSpots: profile.CheckSpots(float64(frames) / fps), Score: score,
-			Progress: func(done, total int) { say("encoding scenes %d of %d", done, total) }}
+			Progress: func(done, total int) { say("encoding scenes %d of %d", done, total) },
+			Note:     func(n string) { say("%s", n) }}
 		r, err := profile.RunFinal(ctx, src, dir, *out, fps, frames, res, nil, fd)
 		if r != nil {
 			for _, ck := range r.Checks {

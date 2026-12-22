@@ -729,6 +729,8 @@ type FinalDeps struct {
 	// CheckSpots are the stretches (seconds) the end-to-end check measures.
 	CheckSpots []float64
 	Score      ScoreFunc
+	// Note gets what the encode changed from the plan (nil: not told).
+	Note func(string)
 }
 
 // FinalResult is what the final encode made.
@@ -743,7 +745,8 @@ type FinalResult struct {
 // frames are the source's. denoisers resolves a choice to its filter.
 func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int,
 	res *TuningResult, denoisers []Denoiser, fd FinalDeps) (*FinalResult, error) {
-	if denoisers == nil {
+	explicit := denoisers != nil
+	if !explicit {
 		denoisers = AllDenoisers()
 	}
 	var plan *PresetPlan
@@ -759,14 +762,37 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 	for _, s := range plan.Scenes {
 		crf[s.Scene] = s.CRF
 	}
+	// Without a GPU, a scene the Vulkan nlmeans was chosen for gets the CPU
+	// nlmeans at the same setting: not the same output (smaller patch and
+	// search), but the owner took it over the Vulkan software driver, which
+	// makes 0.35 frames a second against about 9 (#123).
+	cpuFor := map[string]string{}
+	if !explicit {
+		for _, d := range res.Decisions {
+			if d.Denoise.Denoiser != VulkanDenoiser.Name {
+				continue
+			}
+			if ok, why := GPUDenoise(ctx); !ok {
+				cpuFor[VulkanDenoiser.Name] = DefaultDenoisers[1].Name
+				if fd.Note != nil {
+					fd.Note("no GPU nlmeans on this machine (" + why + "): its scenes get the CPU nlmeans at the same setting")
+				}
+			}
+			break
+		}
+	}
 	filters := map[int]string{}
 	for _, d := range res.Decisions {
 		if d.Denoise.Denoiser == "" {
 			continue
 		}
+		name := d.Denoise.Denoiser
+		if c, ok := cpuFor[name]; ok {
+			name = c
+		}
 		found := false
 		for _, dn := range denoisers {
-			if dn.Name == d.Denoise.Denoiser {
+			if dn.Name == name {
 				filters[d.Scene] = dn.Filter(d.Denoise.Setting)
 				found = true
 			}

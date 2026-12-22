@@ -247,15 +247,33 @@ var (
 func GPUDenoise(ctx context.Context) (ok bool, why string) {
 	gpuOnce.Do(func() {
 		opts, vf := hwFilter(VulkanDenoiser.Filter(2))
-		args := append([]string{"-nostdin", "-v", "error"}, opts...)
+		args := append([]string{"-nostdin", "-v", "verbose"}, opts...)
 		args = append(args, "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=1:duration=1", "-vf", vf, "-frames:v", "1", "-f", "null", "-")
-		if b, err := run(ctx, time.Minute, "ffmpeg", args...); err != nil {
-			gpuWhy = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(b)))
-		} else {
-			gpuOK = true
-		}
+		// the device ffmpeg selects is logged on stderr
+		cctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		b, err := command(cctx, "ffmpeg", args...).CombinedOutput()
+		gpuOK, gpuWhy = gpuUsable(string(b), err)
 	})
 	return gpuOK, gpuWhy
+}
+
+// gpuUsable reads the test run's verbose output. A software Vulkan device
+// (Mesa's llvmpipe, which ffmpeg selects on a machine without a GPU) runs
+// nlmeans_vulkan at about 0.35 frames a second against 9 for the CPU
+// nlmeans on 8 cores, so it counts as no GPU.
+func gpuUsable(out string, err error) (bool, string) {
+	if err != nil {
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		return false, fmt.Sprintf("%v: %s", err, lines[len(lines)-1])
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "selected:") && strings.Contains(l, "(software)") {
+			_, dev, _ := strings.Cut(l, "selected: ")
+			return false, "only a software Vulkan device: " + strings.TrimSpace(dev)
+		}
+	}
+	return true, ""
 }
 
 // ActiveDenoisers are the candidates the search tries on this machine: with

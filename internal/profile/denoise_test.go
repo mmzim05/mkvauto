@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -397,5 +398,20 @@ func TestGroupStrengthGrid(t *testing.T) {
 		bb, _ := json.MarshalIndent(all, "", " ")
 		os.WriteFile(outFile, bb, 0o644)
 		t.Logf("group %d (%s, %d scenes) measured at %d strengths", id, d.Name, len(clips), len(offsets))
+	}
+}
+
+func TestASoftwareVulkanDeviceIsNoGPU(t *testing.T) {
+	sw := "[Vulkan @ 0x1]     0: llvmpipe (LLVM 19.1.7, 256 bits) (software) (0x0)\n" +
+		"[Vulkan @ 0x1] Device 0 selected: llvmpipe (LLVM 19.1.7, 256 bits) (software) (0x0)\n"
+	if ok, why := gpuUsable(sw, nil); ok || !strings.Contains(why, "llvmpipe") {
+		t.Errorf("llvmpipe: ok %v, why %q", ok, why)
+	}
+	hw := "[Vulkan @ 0x1] Device 0 selected: NVIDIA GeForce RTX 4080 SUPER (discrete) (0x2702)\n"
+	if ok, _ := gpuUsable(hw, nil); !ok {
+		t.Error("a discrete GPU counts as no GPU")
+	}
+	if ok, why := gpuUsable("a\nNo device available\n", errors.New("exit status 1")); ok || !strings.Contains(why, "No device") {
+		t.Errorf("failed run: ok %v, why %q", ok, why)
 	}
 }
