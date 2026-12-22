@@ -157,3 +157,13 @@ func TestPassScenesCutsAFilmIntoClipsAndFiles(t *testing.T) {
 		t.Errorf("free-space guard: %v", err)
 	}
 }
+
+func TestSubsetKeepsOnlyTheGroupsAndTheirScenes(t *testing.T) {
+	p := &ScenePass{Duration: 30,
+		Groups: []PassGroup{{ID: 1, Scenes: []int{1, 3}}, {ID: 2, Scenes: []int{2}}, {ID: 3, Scenes: []int{4}}},
+		Scenes: []PassScene{{ID: 1, Group: 1}, {ID: 2, Group: 2}, {ID: 3, Group: 1}, {ID: 4, Group: 3}}}
+	s := p.subset([]int{1, 3})
+	if len(s.Groups) != 2 || len(s.Scenes) != 3 || s.Scenes[1].ID != 3 || len(p.Groups) != 3 {
+		t.Errorf("%+v (original %+v)", s, p)
+	}
+}

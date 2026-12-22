@@ -38,7 +38,11 @@ type TuneSettings struct {
 	// SweepClips is how many of a group's clips its CRF sweep encodes
 	// (default 3: the leader and the next two).
 	SweepClips int
-	Plan       PlanOptions
+	// Only limits the run to these groups (ids from the scene pass; empty:
+	// all). For developing a phase on a few groups; the estimates and the
+	// plans then describe the subset, not the film, so no final encode.
+	Only []int
+	Plan PlanOptions
 	// ReportDir is the title's reports folder ("" writes no report).
 	ReportDir string
 	Title     string
@@ -220,6 +224,9 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	pass, err := deps.Scenes(ctx, dir)
 	if err != nil {
 		return nil, err
+	}
+	if len(set.Only) > 0 {
+		pass = pass.subset(set.Only)
 	}
 	res := &TuningResult{Title: set.Title, Made: time.Now(), Duration: pass.Duration}
 	abs := func(rel string) string { return filepath.Join(dir, rel) }

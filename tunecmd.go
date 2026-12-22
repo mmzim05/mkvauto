@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -28,8 +29,26 @@ func runTune(args []string) error {
 	out := fs.String("out", "", "final encode (default DIR/final.mkv)")
 	parallel := fs.Bool("parallel", false, "grain pass beside the encoder sweeps")
 	jobs := fs.Int("jobs", max(1, runtime.NumCPU()/6), "groups or scenes handled side by side in each phase")
+	subset := fs.String("subset", "", "subset.json (a {\"groups\": [...]} file): tune only these groups, no final encode")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var only []int
+	if *subset != "" {
+		b, err := os.ReadFile(*subset)
+		if err != nil {
+			return err
+		}
+		var sj struct {
+			Groups []int `json:"groups"`
+		}
+		if err := json.Unmarshal(b, &sj); err != nil || len(sj.Groups) == 0 {
+			return fmt.Errorf("%s: want {\"groups\": [ids]}: %v", *subset, err)
+		}
+		only = sj.Groups
+		if *stage != "tune" {
+			return fmt.Errorf("-subset needs -stage tune: the estimates and a final encode would be of the subset only")
+		}
 	}
 	if fs.NArg() != 2 {
 		return fmt.Errorf("usage: mkvauto tune [-preset P] [-stage tune|final|all] [-out FILE] SRC DIR")
@@ -46,7 +65,7 @@ func runTune(args []string) error {
 	}
 	score := profile.NewScorer(ctx, func(msg string) { say("%s", msg) })
 	if *stage == "tune" || *stage == "all" {
-		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, Jobs: *jobs,
+		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, Jobs: *jobs, Only: only,
 			ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
 		deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score,
 			Grain:    profile.GrainOptions{Lossless: true, Seconds: 4},

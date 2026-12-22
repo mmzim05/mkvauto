@@ -455,6 +455,28 @@ func groupScenes(pass *ScenePass, check MemberCheck) {
 	}
 }
 
+// subset is the pass with only the given groups and their scenes (the
+// groups and scenes keep their ids and order).
+func (p *ScenePass) subset(groups []int) *ScenePass {
+	keep := map[int]bool{}
+	for _, g := range groups {
+		keep[g] = true
+	}
+	out := *p
+	out.Groups, out.Scenes = nil, nil
+	for _, g := range p.Groups {
+		if keep[g.ID] {
+			out.Groups = append(out.Groups, g)
+		}
+	}
+	for _, sc := range p.Scenes {
+		if keep[sc.Group] {
+			out.Scenes = append(out.Scenes, sc)
+		}
+	}
+	return &out
+}
+
 // freeBytes is the free space on the disk holding dir.
 func freeBytes(dir string) (uint64, error) {
 	var fs syscall.Statfs_t
