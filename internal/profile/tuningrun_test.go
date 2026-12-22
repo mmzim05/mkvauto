@@ -294,3 +294,56 @@ func TestAFailedMemberNoDenoiserPaysForIsAloneAndTheRestGoOn(t *testing.T) {
 		t.Errorf("%+v %v", out, err)
 	}
 }
+
+func TestARegroupedGroupNeverTakesTheIDOfAnotherGroupOfASubset(t *testing.T) {
+	// groups 1, 2 and 3; the subset tunes 1 and 3. Each loses its first
+	// member: the two new groups must not be called 3 (len+1 once was).
+	deps := fakeDeps(0)
+	deps.Scenes = func(_ context.Context, dir string) (*ScenePass, error) {
+		p := &ScenePass{Duration: 600}
+		for i := 1; i <= 6; i++ {
+			p.Scenes = append(p.Scenes, PassScene{ID: i, Start: float64(i-1) * 100, End: float64(i) * 100,
+				Group: (i + 1) / 2, Clip: filepath.Join("clips", "scene-"+strconv.Itoa(i)+".mkv")})
+		}
+		p.Groups = []PassGroup{{ID: 1, Scenes: []int{1, 2}}, {ID: 2, Scenes: []int{3, 4}}, {ID: 3, Scenes: []int{5, 6}}}
+		return p, nil
+	}
+	res, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced", Only: []int{1, 3}}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := map[int]int{}
+	for _, d := range res.Decisions {
+		of[d.Scene] = d.Group
+	}
+	if len(of) != 4 || of[1] == of[2] || of[5] == of[6] || of[2] == of[5] || of[2] == of[6] || of[6] == of[1] {
+		t.Errorf("scenes to groups %v: four groups, none shared", of)
+	}
+}
+
+func TestGrainOnlySavesEachGroupsGrainAndNothingElse(t *testing.T) {
+	dir := t.TempDir()
+	deps := fakeDeps()
+	deps.Sweep = func(context.Context, int, []string) (GroupSweep, error) {
+		t.Error("a grain-only run made a sweep")
+		return GroupSweep{}, nil
+	}
+	if _, err := RunTuning(context.Background(), dir, TuneSettings{Preset: "balanced", GrainOnly: true}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "grain-*.json")); len(g) != 2 {
+		t.Errorf("grain files %v, want one per group", g)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tuning.json")); err == nil {
+		t.Error("a grain-only run wrote tuning.json")
+	}
+	// the full run afterwards takes the grain it finds
+	deps = fakeDeps()
+	deps.Grain = func(context.Context, string, string) (SceneGrain, error) {
+		t.Error("the grain was made again")
+		return SceneGrain{}, nil
+	}
+	if _, err := RunTuning(context.Background(), dir, TuneSettings{Preset: "balanced"}, deps); err != nil {
+		t.Fatal(err)
+	}
+}

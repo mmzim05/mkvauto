@@ -214,6 +214,16 @@ func AllDenoisers() []Denoiser {
 	return append(append([]Denoiser(nil), DefaultDenoisers...), VulkanDenoiser, FFTDenoiser)
 }
 
+// DenoiserNamed finds a denoiser of AllDenoisers by name.
+func DenoiserNamed(name string) (Denoiser, bool) {
+	for _, d := range AllDenoisers() {
+		if d.Name == name {
+			return d, true
+		}
+	}
+	return Denoiser{}, false
+}
+
 // hwVulkan starts a filter that needs ffmpeg's Vulkan device.
 const hwVulkan = "vulkan:"
 

@@ -42,7 +42,12 @@ type TuneSettings struct {
 	// all). For developing a phase on a few groups; the estimates and the
 	// plans then describe the subset, not the film, so no final encode.
 	Only []int
-	Plan PlanOptions
+	// GrainOnly stops after the grain of each group is saved in its
+	// checkpoint: no sweeps, no plans, no tuning.json. For a second machine
+	// that does the grain of a copy of the folder (#123: grain does not need
+	// the sweeps); the finished grain files are copied back.
+	GrainOnly bool
+	Plan      PlanOptions
 	// ReportDir is the title's reports folder ("" writes no report).
 	ReportDir string
 	Title     string
@@ -291,6 +296,12 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	if err != nil {
 		return nil, err
 	}
+	// the IDs of regrouped groups start above every scene of the film, so
+	// above every group of the scene pass, the same with or without a subset
+	regroupBase := 1000
+	for regroupBase <= len(pass.Scenes) {
+		regroupBase *= 10
+	}
 	if len(set.Only) > 0 {
 		pass = pass.subset(set.Only)
 	}
@@ -388,13 +399,16 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 					keep = append(keep, id)
 				}
 			}
-			// the failed members: groups of their own, made of the scenes that pass one search
-			for _, rg := range found[gi].regrouped {
+			// the failed members: groups of their own, made of the scenes that pass one search.
+			// Their IDs come from the group they left (group 4 -> 4001, 4002 ...), so they
+			// never meet a group of the scene pass, with or without a subset, and stay
+			// the same when more groups are tuned (the checkpoints are found again).
+			for k, rg := range found[gi].regrouped {
 				ids := []int{others[rg.Leader]}
 				for _, m := range rg.Members {
 					ids = append(ids, others[m])
 				}
-				ng := PassGroup{ID: len(groups) + 1, Scenes: ids, Print: byID[ids[0]].Print}
+				ng := PassGroup{ID: grp.ID*regroupBase + k + 1, Scenes: ids, Print: byID[ids[0]].Print}
 				groups = append(groups, ng)
 				choices[ng.ID] = rg.Choice
 				for _, id := range ids {
@@ -552,6 +566,12 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 				grp.ID, done, len(groups), timeText(per), timeText(per*time.Duration(len(groups)-done))))
 			return nil
 		})
+	}
+	if set.GrainOnly {
+		if err := runGrain(ctx); err != nil {
+			return nil, err
+		}
+		return res, nil
 	}
 	if set.ParallelWithEncoder {
 		var wg sync.WaitGroup

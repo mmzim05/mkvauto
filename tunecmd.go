@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,11 +26,12 @@ import (
 func runTune(args []string) error {
 	fs := flag.NewFlagSet("tune", flag.ContinueOnError)
 	preset := fs.String("preset", "balanced", "quality, balanced or saver")
-	stage := fs.String("stage", "all", "tune, final, all, or plan (new plans from the saved sweeps)")
+	stage := fs.String("stage", "all", "tune, final, all, plan (new plans from the saved sweeps) or grain (only the grain of each group, into its checkpoint)")
 	out := fs.String("out", "", "final encode (default DIR/final.mkv)")
 	parallel := fs.Bool("parallel", false, "grain pass beside the encoder sweeps")
 	jobs := fs.Int("jobs", max(1, runtime.NumCPU()/6), "groups or scenes handled side by side in each phase")
 	floors := fs.String("floors", "", "metric floors for the plans, name=value,... (e.g. cvvdp=8.5,vmaf_mean=88): replaces the defaults")
+	denoisers := fs.String("denoisers", "", "the denoiser candidates by name (e.g. hqdn3d,nlmeans_vulkan), to match another machine's folder; default: this machine's")
 	subset := fs.String("subset", "", "subset.json (a {\"groups\": [...]} file): tune only these groups, no final encode")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -55,7 +57,7 @@ func runTune(args []string) error {
 			return fmt.Errorf("%s: want {\"groups\": [ids]}: %v", *subset, err)
 		}
 		only = sj.Groups
-		if *stage != "tune" {
+		if *stage != "tune" && *stage != "grain" {
 			return fmt.Errorf("-subset needs -stage tune: the estimates and a final encode would be of the subset only")
 		}
 	}
@@ -73,10 +75,20 @@ func runTune(args []string) error {
 		fmt.Printf("[%s] %s\n", time.Since(started).Round(time.Second), fmt.Sprintf(f, a...))
 	}
 	score := profile.NewScorer(ctx, func(msg string) { say("%s", msg) })
-	if *stage == "tune" || *stage == "all" {
+	var cands []profile.Denoiser
+	if *denoisers != "" {
+		for _, name := range strings.Split(*denoisers, ",") {
+			d, ok := profile.DenoiserNamed(strings.TrimSpace(name))
+			if !ok {
+				return fmt.Errorf("-denoisers: no denoiser %q", name)
+			}
+			cands = append(cands, d)
+		}
+	}
+	if *stage == "tune" || *stage == "all" || *stage == "grain" {
 		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, Jobs: *jobs, Only: only, Plan: planOpt,
-			ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
-		deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score,
+			GrainOnly: *stage == "grain", ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
+		deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score, Denoisers: cands,
 			Grain:    profile.GrainOptions{Lossless: true, Seconds: 4},
 			Progress: func(s string) { say("tuning: %s", s) }})
 		res, err := profile.RunTuning(ctx, dir, set, deps)
