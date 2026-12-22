@@ -56,6 +56,68 @@ type savedDenoise struct {
 	Members int           `json:"members"` // scenes in the group
 	Choice  DenoiseChoice `json:"choice"`
 	Failed  []int         `json:"failed,omitempty"`
+	// Regrouped are the failed members that formed groups of their own
+	// (regroupFailed); Done says the failed ones were regrouped (a search
+	// saved before that is regrouped when it is read again).
+	Regrouped []regrouped `json:"regrouped,omitempty"`
+	Done      bool        `json:"done,omitempty"`
+}
+
+// regrouped is a group made of members that failed their group's choice:
+// the leader's own search, and the members (positions among the original
+// group's other scenes) that pass it.
+type regrouped struct {
+	Leader  int           `json:"leader"`
+	Choice  DenoiseChoice `json:"choice"`
+	Members []int         `json:"members,omitempty"`
+}
+
+// regroupFailed gathers the members that failed (positions in clips) into as
+// few groups as it can at the same strict rule: the first of them is searched
+// on its own, the others are checked against its choice, those that pass join
+// it, the rest go round again. A scene for which no denoiser pays is left
+// alone and the others go round again without it (they would otherwise all
+// pass an empty choice and stay undenoised). Far fewer searches and sweeps than
+// every failed member alone.
+func regroupFailed(ctx context.Context, failed []int, clips []string, deps TuneDeps) ([]regrouped, error) {
+	var out []regrouped
+	rest := append([]int(nil), failed...)
+	for len(rest) > 0 {
+		lead := rest[0]
+		choice, err := deps.Denoise(ctx, clips[lead])
+		if err != nil {
+			return nil, fmt.Errorf("denoise scene %s: %w", filepath.Base(clips[lead]), err)
+		}
+		g := regrouped{Leader: lead, Choice: choice}
+		rest = rest[1:]
+		if choice.Denoiser == "" || len(rest) == 0 {
+			out = append(out, g)
+			continue
+		}
+		var cl []string
+		for _, i := range rest {
+			cl = append(cl, clips[i])
+		}
+		bad, err := deps.Members(ctx, choice, cl)
+		if err != nil {
+			return nil, err
+		}
+		isBad := map[int]bool{}
+		for _, b := range bad {
+			isBad[b] = true
+		}
+		var next []int
+		for k, i := range rest {
+			if isBad[k] {
+				next = append(next, i)
+			} else {
+				g.Members = append(g.Members, i)
+			}
+		}
+		out = append(out, g)
+		rest = next
+	}
+	return out, nil
 }
 
 // sweepTimes says where a group's sweep time went, per CRF point: the
@@ -244,8 +306,9 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	choices := map[int]DenoiseChoice{} // by group
 	groups := append([]PassGroup(nil), pass.Groups...)
 	type groupDenoise struct {
-		choice DenoiseChoice
-		failed []int // positions among the group's other scenes
+		choice    DenoiseChoice
+		failed    []int // positions among the group's other scenes
+		regrouped []regrouped
 	}
 	found := make([]groupDenoise, len(groups))
 	// Each group's search is independent of the others, so Jobs of them
@@ -258,10 +321,29 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		leader := byID[grp.Scenes[0]]
 		// a restart keeps the groups already searched
 		saved := filepath.Join(dir, "denoise-search", fmt.Sprintf("group-%d.json", grp.ID))
+		var clips []string
+		for _, id := range grp.Scenes[1:] {
+			clips = append(clips, abs(byID[id].Clip))
+		}
+		save := func() {
+			m := savedDenoise{Stamp: deps.Stamp, Leader: leader.ID, Members: len(grp.Scenes), Choice: found[gi].choice,
+				Failed: found[gi].failed, Regrouped: found[gi].regrouped, Done: true}
+			if b, err := json.Marshal(m); err == nil {
+				if os.MkdirAll(filepath.Dir(saved), 0o755) == nil {
+					fsutil.WriteFileAtomic(saved, b, 0o644)
+				}
+			}
+		}
 		var memo savedDenoise
 		if b, err := os.ReadFile(saved); err == nil && json.Unmarshal(b, &memo) == nil &&
 			memo.Stamp == deps.Stamp && memo.Leader == leader.ID && memo.Members == len(grp.Scenes) {
-			found[gi] = groupDenoise{choice: memo.Choice, failed: memo.Failed}
+			found[gi] = groupDenoise{choice: memo.Choice, failed: memo.Failed, regrouped: memo.Regrouped}
+			if len(memo.Failed) > 0 && !memo.Done { // saved before the failed were regrouped
+				if found[gi].regrouped, err = regroupFailed(ctx, memo.Failed, clips, deps); err != nil {
+					return err
+				}
+				save()
+			}
 		} else {
 			choice, err := deps.Denoise(ctx, abs(leader.Clip))
 			if err != nil {
@@ -269,19 +351,14 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			}
 			found[gi].choice = choice
 			if len(grp.Scenes) > 1 && choice.Denoiser != "" {
-				var clips []string
-				for _, id := range grp.Scenes[1:] {
-					clips = append(clips, abs(byID[id].Clip))
-				}
 				if found[gi].failed, err = deps.Members(ctx, choice, clips); err != nil {
 					return fmt.Errorf("denoise members of group %d: %w", grp.ID, err)
 				}
-			}
-			if b, err := json.Marshal(savedDenoise{deps.Stamp, leader.ID, len(grp.Scenes), found[gi].choice, found[gi].failed}); err == nil {
-				if os.MkdirAll(filepath.Dir(saved), 0o755) == nil {
-					fsutil.WriteFileAtomic(saved, b, 0o644)
+				if found[gi].regrouped, err = regroupFailed(ctx, found[gi].failed, clips, deps); err != nil {
+					return fmt.Errorf("denoise group %d: %w", grp.ID, err)
 				}
 			}
+			save()
 		}
 		choice := found[gi].choice
 		mu.Lock()
@@ -300,19 +377,34 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		grp := groups[gi]
 		choice := found[gi].choice
 		if len(grp.Scenes) > 1 && choice.Denoiser != "" {
+			others := grp.Scenes[1:]
 			keep := []int{grp.Scenes[0]}
 			isFailed := map[int]bool{}
 			for _, f := range found[gi].failed {
 				isFailed[f] = true
 			}
-			for i, id := range grp.Scenes[1:] {
+			for i, id := range others {
 				if !isFailed[i] {
 					keep = append(keep, id)
-					continue
 				}
-				groups = append(groups, PassGroup{ID: len(groups) + 1, Scenes: []int{id}, Print: byID[id].Print})
-				byID[id].Group = groups[len(groups)-1].ID
-				res.Notes = append(res.Notes, fmt.Sprintf("scene %d left group %d (denoise did not hold) and is tuned alone", id, grp.ID))
+			}
+			// the failed members: groups of their own, made of the scenes that pass one search
+			for _, rg := range found[gi].regrouped {
+				ids := []int{others[rg.Leader]}
+				for _, m := range rg.Members {
+					ids = append(ids, others[m])
+				}
+				ng := PassGroup{ID: len(groups) + 1, Scenes: ids, Print: byID[ids[0]].Print}
+				groups = append(groups, ng)
+				choices[ng.ID] = rg.Choice
+				for _, id := range ids {
+					byID[id].Group = ng.ID
+				}
+				if len(ids) == 1 {
+					res.Notes = append(res.Notes, fmt.Sprintf("scene %d left group %d (denoise did not hold) and is tuned alone", ids[0], grp.ID))
+				} else {
+					res.Notes = append(res.Notes, fmt.Sprintf("scenes %v left group %d (denoise did not hold) and form group %d, led by scene %d", ids, grp.ID, ng.ID, ids[0]))
+				}
 			}
 			groups[gi].Scenes = keep
 		}

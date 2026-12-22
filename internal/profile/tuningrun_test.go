@@ -245,3 +245,52 @@ func TestARestartRedoesNoFinishedUnitAndAChangedStampRedoesAll(t *testing.T) {
 		t.Errorf("a changed stamp redid %d units, want all %d", n, made)
 	}
 }
+
+func TestFailedMembersAreRegroupedBySearchingTheFirstAndCheckingTheRest(t *testing.T) {
+	// clips a..e failed their group. a's own choice holds for b and c only (d and e need less),
+	// d's choice holds for e: three groups instead of five.
+	searched := []string{}
+	deps := TuneDeps{
+		Denoise: func(_ context.Context, clip string) (DenoiseChoice, error) {
+			searched = append(searched, clip)
+			return DenoiseChoice{Denoiser: "hqdn3d", Setting: float64(len(searched))}, nil
+		},
+		Members: func(_ context.Context, ch DenoiseChoice, clips []string) ([]int, error) {
+			var bad []int
+			for i, c := range clips {
+				if (ch.Setting == 1 && (c == "d" || c == "e")) || false {
+					bad = append(bad, i)
+				}
+			}
+			return bad, nil
+		},
+	}
+	out, err := regroupFailed(context.Background(), []int{0, 1, 2, 3, 4}, []string{"a", "b", "c", "d", "e"}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 || out[0].Leader != 0 || len(out[0].Members) != 2 || out[1].Leader != 3 || len(out[1].Members) != 1 {
+		t.Errorf("%+v", out)
+	}
+	if strings.Join(searched, "") != "ad" {
+		t.Errorf("searched %v: one search per group", searched)
+	}
+}
+
+func TestAFailedMemberNoDenoiserPaysForIsAloneAndTheRestGoOn(t *testing.T) {
+	n := 0
+	deps := TuneDeps{
+		Denoise: func(_ context.Context, clip string) (DenoiseChoice, error) {
+			n++
+			if clip == "a" {
+				return DenoiseChoice{}, nil
+			}
+			return DenoiseChoice{Denoiser: "hqdn3d", Setting: 3}, nil
+		},
+		Members: func(context.Context, DenoiseChoice, []string) ([]int, error) { return nil, nil },
+	}
+	out, err := regroupFailed(context.Background(), []int{0, 1, 2}, []string{"a", "b", "c"}, deps)
+	if err != nil || len(out) != 2 || out[0].Choice.Denoiser != "" || len(out[0].Members) != 0 || len(out[1].Members) != 1 {
+		t.Errorf("%+v %v", out, err)
+	}
+}

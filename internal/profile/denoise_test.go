@@ -286,3 +286,116 @@ func TestMemberMeasures(t *testing.T) {
 		t.Logf("group %d (%s %.2f): %s", id, memo.Choice.Denoiser, memo.Choice.Setting, strings.Join(line, " "))
 	}
 }
+
+// TestGroupStrengthGrid measures, for each group of MKVAUTO_TEST_GROUPS, every
+// scene (leader first) denoised with the leader's denoiser at several
+// strengths around the leader's saved choice: detail kept and ghost, and the
+// quick-encode size of the leader at each. MKVAUTO_TEST_TUNE is the tune
+// folder (saved searches), MKVAUTO_TEST_OUT the JSON file written. The
+// analysis (scripts/denoise-bench/member_options.py) compares ways to keep
+// every member at 95% without ejecting half of them (#95, #123).
+func TestGroupStrengthGrid(t *testing.T) {
+	dir, groups, outFile := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_GROUPS"), os.Getenv("MKVAUTO_TEST_OUT")
+	if dir == "" || groups == "" || outFile == "" {
+		t.Skip("set MKVAUTO_TEST_TUNE, MKVAUTO_TEST_GROUPS and MKVAUTO_TEST_OUT")
+	}
+	ctx := context.Background()
+	meter := PythonMeter{Python: os.Getenv("MKVAUTO_PYTHON")}
+	var gl []struct {
+		ID     int   `json:"id"`
+		Scenes []int `json:"scenes"`
+	}
+	var sl []struct {
+		ID   int    `json:"id"`
+		Clip string `json:"clip"`
+	}
+	for f, v := range map[string]interface{}{"groups.json": &gl, "scenes.json": &sl} {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clipOf := map[int]string{}
+	for _, s := range sl {
+		clipOf[s.ID] = filepath.Join(dir, s.Clip)
+	}
+	type cell struct{ Kept, Ghost float64 }
+	type groupOut struct {
+		Group    int
+		Denoiser string
+		Share0   float64
+		Shares   []float64
+		Sizes    []float64 // leader quick size at each share over the undenoised one
+		Members  [][]cell  // [scene][share]; scene 0 is the leader
+	}
+	var all []groupOut
+	opt := DenoiseOptions{Meter: meter, WorkDir: t.TempDir(), Denoisers: AllDenoisers()}
+	opt.defaults()
+	offsets := []float64{0, -0.03, -0.06, -0.09, -0.13}
+	for _, g := range strings.Split(groups, ",") {
+		id, _ := strconv.Atoi(g)
+		var memo savedDenoise
+		b, err := os.ReadFile(filepath.Join(dir, "denoise-search", "group-"+g+".json"))
+		if err != nil || json.Unmarshal(b, &memo) != nil {
+			t.Fatalf("group %s: no saved search: %v", g, err)
+		}
+		if memo.Choice.Denoiser == "" {
+			continue
+		}
+		var d Denoiser
+		for _, x := range opt.Denoisers {
+			if x.Name == memo.Choice.Denoiser {
+				d = x
+			}
+		}
+		var clips []string
+		for _, grp := range gl {
+			if grp.ID == id {
+				for _, sc := range grp.Scenes {
+					clips = append(clips, clipOf[sc])
+				}
+			}
+		}
+		share0 := d.Map.Share(memo.Choice.Setting)
+		go0 := groupOut{Group: id, Denoiser: d.Name, Share0: share0, Members: make([][]cell, len(clips))}
+		// leader sizes
+		ex, done, err := opt.excerpt(ctx, clips[0], "grid-ex.mkv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawSize, err := quickSize(ctx, ex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range offsets {
+			share := max(0.02, share0+off)
+			go0.Shares = append(go0.Shares, share)
+			setting := d.clamp(d.Map.SettingFor(share))
+			out := filepath.Join(opt.WorkDir, "grid-den.mkv")
+			if err := opt.Denoise(ctx, ex, out, d.Filter(setting)); err != nil {
+				t.Fatal(err)
+			}
+			sz, err := quickSize(ctx, out)
+			os.Remove(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go0.Sizes = append(go0.Sizes, float64(sz)/float64(rawSize))
+			ms, err := MeasureMembers(ctx, DenoiseChoice{Denoiser: d.Name, Setting: setting}, clips, opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, m := range ms {
+				go0.Members[i] = append(go0.Members[i], cell{m.Kept, m.Ghost})
+			}
+		}
+		done()
+		all = append(all, go0)
+		bb, _ := json.MarshalIndent(all, "", " ")
+		os.WriteFile(outFile, bb, 0o644)
+		t.Logf("group %d (%s, %d scenes) measured at %d strengths", id, d.Name, len(clips), len(offsets))
+	}
+}
