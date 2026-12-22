@@ -515,6 +515,32 @@ func maxF(a, b float64) float64 {
 // tuned alone.
 func CheckMembers(ctx context.Context, choice DenoiseChoice, clips []string, opt DenoiseOptions) (failed []string, err error) {
 	opt.defaults()
+	ms, err := MeasureMembers(ctx, choice, clips, opt)
+	for i, m := range ms {
+		if !m.ok {
+			failed = append(failed, clips[i])
+		}
+	}
+	return failed, err
+}
+
+// MemberMeasure is one member clip denoised by the group's choice: what was
+// measured and whether it passed the criterion.
+type MemberMeasure struct {
+	NoiseDetail
+	// Kept is the detail kept against the member's own reference (0 when
+	// the reference has none).
+	Kept float64
+	ok   bool
+}
+
+// Passed says whether the member met the criterion.
+func (m MemberMeasure) Passed() bool { return m.ok }
+
+// MeasureMembers measures every clip denoised by the choice (the clips
+// before the first error are returned with it).
+func MeasureMembers(ctx context.Context, choice DenoiseChoice, clips []string, opt DenoiseOptions) ([]MemberMeasure, error) {
+	opt.defaults()
 	if choice.Denoiser == "" {
 		return nil, nil
 	}
@@ -530,25 +556,30 @@ func CheckMembers(ctx context.Context, choice DenoiseChoice, clips []string, opt
 	if err := os.MkdirAll(opt.WorkDir, 0o755); err != nil {
 		return nil, err
 	}
+	var out []MemberMeasure
 	for i, whole := range clips {
 		clip, done, err := opt.excerpt(ctx, whole, "excerpt.mkv")
 		if err != nil {
-			return failed, err
+			return out, err
 		}
 		ms, err := openMeter(ctx, opt.Meter, clip)
 		if err == nil {
 			var m NoiseDetail
-			if m, err = opt.variant(ctx, ms, clip, d.Filter(choice.Setting), 1000+i); err == nil && !opt.Criterion(ms.Ref, m) {
-				failed = append(failed, whole)
+			if m, err = opt.variant(ctx, ms, clip, d.Filter(choice.Setting), 1000+i); err == nil {
+				kept := 0.0
+				if ms.Ref.Detail > 0 {
+					kept = m.Detail / ms.Ref.Detail
+				}
+				out = append(out, MemberMeasure{NoiseDetail: m, Kept: kept, ok: opt.Criterion(ms.Ref, m)})
 			}
 			ms.Close()
 		}
 		done()
 		if err != nil {
-			return failed, err
+			return out, err
 		}
 	}
-	return failed, nil
+	return out, nil
 }
 
 // denoiseClip writes the clip denoised by filter as FFV1.

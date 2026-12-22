@@ -2,11 +2,13 @@ package profile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +222,67 @@ func TestGhostingFailsTheDefaultCriterionAndTheFifthColumnIsRead(t *testing.T) {
 	}
 	if _, _, err := parseMeasure("r\t1\t2\t0.9\n", 0); err != nil {
 		t.Error("the old four-column line still reads")
+	}
+}
+
+// TestMemberMeasures prints how each member of the groups in
+// MKVAUTO_TEST_GROUPS does with its leader's saved choice (detail kept, ghost,
+// passed): how marginal the failures are. MKVAUTO_TEST_TUNE is the tune folder.
+func TestMemberMeasures(t *testing.T) {
+	dir, groups := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_GROUPS")
+	if dir == "" || groups == "" {
+		t.Skip("set MKVAUTO_TEST_TUNE and MKVAUTO_TEST_GROUPS")
+	}
+	ctx := context.Background()
+	meter := PythonMeter{Python: os.Getenv("MKVAUTO_PYTHON")}
+	var gl []struct {
+		ID     int   `json:"id"`
+		Scenes []int `json:"scenes"`
+	}
+	var sl []struct {
+		ID   int    `json:"id"`
+		Clip string `json:"clip"`
+	}
+	for f, v := range map[string]interface{}{"groups.json": &gl, "scenes.json": &sl} {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clipOf := map[int]string{}
+	for _, s := range sl {
+		clipOf[s.ID] = filepath.Join(dir, s.Clip)
+	}
+	for _, g := range strings.Split(groups, ",") {
+		id, _ := strconv.Atoi(g)
+		var memo savedDenoise
+		b, err := os.ReadFile(filepath.Join(dir, "denoise-search", "group-"+g+".json"))
+		if err != nil || json.Unmarshal(b, &memo) != nil {
+			t.Fatalf("group %s: no saved search: %v", g, err)
+		}
+		var clips []string
+		for _, grp := range gl {
+			if grp.ID == id {
+				for _, sc := range grp.Scenes[1:] {
+					clips = append(clips, clipOf[sc])
+				}
+			}
+		}
+		ms, err := MeasureMembers(ctx, memo.Choice, clips, DenoiseOptions{Meter: meter, WorkDir: t.TempDir(), Denoisers: AllDenoisers()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var line []string
+		for _, m := range ms {
+			mark := "ok"
+			if !m.Passed() {
+				mark = "FAIL"
+			}
+			line = append(line, fmt.Sprintf("%.2f/%.3f/%s", m.Kept, m.Ghost, mark))
+		}
+		t.Logf("group %d (%s %.2f): %s", id, memo.Choice.Denoiser, memo.Choice.Setting, strings.Join(line, " "))
 	}
 }
