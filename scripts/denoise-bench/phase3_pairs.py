@@ -21,8 +21,11 @@ for s in plan['Scenes']:
     ss = str(max(0, (d - 1.5) / 2)); w = out + '/w'
     ex, enc = f'{w}/ex.mkv', f'{w}/enc.mkv'
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', ss, '-i', raw, '-map', '0:v:0', '-an', '-frames:v', '36', '-c:v', 'ffv1', ex], check=True)
+    es = res.get('encoder') or {}
+    sp = ':'.join(f'{k}={v}' for k, v in sorted((es.get('extra') or {}).items()))
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', ss, '-i', den, '-map', '0:v:0', '-an', '-frames:v', '36',
-                    '-pix_fmt', 'yuv420p10le', '-c:v', 'libsvtav1', '-preset', '8', '-crf', str(crf), enc], check=True)
+                    '-pix_fmt', 'yuv420p10le', '-c:v', 'libsvtav1', '-preset', str(es.get('preset') or 8), '-crf', str(crf)]
+                   + (['-svtav1-params', sp] if sp else []) + [enc], check=True, capture_output=True)
     sz = os.path.getsize(enc)
     ra, rb = frame(ex, 18), frame(enc, 18)
     gr = cv2.cvtColor(ra, cv2.COLOR_BGR2GRAY).astype(np.float32); H, W = gr.shape
