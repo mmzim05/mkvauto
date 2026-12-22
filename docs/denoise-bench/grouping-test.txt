@@ -1,0 +1,31 @@
+fp<0.15                                      g=123 fail=  0/  0 loss=0.0000 worst=0
+fp<0.2                                       g= 61 fail= 35/ 62 loss=0.1518 worst=0.522
+fp<0.25                                      g= 42 fail= 52/ 81 loss=0.1234 worst=0.645
+fp<0.3                                       g= 28 fail= 60/ 95 loss=0.0910 worst=0.239
+fp<0.4                                       g= 13 fail= 77/110 loss=0.0920 worst=0.419
+fp<0.5                                       g=  8 fail= 86/115 loss=0.0754 worst=0.266
+fp<0.25+noise<0.15                           g= 77 fail= 26/ 46 loss=0.0790 worst=0.305
+fp<0.25+noise<0.3                            g= 66 fail= 37/ 57 loss=0.0605 worst=0.133
+fp<0.3+noise<0.15                            g= 64 fail= 34/ 59 loss=0.1088 worst=0.448
+fp<0.3+noise<0.3                             g= 47 fail= 50/ 76 loss=0.0959 worst=0.448
+fp<0.4+noise<0.15                            g= 44 fail= 44/ 79 loss=0.0758 worst=0.304
+fp<0.4+noise<0.3                             g= 31 fail= 69/ 92 loss=0.0770 worst=0.199
+result(same algo, setting within 0.1)        g= 23 fail= 22/100 loss=0.0072 worst=0.066
+result(same algo, setting within 0.2)        g= 13 fail= 31/110 loss=0.0243 worst=0.163
+result(same algo, setting within 0.3)        g= 10 fail= 42/113 loss=0.0452 worst=0.249
+result(same algo, setting within 0.5)        g=  7 fail= 66/116 loss=0.0383 worst=0.164
+--- shared pick backed off to 70% ---
+fp<0.15                                      g=123 fail=  0/  0 loss=0.0000 worst=0
+fp<0.2                                       g= 61 fail= 14/ 62 loss=0.1760 worst=0.676
+fp<0.25                                      g= 42 fail= 20/ 81 loss=0.1574 worst=0.645
+fp<0.3                                       g= 28 fail= 26/ 95 loss=0.1468 worst=0.452
+fp<0.4                                       g= 13 fail= 38/110 loss=0.1434 worst=0.506
+fp<0.5                                       g=  8 fail= 52/115 loss=0.1382 worst=0.472
+fp<0.25+noise<0.15                           g= 77 fail= 13/ 46 loss=0.1396 worst=0.37
+fp<0.25+noise<0.3                            g= 66 fail= 20/ 57 loss=0.1234 worst=0.251
+fp<0.3+noise<0.15                            g= 64 fail= 13/ 59 loss=0.1550 worst=0.59
+fp<0.3+noise<0.3                             g= 47 fail= 28/ 76 loss=0.1348 worst=0.59
+fp<0.4+noise<0.15                            g= 44 fail= 20/ 79 loss=0.1378 worst=0.383
+fp<0.4+noise<0.3                             g= 31 fail= 38/ 92 loss=0.1082 worst=0.321
+result(same algo, setting within 0.1)        g= 23 fail=  0/100 loss=0.1239 worst=0.38
+result(same algo, setting within 0.2)        g= 13 fail=  0/110 loss=0.1198 worst=0.267
