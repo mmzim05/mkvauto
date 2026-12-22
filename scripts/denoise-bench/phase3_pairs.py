@@ -1,9 +1,10 @@
 """By-eye pairs of phase 3 (#123): raw | the denoised clip encoded at the group's chosen CRF, 640x720 crops at 1:1.
-Usage: phase3_pairs.py TUNE_DIR OUT_DIR [preset]  (TUNE_DIR holds tuning.json and ckpt-*/denoised/)"""
+Usage: phase3_pairs.py TUNE_DIR OUT_DIR [preset] [tuning file name]  (TUNE_DIR holds tuning.json and ckpt-*/denoised/;
+of several denoised copies of a scene the newest is the run's: older ones are from earlier settings)"""
 import sys, os, json, glob, subprocess, cv2, numpy as np
 tune, out = sys.argv[1], sys.argv[2]; preset = sys.argv[3] if len(sys.argv) > 3 else 'balanced'
 os.makedirs(out + '/w', exist_ok=True)
-res = json.load(open(tune + '/tuning.json'))
+res = json.load(open(tune + '/' + (sys.argv[4] if len(sys.argv) > 4 else 'tuning.json')))
 plan = [p for p in res['plans'] if p['Name'] == preset][0]
 seen = set(); meta = []
 def frame(p, k):
@@ -16,7 +17,7 @@ for s in plan['Scenes']:
     seen.add(g)
     raw = f'{tune}/clips/scene-{sc:04d}.mkv'
     den = glob.glob(f'{tune}/ckpt-*/denoised/scene-{sc:04d}.mkv')
-    den = den[0] if den else raw  # no denoise chosen: the raw clip itself
+    den = max(den, key=os.path.getmtime) if den else raw  # no denoise chosen: the raw clip itself
     d = float(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', raw]))
     ss = str(max(0, (d - 1.5) / 2)); w = out + '/w'
     ex, enc = f'{w}/ex.mkv', f'{w}/enc.mkv'
