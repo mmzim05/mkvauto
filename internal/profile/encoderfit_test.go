@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -243,5 +244,29 @@ func TestAStraightLineAgainstLnSizeStillGivesThreeDifferentPresetsInsideTheSweep
 	}
 	if !(got[0] < got[1] && got[1] < got[2]) || got[0] <= 18 || got[2] >= 46 {
 		t.Fatalf("quality, balanced, saver CRFs %v: want increasing and inside 18..46", got)
+	}
+}
+
+func TestAFloorTheBestPointMissesIsLeftOut(t *testing.T) {
+	// CAMBI 4.0+ at every CRF (black credits): its floor must not drag the CRF to the bottom.
+	var pts []SweepPoint
+	for crf := 18.0; crf <= 42; crf += 4 {
+		pts = append(pts, SweepPoint{CRF: crf, BytesPerSecond: 1e6 * math.Exp(-0.1*(crf-18)),
+			Scores: map[string]float64{"cambi": 4.05 + 0.01*(crf-18), "vmaf_mean": 99 - 0.3*(crf-18)}})
+	}
+	metrics := []Metric{{Name: "cambi", Weight: 2, LowerBetter: true, Floor: 4, HasFloor: true}, {Name: "vmaf_mean", Weight: 2}}
+	c, err := ChooseCRF(GroupSweep{Group: 1, Points: pts}, metrics, 1, 18)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CRF <= 20 || c.Lifted != 0 {
+		t.Errorf("CRF %d lifted %d: %v", c.CRF, c.Lifted, c.Reasons)
+	}
+	found := false
+	for _, r := range c.Reasons {
+		found = found || strings.Contains(r, "cambi floor 4 left out")
+	}
+	if !found {
+		t.Errorf("no reason: %v", c.Reasons)
 	}
 }

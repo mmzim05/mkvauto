@@ -254,10 +254,33 @@ func ChooseCRF(sweep GroupSweep, metrics []Metric, slope float64, minCRF int) (G
 		return choice, fmt.Errorf("group %d: no metric could be fitted", sweep.Group)
 	}
 	crf := int(math.Round(sum / weight))
+	// A floor the sweep's best point (lowest CRF) does not meet cannot be met
+	// by a lower CRF either: the metric is wrong for this content (CAMBI on
+	// black credits, 4 even at CRF 18). It is left out for the group, and
+	// the plan says so, instead of sending the CRF to the bottom.
+	unreachable := map[string]bool{}
+	if len(sweep.Points) > 0 {
+		best := sweep.Points[0]
+		for _, p := range sweep.Points {
+			if p.CRF < best.CRF {
+				best = p
+			}
+		}
+		for _, m := range metrics {
+			v, ok := best.Scores[m.Name]
+			if _, fitted := curves[m.Name]; !ok || !fitted || !m.HasFloor {
+				continue
+			}
+			if (!m.LowerBetter && v < m.Floor) || (m.LowerBetter && v > m.Floor) {
+				unreachable[m.Name] = true
+				choice.Reasons = append(choice.Reasons, fmt.Sprintf("%s floor %.3g left out: %.3g even at CRF %g", m.Name, m.Floor, v, best.CRF))
+			}
+		}
+	}
 	broken := func(crf int) string {
 		for _, m := range metrics {
 			k, ok := curves[m.Name]
-			if !ok || !m.HasFloor {
+			if !ok || !m.HasFloor || unreachable[m.Name] {
 				continue
 			}
 			score := k.flip * k.g(k.xOfCRF(float64(crf)))
