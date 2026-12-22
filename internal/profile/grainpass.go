@@ -165,6 +165,9 @@ func TuneSceneGrain(ctx context.Context, rawClip, denoisedClip string, opt Grain
 		return SceneGrain{}, err
 	}
 	table, err := opt.Table(ctx, rawCar, denCar)
+	if errors.Is(err, errNoGrain) {
+		return SceneGrain{Reason: "no grain measured: the clip is left without grain"}, nil
+	}
 	if err != nil {
 		return SceneGrain{}, err
 	}
@@ -229,6 +232,9 @@ type GrainClip struct{ Raw, Denoised string }
 // they are tuned alone.
 func CheckGrainMembers(ctx context.Context, group SceneGrain, members []GrainClip, tolerance float64, opt GrainOptions) ([]int, error) {
 	opt.defaults()
+	if group.Table == "" {
+		return nil, nil // a group without grain: nothing to check its members against
+	}
 	if tolerance == 0 {
 		tolerance = 1.25
 	}
@@ -300,6 +306,27 @@ type SceneTable struct {
 func JoinGrainTables(scenes []SceneTable) (string, error) {
 	if len(scenes) == 0 {
 		return "", errors.New("no scene tables")
+	}
+	// A scene without grain (empty table, strength 0) is written as an entry that
+	// does not apply, with the parameters of its nearest neighbour that has a table;
+	// a film where no scene has grain gets no table at all.
+	scenes = append([]SceneTable(nil), scenes...)
+	have := -1
+	for i := range scenes {
+		if scenes[i].Table != "" {
+			have = i
+			break
+		}
+	}
+	if have < 0 {
+		return "", nil
+	}
+	for i := range scenes {
+		if scenes[i].Table != "" {
+			have = i
+			continue
+		}
+		scenes[i].Table, scenes[i].Scale = scenes[have].Table, 0
 	}
 	var out strings.Builder
 	out.WriteString(grainTableHeader + "\n")

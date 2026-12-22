@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,6 +24,8 @@ type CVVDP struct {
 	MaxFrames int
 	Dir       string // where the script is unpacked ("" : a temporary folder)
 }
+
+var cvvdpMu sync.Mutex
 
 // CVVDPPython is the interpreter for ColorVideoVDP.
 func CVVDPPython() string {
@@ -67,9 +70,17 @@ func (c CVVDP) Score(ctx context.Context, ref, dist string) (map[string]float64,
 	if err := os.WriteFile(script, cvvdpScript, 0o644); err != nil {
 		return nil, err
 	}
+	// one at a time: on a GPU two runs side by side (the tuner scores groups in
+	// parallel) can run it out of memory, and on a CPU they only fight for cores
+	cvvdpMu.Lock()
 	out, err := run(ctx, 2*60*60*1e9, c.python(), script, ref, dist, strconv.Itoa(c.MaxFrames))
+	cvvdpMu.Unlock()
 	if err != nil {
-		return nil, fmt.Errorf("cvvdp: %w: %s", err, strings.TrimSpace(string(out)))
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 600 {
+			msg = "..." + msg[len(msg)-600:] // the end of a traceback is the error
+		}
+		return nil, fmt.Errorf("cvvdp: %w: %s", err, msg)
 	}
 	lines := strings.Fields(string(out))
 	if len(lines) == 0 {

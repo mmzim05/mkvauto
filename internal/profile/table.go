@@ -95,6 +95,10 @@ func scalingMean(fields []string) (float64, error) {
 	return sum / float64(count), nil
 }
 
+// errNoGrain: the clip has no grain to describe (credits, flat animation, a
+// clean digital source). Not a failure: the scene gets no grain.
+var errNoGrain = errors.New("the grain tables measured no grain")
+
 // filmGrainTable makes one table for a whole film from the entries measured
 // on its sample clips: the entry of median luma strength, covering every
 // frame. Scenes differ less than the entries of a short clip suggest, and
@@ -107,7 +111,7 @@ func filmGrainTable(entries []grainEntry) (string, error) {
 		}
 	}
 	if len(withGrain) == 0 {
-		return "", errors.New("the grain tables measured no grain")
+		return "", errNoGrain
 	}
 	sort.SliceStable(withGrain, func(i, j int) bool {
 		return withGrain[i].strength < withGrain[j].strength
