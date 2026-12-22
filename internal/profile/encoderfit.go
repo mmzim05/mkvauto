@@ -419,12 +419,13 @@ func PlanPresets(scenes []PassScene, sweeps []GroupSweep, opt PlanOptions) ([]Pr
 	for _, s := range sweeps {
 		byGroup[s.Group] = s
 	}
-	var plans []PresetPlan
-	for _, ps := range PresetSlope {
-		plan := PresetPlan{Name: ps.Name}
-		choices := map[int]GroupChoice{}
+	// each preset's choice per group; a preset never takes a higher CRF than
+	// the next, more saving one (a cap on balanced must not leave quality above it)
+	chosen := make([]map[int]GroupChoice, len(PresetSlope))
+	for pi, ps := range PresetSlope {
+		chosen[pi] = map[int]GroupChoice{}
 		for _, sc := range scenes {
-			if _, done := choices[sc.Group]; done {
+			if _, done := chosen[pi][sc.Group]; done {
 				continue
 			}
 			sw, ok := byGroup[sc.Group]
@@ -439,8 +440,29 @@ func PlanPresets(scenes []PassScene, sweeps []GroupSweep, opt PlanOptions) ([]Pr
 				c.Reasons = append(c.Reasons, fmt.Sprintf("CRF %d capped at %d", c.CRF, m))
 				c.CRF = m
 			}
-			choices[sc.Group] = c
-			for _, r := range c.Reasons {
+			chosen[pi][sc.Group] = c
+		}
+	}
+	for pi := len(PresetSlope) - 2; pi >= 0; pi-- {
+		for g, c := range chosen[pi] {
+			if next := chosen[pi+1][g]; c.CRF > next.CRF {
+				c.Reasons = append(c.Reasons, fmt.Sprintf("CRF %d lowered to %d, the %s preset's", c.CRF, next.CRF, PresetSlope[pi+1].Name))
+				c.CRF = next.CRF
+				chosen[pi][g] = c
+			}
+		}
+	}
+	var plans []PresetPlan
+	for pi, ps := range PresetSlope {
+		plan := PresetPlan{Name: ps.Name}
+		choices := chosen[pi]
+		seen := map[int]bool{}
+		for _, sc := range scenes {
+			if seen[sc.Group] {
+				continue
+			}
+			seen[sc.Group] = true
+			for _, r := range choices[sc.Group].Reasons {
 				plan.GroupReasons = append(plan.GroupReasons, fmt.Sprintf("group %d: %s", sc.Group, r))
 			}
 		}

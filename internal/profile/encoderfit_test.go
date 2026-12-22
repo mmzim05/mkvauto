@@ -304,8 +304,26 @@ func TestThePresetCapsLimitTheChosenCRF(t *testing.T) {
 		if pl.Name == "balanced" && pl.Scenes[0].CRF != 20 && free[i].Scenes[0].CRF > 20 {
 			t.Errorf("balanced CRF %d, want the cap 20 (uncapped %d)", pl.Scenes[0].CRF, free[i].Scenes[0].CRF)
 		}
-		if pl.Name != "balanced" && pl.Scenes[0].CRF != free[i].Scenes[0].CRF {
-			t.Errorf("%s changed by a cap on balanced", pl.Name)
+		if pl.Name == "saver" && pl.Scenes[0].CRF != free[i].Scenes[0].CRF {
+			t.Error("saver changed by a cap on balanced")
+		}
+		if pl.Name == "quality" && pl.Scenes[0].CRF != min(free[i].Scenes[0].CRF, 20) {
+			t.Errorf("quality CRF %d, want at most the balanced cap 20 (uncapped %d)", pl.Scenes[0].CRF, free[i].Scenes[0].CRF)
+		}
+	}
+}
+
+func TestNoPresetTakesAHigherCRFThanTheNextOne(t *testing.T) {
+	scenes := []PassScene{{ID: 1, Group: 1, Start: 0, End: 100}, {ID: 2, Group: 2, Start: 100, End: 200}}
+	sweeps := []GroupSweep{syntheticSweep(1, 1), syntheticSweep(2, 1.6)}
+	plans, err := PlanPresets(scenes, sweeps, PlanOptions{MaxCRF: map[string]int{"balanced": 12}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range plans[0].Scenes {
+		q, b, s := plans[0].Scenes[i].CRF, plans[1].Scenes[i].CRF, plans[2].Scenes[i].CRF
+		if q > b || b > s || b > 12 {
+			t.Errorf("scene %d: quality %d, balanced %d (cap 12), saver %d", i+1, q, b, s)
 		}
 	}
 }
