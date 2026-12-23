@@ -79,7 +79,8 @@ The owner's rule: grain to add = the raw's grain minus what the finished encode 
   own `grainRecordVersion`, so a new strength fits again without measuring the raw again.
 - The film gets 84% of the raw's strength (`grainShare`), set by the owner's eye on HA2 in motion: all of it was a little
   too strong, though every size band and the frame differences measured like the raw; 85% with finer grain was slightly
-  too soft; 92% at the raw's own size still a little too strong over the whole film (#135; 84% is not approved yet).
+  too soft; 92% at the raw's own size still a little too strong over the whole film (#135). The owner found 84% slightly light in some clips,
+  perfect in others, and approved it.
 - Colour grain is no coarser than what is missing (`grainCov.area`). AV1 cuts all of a frame's grain from one
   small sample, so very coarse colour grain changes the whole frame's tint from frame to frame (HA2 s49: Cb jumped
   1.31 per frame, the raw 0.69; 0.67 with the limit). Means and stills do not show it: compare frame to frame.
