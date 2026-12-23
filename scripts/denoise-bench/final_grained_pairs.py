@@ -36,10 +36,12 @@ def frame(path, at, decoder=None):
     cmd = ['ffmpeg', '-nostdin', '-v', 'error']
     if decoder:
         cmd += ['-c:v', decoder]
-    # both sides through the same explicit conversion: BT.709, limited range
+    # both sides through the same conversion, from 10-bit: BT.709, limited range.
+    # swscale takes another path for 8-bit input; the raw alone came out
+    # +1 level in blue and red that way, which the pairs showed as a cast.
     # (an untagged stream decodes as BT.601 by default: redder skin, #133)
     cmd += ['-ss', f'{at:.3f}', '-i', path, '-map', '0:v:0', '-frames:v', '1',
-            '-vf', 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=bgr24',
+            '-vf', 'format=yuv420p10le,scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=bgr24',
             '-f', 'rawvideo', '-']
     out = subprocess.run(cmd, capture_output=True, check=True).stdout
     return np.frombuffer(out, np.uint8).reshape(1080, 1920, 3)

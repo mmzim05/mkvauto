@@ -134,3 +134,25 @@ func planeLine(table, plane string) string {
 	}
 	return ""
 }
+
+func TestTheGrainPercentileReadsTheMagnitudes(t *testing.T) {
+	const w, h = 35, 35
+	f := make([]uint16, w*h)
+	for y := range h {
+		for x := range w {
+			f[y*w+x] = 500
+			if (x+y)%2 == 0 {
+				f[y*w+x] = 509 // a checkerboard: every pixel 4 or 5 from its 3x3 mean
+			}
+		}
+	}
+	var g grainHist
+	g.add(f, w, 1, 1, 32)
+	if p := g.percentile(0.99); p < 4 || p > 5.2 {
+		t.Fatalf("99th percentile %v, want 4-5", p)
+	}
+	var none grainHist
+	if none.percentile(0.99) != 0 {
+		t.Error("nothing counted reads 0")
+	}
+}

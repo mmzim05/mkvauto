@@ -134,7 +134,7 @@ const (
 	calibrationWindows = 8
 	calibrationSeconds = 1.0
 	calibrationStride  = 5
-	calibrationVersion = 6 // with what the saved calibrations were measured
+	calibrationVersion = 7 // with what the saved calibrations were measured
 )
 
 // planeFactor is the factor that gives a plane all of the source's grain:
@@ -199,8 +199,9 @@ func isFlat(f []uint16, width, left, top, size int) bool {
 // block's in the encode, and its brightness band (compareBands, the darkest
 // band reaching down to black).
 type flatBlock struct {
-	src, enc float64
-	band     int
+	src, enc  float64
+	band      int
+	left, top int
 }
 
 // flatBlocks are the source plane's flat blocks.
@@ -226,11 +227,58 @@ func flatBlocks(src, enc []uint16, width, height, size int) []flatBlock {
 				}
 			}
 			out = append(out, flatBlock{src: highPassStd(src, width, left, top, size),
-				enc: highPassStd(enc, width, left, top, size), band: band})
+				enc: highPassStd(enc, width, left, top, size), band: band, left: left, top: top})
 		}
 	}
 	return out
 }
+
+// grainHist counts the magnitudes of a plane's grain (pixel less its 3x3
+// mean, 10-bit) in steps of grainHistStep, the last bin holding the rest.
+type grainHist [1024]uint32
+
+const grainHistStep = 0.125
+
+// add counts the grain of a block.
+func (h *grainHist) add(f []uint16, width, left, top, size int) {
+	for y := top; y < top+size; y++ {
+		for x := left; x < left+size; x++ {
+			m := 0.0
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					m += float64(f[(y+dy)*width+x+dx])
+				}
+			}
+			bin := int(math.Abs(float64(f[y*width+x])-m/9) / grainHistStep)
+			h[min(bin, len(h)-1)]++
+		}
+	}
+}
+
+// percentile is the magnitude that share of the counted grain stays under.
+func (h *grainHist) percentile(share float64) float64 {
+	total := uint64(0)
+	for _, c := range h {
+		total += uint64(c)
+	}
+	want, seen := share*float64(total), 0.0
+	for bin, c := range h {
+		if seen+float64(c) >= want && c > 0 {
+			return (float64(bin) + (want-seen)/float64(c)) * grainHistStep
+		}
+		seen += float64(c)
+	}
+	return 0
+}
+
+// lumaGrainShare is the percentile of the grain's magnitude the luma is
+// calibrated at. Film grain has heavy tails (HA2's raw: kurtosis 4.5 to 7),
+// AV1's synthetic grain is Gaussian (about 3): at the same standard
+// deviation the raw shows more distinct specks and looks stronger (s49:
+// 90% of the deviation kept was 76% at the 99th percentile, and the owner
+// saw the grain too weak). Chroma stays on the deviation: the raw's Cr has
+// sparse compression spikes (kurtosis 93) a percentile would follow.
+const lumaGrainShare = 0.99
 
 // yuvFrames decodes seconds of path from at, every calibrationStride-th frame, as 10-bit
 // 4:2:0 and returns each frame's Y, Cb and Cr planes.
@@ -260,8 +308,10 @@ func yuvFrames(ctx context.Context, path string, at, seconds float64, width, hei
 
 // planeRatios are the grain of each plane of the encodes against the
 // source's, over the source's flat blocks (luma 32 pixels across, chroma 16),
-// summed over the windows (src from srcAt[i], each encode from encAt[i]):
-// Y, Cb, Cr, then Y in each brightness band (0 when a band has too few).
+// over the windows (src from srcAt[i], each encode from encAt[i]): Y, Cb,
+// Cr, then Y in each brightness band (0 when a band has too few). Luma is
+// compared at the lumaGrainShare percentile of the grain's magnitude,
+// chroma by its summed block deviation.
 func planeRatios(ctx context.Context, src string, srcAt []float64, encs []string, encAt []float64,
 	seconds float64) ([][6]float64, error) {
 	width, height, err := frameSize(ctx, src)
@@ -272,6 +322,12 @@ func planeRatios(ctx context.Context, src string, srcAt []float64, encs []string
 	type sums struct{ s, e [6]float64 }
 	acc := make([]sums, len(encs))
 	var blocks [6]int
+	// luma: the grain's magnitudes, for its percentile (lumaGrainShare)
+	srcHist := make([]grainHist, 4) // Y, then Y by band
+	encHist := make([][]grainHist, len(encs))
+	for k := range encHist {
+		encHist[k] = make([]grainHist, 4)
+	}
 	for w := range srcAt {
 		a, err := yuvFrames(ctx, src, srcAt[w], seconds, width, height)
 		if err != nil {
@@ -300,6 +356,14 @@ func planeRatios(ctx context.Context, src string, srcAt []float64, encs []string
 								blocks[at]++
 							}
 						}
+						if p == 0 {
+							for _, h := range []int{0, 1 + bl.band} {
+								if k == 0 {
+									srcHist[h].add(a[f][0], wd, bl.left, bl.top, size)
+								}
+								encHist[k][h].add(b[f][0], wd, bl.left, bl.top, size)
+							}
+						}
 					}
 				}
 			}
@@ -314,7 +378,16 @@ func planeRatios(ctx context.Context, src string, srcAt []float64, encs []string
 			continue // a band with too few blocks: 0, the luma's factor serves
 		}
 		for k := range encs {
-			if acc[k].s[p] > 0 {
+			switch {
+			case p == 0 || p >= 3: // luma: at the percentile
+				h := 0
+				if p >= 3 {
+					h = p - 2
+				}
+				if src := srcHist[h].percentile(lumaGrainShare); src > 0 {
+					out[k][p] = encHist[k][h].percentile(lumaGrainShare) / src
+				}
+			case acc[k].s[p] > 0:
 				out[k][p] = acc[k].e[p] / acc[k].s[p]
 			}
 		}
