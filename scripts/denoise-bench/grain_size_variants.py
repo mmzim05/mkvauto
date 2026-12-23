@@ -2,7 +2,7 @@
 # Fit the grain's texture (AR lag 3) to raw power minus what the encode keeps, set strengths, make variants of one scene.
 import subprocess,numpy as np,cv2,os,sys,json
 from scipy import signal
-H0='/home/mmzim/mkvauto-dev/'; RAW=H0+'films/ha2-subset.mkv'; CH=H0+'runs/ha2/balanced-shire/ha2-subset/final/chunk-0269.ivf'
+H0=os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../dev/'); RAW=H0+'films/ha2-subset.mkv'; CH=H0+'runs/ha2/balanced-shire/ha2-subset/final/chunk-0269.ivf'
 O=H0+'pairs/ha2/grain-size-s269'; S=os.path.dirname(os.path.abspath(__file__)); os.makedirs(O,exist_ok=True)
 os.makedirs(S:=H0+'scratch/grain-size-s269',exist_ok=True)
 T0,OFF,DUR=4679.625,322*1001/24000,483*1001/24000; STEP=7

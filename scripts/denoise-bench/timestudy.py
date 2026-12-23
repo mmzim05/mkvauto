@@ -1,5 +1,5 @@
 import sys, os, json, subprocess, time
-H=os.path.expanduser('~/mkvauto-dev'); AI=H+'/ai'; PY=H+'/venv/bin/python'
+H=os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../dev'); AI=H+'/bench/ai-denoise'; PY=H+'/venv/bin/python'
 env=dict(os.environ, PATH=H+'/bin/ffmpeg:'+os.environ['PATH'])
 scenes=[int(x) for x in sys.argv[1:]] or [192,142]
 out=AI+'/time'; os.makedirs(out,exist_ok=True)
@@ -16,7 +16,7 @@ variants={
 }
 rows=[]
 for sc in scenes:
-    clip=f'{H}/tune/ha2/clips/scene-{sc:04d}.mkv'
+    clip=f'{H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=env))
     ex=f'{out}/ex{sc}.mkv'
     subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str((d-1.5)/2),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=env)

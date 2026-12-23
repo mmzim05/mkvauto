@@ -1,6 +1,6 @@
 # Denoise benchmark, Home Alone 2 (#125)
 
-123 groups (`~/mkvauto-dev/tune/ha2`), 36-frame excerpt per group. For each algorithm: the strongest setting that
+123 groups (`dev/runs/ha2/balanced/ha2`), 36-frame excerpt per group. For each algorithm: the strongest setting that
 keeps at least 95% of the flow-aligned detail (rough steps, then 3 bisections), then a quick SVT-AV1 encode of the
 denoised excerpt (10-bit, CRF 30, preset 10). Size ratio = that encode over the same encode of the undenoised excerpt
 (1.0 when even the weakest setting loses detail). The winner of a group is the smallest encode (tie within 1%: the
@@ -44,7 +44,7 @@ The CSV's error rows are CUDA out-of-memory on the two AI models in 6 groups (pa
 
 ## By eye (raw left, denoised right, 1:1 crops of the winners)
 
-Pairs: gandalf `~/mkvauto-dev/pairs/ha2-size-winners/` (two per algorithm, `pairs.json` lists them).
+Pairs: gandalf `dev/pairs/ha2/size-winners/` (two per algorithm, `pairs.json` lists them).
 - nlmeans_vulkan, fastdvdnet, hqdn3d_temporal (dark scene): grain gone, detail intact, no artifacts.
 - **atadenoise (40 wins) ghosts on motion**: group 121 (setting 8) smears the moving text into trails and group 57
   shows a faint trail on the moving hands. The flow-aligned detail criterion does not see temporal ghosting, so an

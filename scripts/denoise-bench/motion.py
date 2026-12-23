@@ -1,9 +1,9 @@
 import sys,os,json,subprocess,multiprocessing as mp
-sys.path.insert(0,os.path.expanduser('~/mkvauto-dev/ai'))
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../internal/profile'))
 import dn_bench as B, denoise_measure as M, numpy as np
-G=json.load(open(B.H+'/tune/ha2/groups.json'))
+G=json.load(open(B.H+'/runs/ha2/balanced/ha2/groups.json'))
 def one(g):
-    sc=g['scenes'][0]; clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=f'{B.AI}/mot{g["id"]}'; os.makedirs(w,exist_ok=True)
+    sc=g['scenes'][0]; clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=f'{B.AI}/mot{g["id"]}'; os.makedirs(w,exist_ok=True)
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
     ex=w+'/ex.mkv'; subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)
     ref=M.frames(ex); fm=M.masks(ref); tot=0; mv=0

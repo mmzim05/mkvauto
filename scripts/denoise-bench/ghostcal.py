@@ -1,9 +1,9 @@
 """Calibrate the ghost check on a small set: ghost value + the hottest crop (raw | denoised) per case."""
 import sys, os, json, random, subprocess, cv2, numpy as np
-sys.path.insert(0,os.path.expanduser('~/mkvauto-dev/ai'))
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../internal/profile'))
 import dn_bench as B, denoise_measure as M
-OUT=B.H+'/pairs/ghost-calibration'; os.makedirs(OUT,exist_ok=True)
-G=json.load(open(B.H+'/tune/ha2/groups.json')); scene={x['id']:x['scenes'][0] for x in G}
+OUT=B.H+'/pairs/ha2/ghost-calibration'; os.makedirs(OUT,exist_ok=True)
+G=json.load(open(B.H+'/runs/ha2/balanced/ha2/groups.json')); scene={x['id']:x['scenes'][0] for x in G}
 known=[('atadenoise',121),('atadenoise',57),('nlmeans_vulkan',112),('nlmeans_vulkan',62),('hqdn3d',78),('hqdn3d',105),('hqdn3d_temporal',75),('hqdn3d_temporal',66),('fastdvdnet',118),('fastdvdnet',10)]
 random.seed(7); rnd=random.sample([g for g in scene if g not in (121,57,112,62,78,105,75,66,118,10)],12)
 cases=known+[(a,g) for g in rnd for a in ('atadenoise','hqdn3d_temporal','hqdn3d','nlmeans_vulkan','fastdvdnet')]
@@ -18,7 +18,7 @@ def hot(ref,test,fm):
 for algo,g in cases:
     sc=scene[g]; rec=json.load(open(f'{B.AI}/bench/group-{g}.json'))['algos'].get(algo)
     if not rec or rec.get('setting') is None: continue
-    clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
+    clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
     ex=w+'/ex.mkv'; subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)
     o=w+'/dn.mkv'; k,a=B.ALGOS[algo][0](rec['setting']); B.make(k,a,ex,o)

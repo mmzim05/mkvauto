@@ -2,7 +2,7 @@
 import sys, os, json, glob, subprocess, cv2, numpy as np
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import dn_bench as B
-H=B.H; OUT=H+'/pairs/ha2-size-winners'; os.makedirs(OUT,exist_ok=True)
+H=B.H; OUT=H+'/pairs/ha2/size-winners'; os.makedirs(OUT,exist_ok=True)
 recs=[json.load(open(f)) for f in sorted(glob.glob(B.OUT+'/group-*.json'))]
 act=['atadenoise','fastdvdnet','hqdn3d','hqdn3d_temporal','nlmeans_opencl','nlmeans_p5r7','nlmeans_vulkan']
 def ratio(a): return a['size_ratio'] if a.get('setting') is not None else 1.0
@@ -23,7 +23,7 @@ for n in act:
     pick=ws[:1]+ws[len(ws)//2:len(ws)//2+1] if len(ws)>1 else ws
     for gap,g,sc in pick:
         r=[x for x in recs if x['group']==g][0]; a=r['algos'][n]
-        clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=f'{OUT}/w'; os.makedirs(w,exist_ok=True)
+        clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=f'{OUT}/w'; os.makedirs(w,exist_ok=True)
         d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
         ex=f'{w}/ex.mkv'
         subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)

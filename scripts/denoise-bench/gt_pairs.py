@@ -1,5 +1,5 @@
 import sys,os,json,subprocess,cv2,numpy as np
-sys.path.insert(0,os.path.expanduser('~/mkvauto-dev/ai'))
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../internal/profile'))
 import group_test as T, dn_bench as B
 c=json.load(open(T.CACHE))
 for i in T.ids: T.NOISE[i]=max(c[str(i)]['ref'][0],1e-6)
@@ -12,9 +12,9 @@ for g in gs:
 fail=sorted([r for r in rows if r[4]['kept']<95 or r[4]['ghost']>0.05],key=lambda r:r[4]['kept'])
 ok=sorted([r for r in rows if r not in fail],key=lambda r:r[4]['size']-r[5][0])
 pick=[('worst-detail',fail[0]),('failing-2',fail[len(fail)//2]),('worst-size-loss-passing',ok[-1]),('typical-pass-1',ok[len(ok)//2]),('typical-pass-2',ok[len(ok)//3])]
-OUT=B.H+'/pairs/grouping-test'; os.makedirs(OUT,exist_ok=True); meta=[]
+OUT=B.H+'/pairs/ha2/grouping-test'; os.makedirs(OUT,exist_ok=True); meta=[]
 for label,(m,l,a,s,e,own) in pick:
-    sc=T.scene[m]; clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
+    sc=T.scene[m]; clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
     ex=w+'/ex.mkv'; subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)
     o=w+'/dn.mkv'; k,arg=B.ALGOS[a][0](s); B.make(k,arg,ex,o)

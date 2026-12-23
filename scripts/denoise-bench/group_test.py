@@ -3,10 +3,10 @@ Units = the film's 123 groups, each represented by its leader's clip and its ben
 A clustering merges units; the merged group takes the leader's pick (algorithm, setting); every absorbed unit is evaluated at that
 pick on its own clip: detail kept, ghosting, size of a quick encode vs the unit's own best. Results are cached."""
 import sys, os, json, math, subprocess, itertools, multiprocessing as mp
-sys.path.insert(0,os.path.expanduser('~/mkvauto-dev/ai'))
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../internal/profile'))
 import dn_bench as B
 BACK=float(os.environ.get('BACKOFF','1.0')); D=B.AI+'/bench3'; CACHE=B.AI+'/grouptest-cache.json'; SHIP=['hqdn3d','nlmeans_vulkan']
-G=json.load(open(B.H+'/tune/ha2/groups.json')); ids=[g['id'] for g in G]; scene={g['id']:g['scenes'][0] for g in G}
+G=json.load(open(B.H+'/runs/ha2/balanced/ha2/groups.json')); ids=[g['id'] for g in G]; scene={g['id']:g['scenes'][0] for g in G}
 FP={g['id']:g['fingerprint'] for g in G}
 def dist(a,b): return 0.5*sum(abs(x-y) for x,y in zip(a['hist'],b['hist']))+0.5*sum(abs(x-y) for x,y in zip(a['vec'],b['vec']))/7
 R={i:json.load(open(f'{D}/group-{i}.json')) for i in ids}
@@ -18,7 +18,7 @@ def own(i):  # (ratio, algo, setting) of the unit's own best among the shipping 
 NOISE={}
 def evaluate(args):
     member,tests=args
-    sc=scene[member]; clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=f'{B.AI}/gt{member}'; os.makedirs(w,exist_ok=True)
+    sc=scene[member]; clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=f'{B.AI}/gt{member}'; os.makedirs(w,exist_ok=True)
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
     ex=w+'/ex.mkv'; subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)
     p=subprocess.Popen([B.PY,'-I',B.AI+'/denoise_measure.py','--serve',ex],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env=B.env)

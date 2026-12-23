@@ -1,9 +1,9 @@
 """Every denoise candidate on every HA2 group (#125): the strongest setting that keeps >= 95% of the
 flow-aligned detail (rough steps up, then 3 bisections), its noise removed, time, and the size of a
-quick fixed-CRF encode of the denoised excerpt. One json per group in ~/mkvauto-dev/ai/bench/.
+quick fixed-CRF encode of the denoised excerpt. One json per group in dev/bench/ai-denoise/bench/.
 usage: dn_bench.py WORKERS [group ids...]"""
 import sys, os, json, subprocess, time, shutil, multiprocessing as mp
-H=os.path.expanduser('~/mkvauto-dev'); AI=H+'/ai'; PY=H+'/venv/bin/python'; OUT=AI+'/bench2'   # bench/ is the run without the ghosting check, kept
+H=os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../dev'); AI=H+'/bench/ai-denoise'; PY=H+'/venv/bin/python'; OUT=AI+'/bench2'   # bench/ is the run without the ghosting check, kept
 env=dict(os.environ, PATH=H+'/bin/ffmpeg:'+os.environ['PATH'])
 KEPT=95.0; MAXGHOST=0.05
 VKF='vulkan'; 
@@ -42,7 +42,7 @@ def group(args):
     todo=[n for n in names if n not in done.get('algos',{})]
     if not todo: return g
     w=f'{OUT}/w{g}'; os.makedirs(w,exist_ok=True)
-    clip=f'{H}/tune/ha2/clips/scene-{sc:04d}.mkv'
+    clip=f'{H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=env))
     ex=f'{w}/ex.mkv'
     subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=env)
@@ -88,7 +88,7 @@ def group(args):
 if __name__=='__main__':
     workers=int(sys.argv[1]); only=[int(x) for x in sys.argv[2:]]
     os.makedirs(OUT,exist_ok=True)
-    G=json.load(open(H+'/tune/ha2/groups.json'))
+    G=json.load(open(H+'/runs/ha2/balanced/ha2/groups.json'))
     # cut on the owner's order after the size-winner table showed no wins; their saved results stay
     REMOVED={'bm3d','bm3d_group8','drunet','fftdnoiz','vaguedenoiser','dctdnoiz'}
     names=[n for n in ALGOS if n not in REMOVED]

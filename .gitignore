@@ -14,3 +14,6 @@ frontend/wailsjs/
 
 # Encoder test clips (#106): film samples, never in git
 /testclips/
+
+# Development data: test runs, clips, benches (own README inside), never in git
+/dev/

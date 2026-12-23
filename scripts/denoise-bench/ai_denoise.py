@@ -2,7 +2,7 @@
 usage: ai_denoise.py MODEL SIGMA IN OUT   (MODEL drunet|fastdvdnet; SIGMA on the 0-255 scale)
 Reads IN with ffmpeg (RGB24), writes OUT as FFV1 yuv420p. Frames are padded to a multiple of 16."""
 import sys, os, subprocess, time, numpy as np, torch
-AI = os.path.expanduser('~/mkvauto-dev/ai')
+AI = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../dev/bench/ai-denoise')
 model_name, sigma, src, dst = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
 dev = 'cuda'
 def size(p):

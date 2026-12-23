@@ -1,15 +1,15 @@
 """Pairs for the subset groups: the winner among the shortlist at its settings (raw | denoised, 1:1 crop at the most textured block)."""
 import sys,os,json,subprocess,cv2,numpy as np
-sys.path.insert(0,os.path.expanduser('~/mkvauto-dev/ai'))
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../internal/profile'))
 import dn_bench as B
-SL=['hqdn3d','nlmeans_vulkan','fastdvdnet']; D=B.AI+'/bench3'; OUT=B.H+'/pairs/ha2-shortlist-subset'; os.makedirs(OUT,exist_ok=True)
-sub=json.load(open(B.H+'/tune/ha2/subset.json'))['groups']; G={x['id']:x['scenes'][0] for x in json.load(open(B.H+'/tune/ha2/groups.json'))}
+SL=['hqdn3d','nlmeans_vulkan','fastdvdnet']; D=B.AI+'/bench3'; OUT=B.H+'/pairs/ha2/shortlist-subset'; os.makedirs(OUT,exist_ok=True)
+sub=json.load(open(B.H+'/runs/ha2/balanced/ha2/subset.json'))['groups']; G={x['id']:x['scenes'][0] for x in json.load(open(B.H+'/runs/ha2/balanced/ha2/groups.json'))}
 ratio=lambda a:a['size_ratio'] if a.get('setting') is not None else 1.0
 meta=[]
 for g in sub:
     a=json.load(open(f'{D}/group-{g}.json'))['algos']; c=[(ratio(a[n]),n) for n in SL if a[n].get('setting') is not None]
     if not c: print(g,'no shortlist pass'); continue
-    r,n=min(c); sc=G[g]; clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
+    r,n=min(c); sc=G[g]; clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
     ex=w+'/ex.mkv'; subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)
     o=w+'/dn.mkv'; k,arg=B.ALGOS[n][0](a[n]['setting']); B.make(k,arg,ex,o)

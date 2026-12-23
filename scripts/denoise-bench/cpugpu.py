@@ -1,9 +1,9 @@
 """CPU path (hqdn3d + CPU nlmeans) vs GPU path (hqdn3d + nlmeans_vulkan) on the subset groups: pick, encode at the same CRF, metrics vs the raw excerpt."""
 import sys,os,json,subprocess,re,time,cv2,numpy as np
-sys.path.insert(0,os.path.expanduser('~/mkvauto-dev/ai'))
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.realpath(__file__)),'../../internal/profile'))
 import dn_bench as B
-D=B.AI+'/bench3'; OUT=B.H+'/pairs/cpu-vs-gpu'; os.makedirs(OUT,exist_ok=True)
-sub=json.load(open(B.H+'/tune/ha2/subset.json'))['groups']; G={x['id']:x['scenes'][0] for x in json.load(open(B.H+'/tune/ha2/groups.json'))}
+D=B.AI+'/bench3'; OUT=B.H+'/pairs/ha2/cpu-vs-gpu-nlmeans'; os.makedirs(OUT,exist_ok=True)
+sub=json.load(open(B.H+'/runs/ha2/balanced/ha2/subset.json'))['groups']; G={x['id']:x['scenes'][0] for x in json.load(open(B.H+'/runs/ha2/balanced/ha2/groups.json'))}
 ratio=lambda a:a['size_ratio'] if a.get('setting') is not None else 1.0
 FF=B.H+'/bin/ffmpeg/ffmpeg'
 def enc(src,out,crf=30):
@@ -18,7 +18,7 @@ def metrics(ref,test):
 rows=[]
 for g in sub:
     a=json.load(open(f'{D}/group-{g}.json'))['algos']; sc=G[g]
-    clip=f'{B.H}/tune/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
+    clip=f'{B.H}/runs/ha2/balanced/ha2/clips/scene-{sc:04d}.mkv'; w=OUT+'/w'; os.makedirs(w,exist_ok=True)
     d=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0',clip],env=B.env))
     ex=w+'/ex.mkv'; subprocess.run([FF,'-nostdin','-v','error','-y','-ss',str(max(0,(d-1.5)/2)),'-i',clip,'-map','0:v:0','-an','-frames:v','36','-c','copy',ex],check=True,env=B.env)
     rawenc=w+'/raw.ivf'; enc(ex,rawenc); rawsize=os.path.getsize(rawenc); base=metrics(ex,rawenc)
