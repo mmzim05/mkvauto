@@ -12,7 +12,7 @@ go build -tags desktop,production,webkit2_41 -o mkvauto .
 ./mkvauto
 ```
 
-`go generate ./internal/tools` runs `scripts/build-grav1synth.sh`: it builds a pinned grav1synth commit into `internal/tools/bin/` (gitignored), which `go build` embeds; `tools.Grav1synth()` unpacks it to `~/.cache/mkvauto/bin/` at first use. Skip it and grain tables use a `grav1synth` on the PATH, else fall back to keeping the real grain. Only rerun it to change the pinned commit.
+`go generate ./internal/tools` runs `scripts/build-grav1synth.sh`: it builds a pinned grav1synth commit, with the fix in `scripts/grav1synth-grain-flag.patch` (#134), into `internal/tools/bin/` (gitignored), which `go build` embeds; `tools.Grav1synth()` unpacks it to `~/.cache/mkvauto/bin/` at first use. Skip it and grain tables use a `grav1synth` on the PATH, else fall back to keeping the real grain. Rerun it when the pinned commit or the patch changes (`scripts/release.sh` always does).
 
 Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0`) is
 optional; `wails dev` may fail on newer Go toolchains. For browser-based UI

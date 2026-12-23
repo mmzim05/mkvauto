@@ -1,0 +1,115 @@
+diff --git a/src/parser/obu.rs b/src/parser/obu.rs
+index edaeaf7..baf0b24 100644
+--- a/src/parser/obu.rs
++++ b/src/parser/obu.rs
+@@ -117,7 +117,7 @@ impl<const WRITE: bool> BitstreamParser<WRITE> {
+             ObuType::SequenceHeader => {
+                 trace_section("Sequence Header");
+                 debug!("Parsing sequence header");
+-                let pre_len = input.len();
++                let payload = input;
+                 let (mut input, header) = context("Failed parsing sequence header", |input| {
+                     // Writing handled within this function
+                     self.parse_sequence_header(input, obu_bit_offset)
+@@ -125,23 +125,13 @@ impl<const WRITE: bool> BitstreamParser<WRITE> {
+                 .parse(input)?;
+                 debug!(
+                     "Consumed {} bytes of data for sequence header",
+-                    pre_len - input.len()
++                    payload.len() - input.len()
+                 );
+                 if obu_header.has_size_field {
+-                    if WRITE {
+-                        let bytes_written = self.packet_out.len() - packet_start_len;
+-                        let bytes_taken = pre_input.len() - input.len();
+-                        let obu_size_change = bytes_written as isize - bytes_taken as isize;
+-                        if obu_size_change != 0 {
+-                            self.adjust_obu_size(
+-                                obu_size_pos,
+-                                leb_size,
+-                                (obu_size as isize + obu_size_change) as usize,
+-                            );
+-                        }
+-                    }
+-                    let adjustment = obu_size - (pre_len - input.len());
+-                    input = &input[adjustment..];
++                    // The header is written back at its own length, so the size field
++                    // stays. The parser stops at the last flag, which can leave a byte
++                    // that holds only trailing bits: continue after the whole payload.
++                    input = &payload[obu_size..];
+                 }
+ 
+                 Ok((input, Some(Obu::SequenceHeader(header))))
+@@ -1191,4 +1181,34 @@ mod tests {
+ 
+         assert!(parser.parse_obu(&[header], 0).is_err());
+     }
++
++    /// With 7 width bits `film_grain_params_present` is the last bit of its byte, so the
++    /// trailing bits fill a byte of their own (as in 720x480 encodes of SVT-AV1).
++    #[test]
++    fn parse_obu_sequence_header_write_keeps_size_with_separate_trailing_byte() {
++        let mut b = BitBuilder::default();
++        b.push_bits(0b00011, 5); // seq_profile, still_picture, reduced_still_picture_header
++        b.push_bits(4, 5); // seq_level_idx
++        b.push_bits(6, 4); // frame_width_bits_minus_1
++        b.push_bits(0, 4); // frame_height_bits_minus_1
++        b.push_bits(0, 7); // max_frame_width_minus_1
++        b.push_bits(0, 1); // max_frame_height_minus_1
++        b.push_bits(0, 13); // use_128x128_superblock to separate_uv_delta_q
++        b.push_bool(false); // film_grain_params_present
++        let mut payload = b.into_bytes();
++        assert_eq!(payload.len(), 5);
++        payload.push(0x80); // trailing_bits()
++        let obu = build_obu_bytes(ObuType::SequenceHeader, None, true, &payload);
++        let mut parser = make_parser::<true>(0, false, None, Vec::new());
++        parser.incoming_grain_header = Some(Vec::new());
++
++        let (remaining, _) = parser.parse_obu(&obu, 0).expect("should parse");
++
++        assert!(remaining.is_empty());
++        payload[4] |= 1;
++        assert_eq!(
++            parser.packet_out,
++            build_obu_bytes(ObuType::SequenceHeader, None, true, &payload)
++        );
++    }
+ }
+diff --git a/src/parser/sequence.rs b/src/parser/sequence.rs
+index b285f6e..2d0e763 100644
+--- a/src/parser/sequence.rs
++++ b/src/parser/sequence.rs
+@@ -170,6 +170,7 @@ impl<const WRITE: bool> BitstreamParser<WRITE> {
+         } else {
+             Vec::new()
+         };
++        let payload_len = input.len();
+         bits(move |input| {
+             let ctx = TraceCtx::new(input, obu_bit_offset);
+             let (input, seq_profile) = trace_take_u8(input, ctx, 3, "seq_profile")?;
+@@ -399,6 +400,7 @@ impl<const WRITE: bool> BitstreamParser<WRITE> {
+             let (input, enable_cdef) = trace_bool(input, ctx, "enable_cdef")?;
+             let (input, enable_restoration) = trace_bool(input, ctx, "enable_restoration")?;
+             let (input, color_config) = color_config(input, ctx, seq_profile)?;
++            let fgp_byte = payload_len - input.0.len();
+             let fgp_bit_offset = input.1;
+             let (input, film_grain_params_present) =
+                 trace_bool(input, ctx, "film_grain_params_present")?;
+@@ -406,12 +408,11 @@ impl<const WRITE: bool> BitstreamParser<WRITE> {
+             if WRITE {
+                 // Toggle the film grain params present flag
+                 // based on whether we are adding or removing film grain.
+-                // We use the bit offset captured BEFORE parsing the flag so
+-                // it points at the flag itself rather than one past it.
+-                obu_out
+-                    .last_mut()
+-                    .unwrap()
+-                    .set_bit(7 - fgp_bit_offset, self.incoming_grain_header.is_some());
++                // We use the position captured BEFORE parsing the flag so
++                // it points at the flag itself rather than one past it. The
++                // flag is not always in the last byte: when it ends its byte,
++                // the trailing bits fill one more.
++                obu_out[fgp_byte].set_bit(7 - fgp_bit_offset, self.incoming_grain_header.is_some());
+                 self.packet_out.extend_from_slice(&obu_out);
+                 debug!(
+                     "Writing updated sequence header of size {} to packet_out, total packet size \

@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libswresample-dev libswscale-dev libavfilter-dev libavdevice-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY scripts/build-grav1synth.sh scripts/
+COPY scripts/build-grav1synth.sh scripts/grav1synth-grain-flag.patch scripts/
 RUN mkdir -p internal/tools/bin && bash scripts/build-grav1synth.sh
 
 FROM golang:1.25-trixie AS app

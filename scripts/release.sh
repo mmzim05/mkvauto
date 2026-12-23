@@ -58,9 +58,8 @@ check_tuning() {
 
 build_archive() {
   local version="$1" stage="$2" archive="$3"
-  if [[ ! -x internal/tools/bin/grav1synth ]]; then
-    go generate ./internal/tools
-  fi
+  # Always: an older copy may lack a newer pin or patch (quick when built).
+  go generate ./internal/tools
   go build -trimpath -tags "$BUILD_TAGS" -o "$stage/mkvauto" .
   if [[ "$("$stage/mkvauto" --version)" != "mkvauto $version" ]]; then
     echo "Error: the build does not report mkvauto $version" >&2
