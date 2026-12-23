@@ -85,6 +85,44 @@ tables into one for the film. Carrier, compare, apply and table steps are replac
   back; `WriteFilmGrain` writes the joined table (`JoinGrainTables`) into the film once, instead of slicing a table
   per chunk (same result, one grav1synth run). `EndToEndCheck` cuts stretches of the original and the final film and
   reports scores, grain ratio and loss, detail loss; it reports, it does not pass or fail.
+- **Colour tags** (#133): `JoinChunks` writes the source's colour description (primaries, transfer, matrix, range,
+  chroma siting) into the AV1 stream (`av1_metadata`). An untagged film is decoded as BT.601 by ffmpeg and many
+  players, which turns BT.709 skin red.
+
+## Grain calibration in the final encode (#123)
+
+The phase 4 strength is judged on a lossless copy of the denoised clip, luma only. The final encode smooths away
+part of the denoise's leftover noise, so the film came out with 62-87% of the raw's grain. The owner saw it as
+fainter. `CalibrateGrain` (`graincalib.go`) therefore sets each scene's strengths on its own encoded chunk, after
+`EncodeChunks` and before the film's table is written.
+
+**Measure.** The raw and the chunk are compared over the same frames, in the raw's flat blocks: Y blocks 32 pixels
+across, chroma 16, at the plane's own size; a block is flat when its 4x4 cell means spread less than 6 (10-bit). The
+grain is the standard deviation of the pixels less their 3x3 mean. Luma is also summed per brightness band
+(`compareBands`). Frames come from up to 8 stretches of 1 s spread over the scene, every 5th frame.
+
+**Factor.** Each plane is measured on the chunk without grain (`off`) and with the scene's table (`on`), both
+against the raw (1 = all of its grain). Grain adds in power, so the factor that gives back all of it is
+`sqrt((1 - off²) / (on² - off²))`, kept within x0.1 to x4 (`planeFactor`). Luma gets one factor per band
+(`shapeGrainTable`), Cb and Cr one each (`scalePlanes`). The table's AR coefficients are kept, so the grain keeps its
+size. A chroma plane whose table has no grain starts at a tenth of the luma strength (`seedChroma`). Results are kept
+per scene in `final/calib-NNNN.json`, keyed by the chunk's marker and the table.
+
+**How it was found** (HA2, one clip first: s49, a foggy sky; then s269, a face, and s116, a pool; whole scene,
+every frame, Y / Cb / Cr kept):
+
+| Step | s49 | Change that followed |
+|---|---|---|
+| Tuned strength x0.81, no calibration | 78 / 81 / 111% | calibrate on the chunk |
+| 1. one 2 s stretch at 4 fps, chroma measured doubled to luma size | Y 89%, Cb 40%, Cr 51% | measure chroma at its own size |
+| 2. chroma at its own size, flat blocks | 98-109 / 104 / 94-99% | s75 had 90% where measured, 57% elsewhere |
+| 3. 8 stretches of 1 s, every 5th frame, luma by band | 95 / 99 / 98% | none: s49 passes by eye |
+
+Every 5th frame: SVT-AV1's frame hierarchy keeps more grain in some frames (s75: 70% and 81% in turn), and 4 frames
+a second at 24 fps always took the same kind. With step 3 the other clips measured s269 98 / 97 / 99% and s116
+95 / 94 / 97% (before: 84 / 76 / 96% and 59 / 103 / 98%). The luma spectrum (fine / mid / coarse) after calibration
+was s49 95 / 91 / 93%, s269 97 / 86 / 96% and s116 96 / 78 / 85%. The coarse grain of dark shots stays a little
+short: that is the table's texture, not its strength.
 
 `scripts/build-svtav1.sh` builds mainline SVT-AV1 (default v4.3.0) into `~/.local/bin/SvtAv1EncApp` without sudo
 (needs git, cmake, nasm, a compiler; `PREFIX`, `VERSION`, `JOBS` change it); `svtav1Check` in the setup checks
