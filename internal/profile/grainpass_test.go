@@ -67,6 +67,69 @@ func TestTuneSceneGrainFindsTheStrengthThatFitsTheClip(t *testing.T) {
 	}
 }
 
+// grainLevelFake keeps k/want of the source's grain at table strength k
+// (the dark band less: it needs darkNeeds times more), with block noise
+// that grows with the grain, so a loss that counts added grain twice is
+// least at a weak strength, as on real clips (#123: 62-87% kept).
+func grainLevelFake(t *testing.T, want, darkNeeds float64) GrainOptions {
+	o := grainFake(t, want)
+	o.Compare = func(_ context.Context, raw, decoded string) (grainDiff, error) {
+		b, _ := os.ReadFile(decoded)
+		var sy []float64
+		for _, l := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(l); len(f) > 4 && f[0] == "sY" {
+				for i := 3; i < len(f); i += 2 {
+					v, _ := parseFloat(f[i])
+					sy = append(sy, v)
+				}
+			}
+		}
+		d := grainDiff{bands: make([]grainDiff, 3)}
+		for i := range d.bands {
+			s := sy[len(sy)-1] // testTable: the point at 0 is the dark band's, at 255 the others'
+			if i == 0 {
+				s = sy[0]
+			}
+			r := s / testSY / want
+			if i == 0 {
+				r /= darkNeeds
+			}
+			noise := 0.35 * r
+			band := grainDiff{blocks: 10, source: 1, excess: noise + math.Max(0, r-1), deficit: noise + math.Max(0, 1-r)}
+			d.bands[i] = band
+			d.source, d.excess, d.deficit, d.blocks = d.source+band.source, d.excess+band.excess, d.deficit+band.deficit, d.blocks+band.blocks
+		}
+		return d, nil
+	}
+	return o
+}
+
+func TestTuneSceneGrainKeepsAllOfTheSourcesGrain(t *testing.T) {
+	got, err := TuneSceneGrain(context.Background(), "raw", "den", grainLevelFake(t, 0.9, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(got.Scale-0.9) > 0.03 {
+		t.Fatalf("scale %v, want 0.9 (100%% of the grain kept): %s", got.Scale, got.Reason)
+	}
+	if math.Abs(got.Kept-1) > 0.03 {
+		t.Fatalf("kept %v, want about 1: %s", got.Kept, got.Reason)
+	}
+}
+
+func TestTheDarkBandGetsAllOfItsGrainToo(t *testing.T) {
+	got, err := TuneSceneGrain(context.Background(), "raw", "den", grainLevelFake(t, 0.9, 1.4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Bands) != 3 || got.Bands[0] < 1.3*got.Bands[1] {
+		t.Fatalf("bands %v at x%.2f, want the dark band about x1.4 the others: %s", got.Bands, got.Scale, got.Reason)
+	}
+	if math.Abs(got.Kept-1) > 0.04 {
+		t.Fatalf("shaped, the clip keeps %.0f%% of the grain, want about 100%%: %s", got.Kept*100, got.Reason)
+	}
+}
+
 func TestCheckGrainMembersFailsAClipThatWantsAnotherStrength(t *testing.T) {
 	opt := grainFake(t, 0.8)
 	group := SceneGrain{Table: testTable(testSY), Scale: 0.8}

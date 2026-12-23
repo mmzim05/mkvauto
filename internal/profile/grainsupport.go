@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -55,9 +56,9 @@ func removeIfExists(path string) error {
 	return nil
 }
 
-// bandFactors is, for each brightness band, the strength that fits that
-// band best among fits, against best: how much stronger or weaker the
-// table's grain should be there. nil when every band fits best at best.
+// bandFactors is, for each brightness band, the strength at which that
+// band has all of its grain back, against best; nil when every band agrees
+// with best. A factor stays within x0.5 to x2.
 func bandFactors(fits map[float64]grainFit, best float64) []float64 {
 	if best <= 0 || len(fits) == 0 {
 		return nil
@@ -65,22 +66,71 @@ func bandFactors(fits map[float64]grainFit, best float64) []float64 {
 	factors := make([]float64, len(compareBands))
 	changed := false
 	for band := range compareBands {
-		bandBest, bandScore := best, math.Inf(1)
-		for scale, fit := range fits {
-			if band >= len(fit.diff.bands) || fit.diff.bands[band].blocks == 0 {
-				continue
-			}
-			if score := fit.diff.bands[band].loss(); score < bandScore {
-				bandBest, bandScore = scale, score
-			}
+		factors[band] = 1
+		if s := scaleForAllGrain(fits, band); s > 0 {
+			factors[band] = math.Round(min(2, max(0.5, s/best))*100) / 100
 		}
-		factors[band] = bandBest / best
 		changed = changed || factors[band] != 1
 	}
 	if !changed {
 		return nil
 	}
 	return factors
+}
+
+// scaleForAllGrain is the strength at which a clip (band -1) or one of its
+// brightness bands has all of the source's grain back (ratio 1),
+// interpolated between the two fits around it, or extrapolated from the
+// two nearest when every fit is short or over (at most x2 of the strongest
+// tried, at least half the weakest). 0 when fewer than two fits measure it.
+func scaleForAllGrain(fits map[float64]grainFit, band int) float64 {
+	type point struct{ scale, ratio float64 }
+	var pts []point
+	for scale, f := range fits {
+		d := f.diff
+		if band >= 0 {
+			if band >= len(d.bands) {
+				continue
+			}
+			d = d.bands[band]
+		}
+		if d.blocks == 0 || d.source == 0 {
+			continue
+		}
+		pts = append(pts, point{scale, d.ratio()})
+	}
+	if len(pts) < 2 {
+		return 0
+	}
+	sort.Slice(pts, func(i, j int) bool { return pts[i].scale < pts[j].scale })
+	line := func(a, b point) float64 {
+		if b.ratio == a.ratio {
+			return b.scale
+		}
+		return a.scale + (1-a.ratio)*(b.scale-a.scale)/(b.ratio-a.ratio)
+	}
+	for i := 1; i < len(pts); i++ {
+		if (pts[i-1].ratio-1)*(pts[i].ratio-1) <= 0 {
+			return line(pts[i-1], pts[i])
+		}
+	}
+	lo, hi := pts[0].scale/2, 2*pts[len(pts)-1].scale
+	if pts[len(pts)-1].ratio < 1 {
+		return min(hi, max(lo, line(pts[len(pts)-2], pts[len(pts)-1])))
+	}
+	return min(hi, max(lo, line(pts[0], pts[1])))
+}
+
+// bandsOff is how far a fit's brightness bands are from all of their grain,
+// weighted like the loss (bandWeights).
+func bandsOff(d grainDiff) float64 {
+	sum := 0.0
+	for i, b := range d.bands {
+		if b.blocks > 0 && b.source > 0 && i < len(bandWeights) {
+			sum += bandWeights[i] * math.Abs(b.ratio()-1)
+		}
+	}
+	return sum
 }
 
 // hoursMinutes writes d as "2 h 05 min".

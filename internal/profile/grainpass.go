@@ -49,6 +49,9 @@ type SceneGrain struct {
 	Table string  `json:"table"` // brightness-shaped when that fit better
 	Scale float64 `json:"scale"` // strength against the measured table
 	Loss  float64 `json:"loss"`
+	// Kept is the share of the source's grain the clip has back at Scale
+	// (compareGrain's ratio; 1 is all of it). 0 in tunings before #123's fix.
+	Kept float64 `json:"kept,omitempty"`
 	// Bands are the brightness factors applied (nil: none).
 	Bands  []float64 `json:"bands,omitempty"`
 	Reason string    `json:"reason"`
@@ -172,10 +175,9 @@ func TuneSceneGrain(ctx context.Context, rawClip, denoisedClip string, opt Grain
 		return SceneGrain{}, err
 	}
 	fits := map[float64]grainFit{}
-	best := grainFit{}
 	try := func(scales []float64) error {
 		for _, s := range scales {
-			if _, done := fits[s]; done {
+			if _, done := fits[s]; done || s <= 0 {
 				continue
 			}
 			f, err := opt.fitAt(ctx, rawClip, denCar, table, s)
@@ -183,33 +185,53 @@ func TuneSceneGrain(ctx context.Context, rawClip, denoisedClip string, opt Grain
 				return err
 			}
 			fits[s] = f
-			if best.diff.blocks == 0 || f.score() < best.score() {
-				best = f
-			}
 		}
 		return nil
 	}
+	// The strength is where the clip has all of the source's grain back:
+	// choosing by the loss, which counts added grain twice, kept 62-87% of
+	// it in HA2 and the owner saw the film fainter than the raw (#123).
 	if err := try(tableScales); err != nil {
 		return SceneGrain{}, err
 	}
+	rough := scaleForAllGrain(fits, -1)
+	if rough <= 0 {
+		return SceneGrain{}, errors.New("grain: no strength could be compared")
+	}
 	var fine []float64
 	for _, step := range tableSteps {
-		fine = append(fine, math.Round(best.scale*step*100)/100)
+		fine = append(fine, math.Round(rough*step*100)/100)
 	}
 	if err := try(fine); err != nil {
 		return SceneGrain{}, err
 	}
-	out := SceneGrain{Table: table, Scale: best.scale, Loss: best.score(),
-		Reason: fmt.Sprintf("strength x%.2f of the measured table (%s), %s carrier", best.scale, best.describe(), carrierName(opt.Lossless))}
-	if factors := bandFactors(fits, best.scale); factors != nil {
+	scale := math.Round(scaleForAllGrain(fits, -1)*100) / 100
+	if err := try([]float64{scale}); err != nil {
+		return SceneGrain{}, err
+	}
+	best := fits[scale]
+	out := SceneGrain{Table: table, Scale: scale, Loss: best.score(), Kept: best.diff.ratio(),
+		Reason: fmt.Sprintf("strength x%.2f of the measured table (%s), %s carrier", scale, best.describe(), carrierName(opt.Lossless))}
+	// Each brightness band to all of its grain too: one strength left the
+	// dark band of HA2's fog sky at 78% while the rest had 98%.
+	if factors := bandFactors(fits, scale); factors != nil {
 		shaped := shapeGrainTable(table, factors)
-		f, err := opt.fitAt(ctx, rawClip, denCar, shaped, best.scale)
+		at := scale
+		f, err := opt.fitAt(ctx, rawClip, denCar, shaped, at)
 		if err != nil {
 			return SceneGrain{}, err
 		}
-		if f.score() < best.score() {
-			out.Table, out.Bands, out.Loss = shaped, factors, f.score()
-			out.Reason += fmt.Sprintf("; shaped by brightness, loss %.2f", f.score())
+		// the shaping moves the whole too (HA2's fog sky: 116%): back to all of it
+		if r := f.diff.ratio(); r > 0 && math.Abs(r-1) > 0.03 {
+			at = math.Round(at/r*100) / 100
+			if f, err = opt.fitAt(ctx, rawClip, denCar, shaped, at); err != nil {
+				return SceneGrain{}, err
+			}
+		}
+		if bandsOff(f.diff) < bandsOff(best.diff) && math.Abs(f.diff.ratio()-1) <= math.Abs(best.diff.ratio()-1)+0.03 {
+			out.Table, out.Bands, out.Scale, out.Loss, out.Kept = shaped, factors, at, f.score(), f.diff.ratio()
+			out.Reason = fmt.Sprintf("strength x%.2f of the measured table shaped by brightness %v (%s), %s carrier",
+				at, factors, f.describe(), carrierName(opt.Lossless))
 		}
 	}
 	return out, nil
