@@ -155,10 +155,46 @@ func sweepTimes(sw GroupSweep) string {
 	return out
 }
 
+// sceneGrainTables are the scenes' tables at their strengths, smoothed
+// across the film (SmoothScales), and how many strengths the smoothing moved.
+func sceneGrainTables(scenes []PassScene, grains map[int]SceneGrain) ([]SceneTable, int) {
+	scales := make([]float64, len(scenes))
+	for i, sc := range scenes {
+		scales[i] = grains[sc.ID].Scale
+	}
+	moved := SmoothScales(scales, 0)
+	var tables []SceneTable
+	for i, sc := range scenes {
+		tables = append(tables, SceneTable{Start: sc.Start, Table: grains[sc.ID].Table, Scale: scales[i]})
+	}
+	return tables, moved
+}
+
+// filmGrain is the film's table: the scenes' smoothed tables joined, each
+// scene's luma and chroma strengths times its plane factors when it has
+// them (the final encode's calibration).
+func filmGrain(scenes []PassScene, grains map[int]SceneGrain, factors map[int]planeFactors) (string, int, error) {
+	tables, moved := sceneGrainTables(scenes, grains)
+	for i, sc := range scenes {
+		if f, ok := factors[sc.ID]; ok && tables[i].Table != "" {
+			tables[i].Table = scalePlanes(tables[i].Table, f)
+		}
+	}
+	film, err := JoinGrainTables(tables)
+	return film, moved, err
+}
+
+// grainFitVersion changes with how the grain strength is chosen (2: all
+// of the source's grain, #123; 0/1: the least loss).
+const grainFitVersion = 2
+
 // savedGrain is one group's finished grain pass (its scenes' grain).
 type savedGrain struct {
-	Grains map[int]SceneGrain `json:"grains"`
-	Notes  []string           `json:"notes,omitempty"`
+	// Version is grainFitVersion of the fit that made it: an older one is
+	// done again, the rest of the checkpoint is kept.
+	Version int                `json:"version,omitempty"`
+	Grains  map[int]SceneGrain `json:"grains"`
+	Notes   []string           `json:"notes,omitempty"`
 }
 
 // runStamp names the settings and the groups with their denoise choices.
@@ -513,7 +549,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			leader := grp.Scenes[0]
 			var memo savedGrain
 			saved := filepath.Join(dir, ckOf[grp.ID], fmt.Sprintf("grain-%d.json", grp.ID))
-			if readJSON(saved, &memo) {
+			if readJSON(saved, &memo) && memo.Version == grainFitVersion {
 				mu.Lock()
 				defer mu.Unlock()
 				maps.Copy(grains, memo.Grains)
@@ -553,7 +589,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 					notes = append(notes, fmt.Sprintf("scene %d has its own grain strength (group %d's did not fit)", id, grp.ID))
 				}
 			}
-			writeJSON(saved, savedGrain{Grains: own, Notes: notes})
+			writeJSON(saved, savedGrain{Version: grainFitVersion, Grains: own, Notes: notes})
 			mu.Lock()
 			defer mu.Unlock()
 			for id, g := range own {
@@ -607,19 +643,12 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	}
 
 	// Grain across the film: smooth the strengths, join the tables.
-	scales := make([]float64, len(pass.Scenes))
-	for i, sc := range pass.Scenes {
-		scales[i] = grains[sc.ID].Scale
-	}
-	if moved := SmoothScales(scales, 0); moved > 0 {
-		res.Notes = append(res.Notes, fmt.Sprintf("grain strength of %d scenes lowered to keep neighbours within x1.5", moved))
-	}
-	var tables []SceneTable
-	for i, sc := range pass.Scenes {
-		tables = append(tables, SceneTable{Start: sc.Start, Table: grains[sc.ID].Table, Scale: scales[i]})
-	}
-	if res.FilmGrain, err = JoinGrainTables(tables); err != nil {
+	var moved int
+	if res.FilmGrain, moved, err = filmGrain(pass.Scenes, grains, nil); err != nil {
 		return nil, err
+	}
+	if moved > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("grain strength of %d scenes lowered to keep neighbours within x1.5", moved))
 	}
 
 	// Presets.
@@ -818,14 +847,47 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 	if err := JoinChunks(ctx, chunks, src, out); err != nil {
 		return nil, err
 	}
-	if res.FilmGrain != "" {
+	film := res.FilmGrain
+	if film != "" {
 		gs := fd.Grav1
 		if gs == "" {
 			if gs, err = tools.Grav1synth(); err != nil {
 				return nil, fmt.Errorf("film grain: %w", err)
 			}
 		}
-		if err := WriteFilmGrain(ctx, gs, out, res.FilmGrain); err != nil {
+		// each scene's luma and chroma grain set from its own chunk (graincalib.go)
+		grains := map[int]SceneGrain{}
+		for _, d := range res.Decisions {
+			grains[d.Scene] = d.Grain
+		}
+		smoothed, _ := sceneGrainTables(res.Scenes, grains)
+		tables := map[int]string{}
+		for i, sc := range res.Scenes {
+			if t := smoothed[i]; t.Table != "" && t.Scale > 0 {
+				tables[sc.ID] = scaleGrainTable(t.Table, t.Scale)
+			}
+		}
+		factors, notes, err := CalibrateGrain(ctx, gs, src, work, res.Scenes, tables, fd.Parallel, func(done, total int) {
+			if fd.Note != nil && (done%25 == 0 || done == total) {
+				fd.Note(fmt.Sprintf("grain calibrated in %d of %d scenes", done, total))
+			}
+		})
+		if err != nil {
+			return nil, fmt.Errorf("grain calibration: %w", err)
+		}
+		if fd.Note != nil {
+			for _, n := range notes {
+				fd.Note(n)
+			}
+			fd.Note(describeFactors(factors))
+		}
+		if film, _, err = filmGrain(res.Scenes, grains, factors); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(work, "film-grain.tbl"), []byte(film), 0o644); err != nil {
+			return nil, err
+		}
+		if err := WriteFilmGrain(ctx, gs, out, film); err != nil {
 			return nil, err
 		}
 	}
@@ -848,7 +910,7 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 			}
 		}
 	}
-	if err := CheckGrainShown(ctx, out, res.FilmGrain, want); err != nil {
+	if err := CheckGrainShown(ctx, out, film, want); err != nil {
 		return nil, err
 	}
 	result := &FinalResult{Output: out}
@@ -907,6 +969,8 @@ type RealOptions struct {
 // (#125), the encoder sweeps (#126) and the grain pass (#127). Work folders
 // for the steps are made under the run's folder.
 func NewTuneDeps(o RealOptions) TuneDeps {
+	var noGPU sync.Once // asked once, by the first Vulkan nlmeans clip
+	var gpuOK bool
 	if o.Meter == nil {
 		o.Meter = PythonMeter{}
 	}
@@ -996,6 +1060,15 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		Apply: func(ctx context.Context, c DenoiseChoice, in, out string) error {
 			if c.Denoiser == "" {
 				return copyFile(in, out)
+			}
+			// A folder tuned where the GPU was (#123: gandalf) goes on here
+			// with the CPU nlmeans for the Vulkan one, as the final encode
+			// does: the Vulkan software driver makes 0.35 frames a second.
+			if c.Denoiser == VulkanDenoiser.Name {
+				noGPU.Do(func() { gpuOK, _ = GPUDenoise(ctx) })
+				if !gpuOK {
+					c.Denoiser = DefaultDenoisers[1].Name
+				}
 			}
 			for _, d := range append(append([]Denoiser(nil), o.Denoisers...), AllDenoisers()...) {
 				if d.Name == c.Denoiser {
