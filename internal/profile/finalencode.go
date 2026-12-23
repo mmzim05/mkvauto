@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -253,6 +254,43 @@ func WriteFilmGrain(ctx context.Context, grav1synth, film, table string) error {
 		return err
 	}
 	return os.Rename(tmp, film)
+}
+
+// CheckGrainShown checks the film plays with grain at each of at, times the
+// tuning gave grain: the film's table must give the frame there a strength,
+// and the frame must decode differently with the grain synthesis on and off
+// (#132).
+func CheckGrainShown(ctx context.Context, film, table string, at []float64) error {
+	for _, t := range at {
+		strength, err := grainStrengthAt(table, t)
+		if err != nil {
+			return err
+		}
+		if strength <= 0 {
+			return fmt.Errorf("the film's grain table gives no grain at %g s, where the tuning gave its scene grain", t)
+		}
+		decode := func(grain bool) ([]byte, error) {
+			args := []string{"-nostdin", "-v", "error"}
+			if !grain {
+				args = append(args, "-export_side_data", "film_grain")
+			}
+			args = append(args, "-ss", g(t), "-i", film, "-map", "0:v:0", "-frames:v", "1",
+				"-f", "rawvideo", "-pix_fmt", "gray", "-")
+			return run(ctx, encodeTimeout, "ffmpeg", args...)
+		}
+		on, err := decode(true)
+		if err != nil {
+			return fmt.Errorf("grain check at %g s: %w", t, err)
+		}
+		off, err := decode(false)
+		if err != nil {
+			return fmt.Errorf("grain check at %g s: %w", t, err)
+		}
+		if len(on) == 0 || bytes.Equal(on, off) {
+			return fmt.Errorf("the film plays without grain at %g s, where its table gives strength %.0f", t, strength)
+		}
+	}
+	return nil
 }
 
 // SpotCheck is the end-to-end check of one stretch of the finished film

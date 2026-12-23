@@ -194,3 +194,32 @@ func shapeGrainTable(table string, factors []float64) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// grainStrengthAt is the mean luma strength (sY) a film table gives the
+// frame at seconds: 0 where its entry does not apply or no entry covers it.
+// Entry times are in units of 100 ns.
+func grainStrengthAt(table string, seconds float64) (float64, error) {
+	at := int64(math.Round(seconds * 1e7))
+	in := false
+	for _, line := range strings.Split(table, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch {
+		case fields[0] == "E":
+			if len(fields) != 6 {
+				return 0, fmt.Errorf("bad grain table entry %q", line)
+			}
+			start, err1 := strconv.ParseInt(fields[1], 10, 64)
+			end, err2 := strconv.ParseInt(fields[2], 10, 64)
+			if err1 != nil || err2 != nil {
+				return 0, fmt.Errorf("bad grain table entry %q", line)
+			}
+			in = start <= at && at < end && fields[3] == "1"
+		case in && fields[0] == "sY":
+			return scalingMean(fields[1:])
+		}
+	}
+	return 0, nil
+}

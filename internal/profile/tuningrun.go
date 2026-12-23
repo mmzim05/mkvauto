@@ -829,6 +829,28 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 			return nil, err
 		}
 	}
+	// The film must play with grain where the tuning gave a scene grain: at
+	// the check spots and every 10 min (#132: a film table of all zeros, then
+	// one that stopped applying after a grainless scene).
+	grained := map[int]bool{}
+	for _, d := range res.Decisions {
+		grained[d.Scene] = d.Grain.Table != "" && d.Grain.Scale > 0
+	}
+	at := append([]float64(nil), fd.CheckSpots...)
+	for t := 300.0; t < res.Duration; t += 600 {
+		at = append(at, t)
+	}
+	var want []float64
+	for _, t := range at {
+		for _, sc := range res.Scenes {
+			if sc.Start <= t && t < sc.End && grained[sc.ID] {
+				want = append(want, t)
+			}
+		}
+	}
+	if err := CheckGrainShown(ctx, out, res.FilmGrain, want); err != nil {
+		return nil, err
+	}
 	result := &FinalResult{Output: out}
 	if len(fd.CheckSpots) > 0 {
 		if result.Checks, err = EndToEndCheck(ctx, src, out, filepath.Join(dir, "check"), fd.CheckSpots, 4, fd.Score); err != nil {

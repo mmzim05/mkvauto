@@ -106,6 +106,48 @@ func TestASceneWithoutGrainDoesNotZeroItsNeighbours(t *testing.T) {
 	}
 }
 
+func TestAFilmWithGrainlessScenesKeepsGrainInEveryLaterScene(t *testing.T) {
+	// #132: HA2's film table gave no scene any grain (smoothing pulled all to
+	// 0), and after an apply_grain 0 entry the player showed no grain.
+	scales := []float64{1.2, 0, 1.4, 1.05, 0, 0.9, 1.75}
+	SmoothScales(scales, 0)
+	var scenes []SceneTable
+	for i, s := range scales {
+		tbl := ""
+		if s > 0 {
+			tbl = testTable(60)
+		}
+		scenes = append(scenes, SceneTable{Start: float64(i * 10), Table: tbl, Scale: s})
+	}
+	film, err := JoinGrainTables(scenes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range scenes {
+		got, err := grainStrengthAt(film, s.Start+5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got > 0) != (s.Table != "") {
+			t.Errorf("scene %d (table %v) has strength %v in the film:\n%s", i, s.Table != "", got, film)
+		}
+	}
+	if !strings.Contains(film, " 1 1234 1\n") || strings.Contains(film, " 0 1234 1\n") {
+		t.Errorf("every entry must apply (a grainless scene at strength 0):\n%s", film)
+	}
+}
+
+func TestGrainStrengthAtReadsTheEntryOfThatTime(t *testing.T) {
+	film := grainTableHeader + "\nE 0 100000000 1 7 1\n\tp 0\n\tsY 2 0 40 255 20\n" +
+		"E 100000000 200000000 0 7 1\n\tp 0\n\tsY 1 0 50\n" +
+		"E 200000000 " + grainTableEnd + " 1 7 1\n\tp 0\n\tsY 1 0 0\n"
+	for _, c := range []struct{ at, want float64 }{{0, 30}, {9.99, 30}, {10, 0}, {15, 0}, {20, 0}, {9999, 0}} {
+		if got, err := grainStrengthAt(film, c.at); err != nil || got != c.want {
+			t.Errorf("at %v: %v %v, want %v", c.at, got, err, c.want)
+		}
+	}
+}
+
 func TestJoinGrainTablesRunsEachSceneFromItsStart(t *testing.T) {
 	joined, err := JoinGrainTables([]SceneTable{
 		{Start: 0, Table: testTable(100), Scale: 1},
