@@ -98,8 +98,12 @@ fainter. `CalibrateGrain` (`graincalib.go`) therefore sets each scene's strength
 
 **Measure.** The raw and the chunk are compared over the same frames, in the raw's flat blocks: Y blocks 32 pixels
 across, chroma 16, at the plane's own size; a block is flat when its 4x4 cell means spread less than 6 (10-bit). The
-grain is the standard deviation of the pixels less their 3x3 mean. Luma is also summed per brightness band
-(`compareBands`). Frames come from up to 8 stretches of 1 s spread over the scene, every 5th frame.
+grain is a pixel less its 3x3 mean. Luma is compared at the 99th percentile of the grain's magnitude
+(`lumaGrainShare`), also per brightness band (`compareBands`); chroma by its summed block deviation. Film grain has
+heavy tails (HA2's raw: kurtosis 4.5 to 7) and AV1's synthetic grain is Gaussian, so at the same deviation the raw
+shows more distinct specks: matched on the deviation, the film kept 60-88% at the 99th percentile and the owner saw
+it too weak. The raw's Cr has sparse compression spikes (kurtosis 93), which a percentile would follow, so chroma
+stays on the deviation. Frames come from up to 8 stretches of 1 s spread over the scene, every 5th frame.
 
 **Factor.** Each plane is measured on the chunk without grain (`off`) and with the scene's table (`on`), both
 against the raw (1 = all of its grain). Grain adds in power, so the factor that gives back all of it is
@@ -123,6 +127,13 @@ a second at 24 fps always took the same kind. With step 3 the other clips measur
 95 / 94 / 97% (before: 84 / 76 / 96% and 59 / 103 / 98%). The luma spectrum (fine / mid / coarse) after calibration
 was s49 95 / 91 / 93%, s269 97 / 86 / 96% and s116 96 / 78 / 85%. The coarse grain of dark shots stays a little
 short: that is the table's texture, not its strength.
+
+Step 3's film (v14) still looked weaker than the raw to the owner. At the 99th percentile it kept s49 79%, s269 69%
+and s116 81%. With luma at the 99th percentile (step 4) these are 101%, 111% and 108%; the 99.9th stays under the
+raw, and by eye at 3x the three match the raw. Over the 14 HA2 check spots luma sits at 86-120% (most 97-111%) of
+the raw's 99th percentile, chroma at 88-103% except s215 (its table has no chroma grain). The pairs once showed a
+colour cast: `final_grained_pairs.py` turned the 8-bit raw and the 10-bit final into RGB by different swscale paths,
+which alone puts the raw a level lower in blue and red. Both now go from 10-bit.
 
 `scripts/build-svtav1.sh` builds mainline SVT-AV1 (default v4.3.0) into `~/.local/bin/SvtAv1EncApp` without sudo
 (needs git, cmake, nasm, a compiler; `PREFIX`, `VERSION`, `JOBS` change it); `svtav1Check` in the setup checks
