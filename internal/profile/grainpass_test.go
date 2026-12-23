@@ -140,14 +140,16 @@ func TestTuneSceneGrainOnARealClip(t *testing.T) {
 	t.Logf("scale %.2f loss %.3f bands %v: %s", got.Scale, got.Loss, got.Bands, got.Reason)
 }
 
-func TestAFilmSceneWithoutGrainBecomesAnEntryThatDoesNotApply(t *testing.T) {
+func TestAFilmSceneWithoutGrainBecomesAnEntryOfStrengthZero(t *testing.T) {
+	// Not apply_grain 0: after such an entry the film showed no grain at
+	// all in HA2 (#132), so it applies at strength 0.
 	tbl := grainTableHeader + "\nE 0 " + grainTableEnd + " 1 7391 1\n\tp 0 6 0 8 0 0 128 192 256 0 0 0\n\tsY 1 0 40\n"
 	out, err := JoinGrainTables([]SceneTable{{Start: 0, Table: tbl, Scale: 1}, {Start: 10, Table: "", Scale: 0}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "E 100000000 "+grainTableEnd+" 0 7391 1") {
-		t.Errorf("the grainless scene must not apply:\n%s", out)
+	if !strings.Contains(out, "E 100000000 "+grainTableEnd+" 1 7391 1\n\tp 0 6 0 8 0 0 128 192 256 0 0 0\n\tsY 1 0 0\n") {
+		t.Errorf("the grainless scene must apply at strength 0:\n%s", out)
 	}
 	if none, err := JoinGrainTables([]SceneTable{{Start: 0}, {Start: 5}}); err != nil || none != "" {
 		t.Errorf("a film without any grain gets no table: %q %v", none, err)

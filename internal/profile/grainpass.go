@@ -313,9 +313,10 @@ func JoinGrainTables(scenes []SceneTable) (string, error) {
 	if len(scenes) == 0 {
 		return "", errors.New("no scene tables")
 	}
-	// A scene without grain (empty table, strength 0) is written as an entry that
-	// does not apply, with the parameters of its nearest neighbour that has a table;
-	// a film where no scene has grain gets no table at all.
+	// A scene without grain (empty table, strength 0) is written with the
+	// parameters of its nearest neighbour that has a table, at strength 0; a
+	// film where no scene has grain gets no table at all. Never apply_grain 0:
+	// in HA2 every frame after such an entry decoded without grain (#132).
 	scenes = append([]SceneTable(nil), scenes...)
 	have := -1
 	for i := range scenes {
@@ -348,13 +349,9 @@ func JoinGrainTables(scenes []SceneTable) (string, error) {
 		if i+1 < len(scenes) {
 			end = strconv.FormatInt(int64(math.Round(scenes[i+1].Start*1e7)), 10)
 		}
-		apply := 1
-		if s.Scale <= 0 {
-			apply = 0
-		}
-		fmt.Fprintf(&out, "E %d %s %d %s 1\n", int64(math.Round(s.Start*1e7)), end, apply, entries[0].seed)
+		fmt.Fprintf(&out, "E %d %s 1 %s 1\n", int64(math.Round(s.Start*1e7)), end, entries[0].seed)
 		scaled := scaleGrainTable(grainTableHeader+"\nE 0 "+grainTableEnd+" 1 "+entries[0].seed+" 1\n\t"+
-			strings.Join(entries[0].params, "\n\t")+"\n", s.Scale)
+			strings.Join(entries[0].params, "\n\t")+"\n", max(0, s.Scale))
 		for _, line := range strings.Split(strings.TrimSpace(scaled), "\n")[2:] {
 			out.WriteString("\t" + strings.TrimSpace(line) + "\n")
 		}
