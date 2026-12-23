@@ -233,7 +233,7 @@ Test: 4 lossless cuts of 2 s from each test clip (8 s, 192 frames, even time sta
 and none, each encoded with SVT-AV1 (ffmpeg libsvtav1, CRF 28, preset 8, 10-bit, no film grain).
 Table: encoded size against the undenoised encode, and the project's detail loss (`clips detail`,
 grain smoothed) of the denoised cut against its source. Run on gandalf (nice 10); stills in
-`~/mkvauto-dev/stills-denoise/<film>/` on shire, raw rows in `~/mkvauto-dev/results/denoise-results.tsv`.
+`~/mkvauto-dev/archive/stills-denoise/<film>/` on shire (outdated), raw rows in `~/mkvauto-dev/bench/results/denoise-results.tsv`.
 
 | film (none = MB) | hqdn3d 2:1.5:3:3 | hqdn3d 4:3:6:6 | hqdn3d 8:6:10:10 | atadenoise s9 | vaguedenoiser 3 | vaguedenoiser 6 | fftdnoiz 4 | fftdnoiz 8 | nlmeans s2 | nlmeans s4 |
 |---|---|---|---|---|---|---|---|---|---|---|
