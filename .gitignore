@@ -16,4 +16,5 @@ frontend/wailsjs/
 /testclips/
 
 # Development data: test runs, clips, benches (own README inside), never in git
-/dev/
+# (no slash at the end: in a worktree it is a link to the main checkout's dev)
+/dev
