@@ -61,7 +61,7 @@ parameter names as SvtAv1EncApp, `EncodeParams.Extra`); `VMAFScore` gives VMAF m
 ## Grain (phases 2 and 4, #123)
 
 The owner's rule: grain to add = the raw's grain minus what the finished encode still has, in size and strength
-(`internal/profile/grainmissing.go`). Nothing is searched, scaled or smoothed afterwards.
+(`internal/profile/grainmissing.go`), set a little under the raw (below).
 
 - **Record** (`RecordGrain`, end of phase 2): each scene is read in up to 6 pieces of 2 s spread over it
   (`grainPieces`), raw and denoised. Flat blocks of 32 pixels are picked on the denoised frames, up to 6000 per plane.
@@ -76,6 +76,12 @@ The owner's rule: grain to add = the raw's grain minus what the finished encode 
   coefficients (`fitTexture`), the second into its strengths by brightness. The table is written into the sample,
   measured and corrected, 4 rounds; each plane keeps its best round, or no grain when no round is nearer to the raw.
   Saved as `grain-scene-NNNN.json` with its CRF; another CRF or `grainFitVersion` does it again.
+- The film gets 85% of the raw's strength (`grainShare`) at 90% of the fitted grain area (`grainSize`). At all of it
+  every size band and the frame differences measured like the raw, but the owner saw it as a little too strong and too
+  big in motion. Both numbers are taste, not measurement.
+- Colour grain is no coarser than what is missing (`grainCov.area`). AV1 cuts all of a frame's grain from one
+  small sample, so very coarse colour grain changes the whole frame's tint from frame to frame (HA2 s49: Cb jumped
+  1.31 per frame, the raw 0.69; 0.67 with the limit). Means and stills do not show it: compare frame to frame.
 - `JoinGrainTables` joins the scenes' tables into the film's. A scene without grain is an entry of strength 0, never
   apply_grain 0 (#132).
 - `mkvauto tune -stage grain SRC DIR` redoes only this for a finished `tuning.json` (`RetuneGrain`).

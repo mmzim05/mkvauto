@@ -55,6 +55,15 @@ const (
 	grainMostPieces  = 6
 )
 
+// grainShare is how much of the raw's strength the film gets. At all of it
+// the owner saw the grain as a little too strong in motion (HA2, #123),
+// though stills and frame differences measured the same as the raw.
+const grainShare = 0.85
+
+// grainSize is the added grain's area as a share of the fitted one: the owner
+// saw it as a little too big as well, though each size band measured the same.
+const grainSize = 0.9
+
 // grainLevels are the edges of the brightness bins (10-bit luma) the
 // strength is measured in.
 var grainLevels = [...]float64{0, 100, 150, 210, 280, 360, 460, 600, 1024}
@@ -81,6 +90,37 @@ type planeGrain struct {
 }
 
 func (p *planeGrain) variance() float64 { return p.Cov.at(0, 0) }
+
+// scaled is the same grain at share of its strength.
+func (p planeGrain) scaled(share float64) planeGrain {
+	for dy := range p.Cov {
+		for k := range p.Cov[dy] {
+			p.Cov[dy][k] *= share * share
+		}
+	}
+	for k := range p.Var {
+		p.Var[k] *= share * share
+	}
+	return p
+}
+
+// area is the grain's size: the pixels that move together, 1 for plain noise.
+// It reads low, for a block's shading is taken off before it is measured.
+func (c *grainCov) area() float64 {
+	if c.at(0, 0) <= 0 {
+		return 1
+	}
+	sum := 0.0
+	for dy := range c {
+		for _, v := range c[dy] {
+			if dy > 0 {
+				v *= 2 // the rows above are the same as those below
+			}
+			sum += v
+		}
+	}
+	return max(1, sum/c.at(0, 0))
+}
 
 // grainPlace is where a block was measured: the frame, the left and top
 // pixel, and the luma there (10 bit).
@@ -502,7 +542,13 @@ var grainNeighbours = func() (out [grainCoefs][2]int) {
 // stronger its grain is than the noise it filters. The ridge grows until
 // the filter is a calm one: a difference of two measurements need not be the
 // autocovariance of anything.
-func fitTexture(c *grainCov) (coef [grainCoefs]int, gain float64) {
+//
+// The covariance reaches 6 pixels, so the equations leave open what the filter
+// does beyond, and the answer was coarser than the grain: up to 9 times its
+// area in the colours of HA2 s49, whose whole frame then changed its tint from
+// frame to frame (#123). The filter is therefore shortened until its grain is
+// no larger than area.
+func fitTexture(c *grainCov, area float64) (coef [grainCoefs]int, gain float64) {
 	for ridge := 1e-3; ridge < 100; ridge *= 3 {
 		a := make([][]float64, grainCoefs)
 		for i, u := range grainNeighbours {
@@ -521,11 +567,32 @@ func fitTexture(c *grainCov) (coef [grainCoefs]int, gain float64) {
 			coef[i] = int(math.Round(v * 128))
 			ok = ok && coef[i] >= -128 && coef[i] <= 127
 		}
-		if gain = textureGain(coef); ok && gain < 4 {
-			return coef, gain
+		if gain = textureGain(coef); !ok || gain >= 4 {
+			continue
 		}
+		for reach := 0.98; textureArea(coef, gain) > area*1.05 && reach > 0.02; reach -= 0.02 {
+			for i, v := range x {
+				d := grainNeighbours[i]
+				coef[i] = int(math.Round(v * 128 * math.Pow(reach, math.Hypot(float64(d[0]), float64(d[1])))))
+			}
+			gain = textureGain(coef)
+		}
+		return coef, gain
 	}
 	return [grainCoefs]int{}, 1 // plain noise
+}
+
+// textureArea is the size of a filter's grain, as grainCov.area.
+func textureArea(coef [grainCoefs]int, gain float64) float64 {
+	sum := 0
+	for _, c := range coef {
+		sum += c
+	}
+	if sum >= 128 {
+		return math.Inf(1)
+	}
+	flat := 1 / (1 - float64(sum)/128) // how much stronger an even patch gets
+	return flat * flat / (gain * gain)
 }
 
 // textureGain filters noise as AV1 does and reads how much stronger it is.
@@ -588,6 +655,7 @@ func solveLinear(a [][]float64) ([]float64, bool) {
 // planeTable is one plane's part of a table: what is still to be added.
 type planeTable struct {
 	cov  grainCov           // the texture wanted
+	area float64            // the largest its grain may be
 	std  [grainBins]float64 // the strength wanted, by brightness
 	coef [grainCoefs]int
 	gain float64
@@ -785,16 +853,25 @@ func MissingGrain(ctx context.Context, rec GrainRecord, s GrainSample) (SceneGra
 	// Each plane is corrected on its own and keeps its best round; a plane no
 	// table brings nearer to the raw gets none.
 	var planes, best [3]planeTable
+	var want [3]planeGrain
 	var off [3]float64
 	for p := range planes {
-		planes[p] = missing(&rec.Raw[p], &enc[p])
-		off[p] = grainError(&rec.Raw[p], &enc[p])
+		want[p] = rec.Raw[p].scaled(grainShare)
+		planes[p] = missing(&want[p], &enc[p])
+		coef, gain := fitTexture(&planes[p].cov, math.Inf(1))
+		planes[p].area = max(1, grainSize*textureArea(coef, gain))
+		if p > 0 {
+			// Colour grain is coarse, and AV1 cuts all of a frame's grain from
+			// one small sample: too coarse, and the frame's tint jumps.
+			planes[p].area = min(planes[p].area, planes[p].cov.area())
+		}
+		off[p] = grainError(&want[p], &enc[p])
 		best[p].gain = 1
 	}
 	kept := enc
 	for range grainRounds {
 		for p := range planes {
-			planes[p].coef, planes[p].gain = fitTexture(&planes[p].cov)
+			planes[p].coef, planes[p].gain = fitTexture(&planes[p].cov, planes[p].area)
 		}
 		table := grainTable(&planes, &rec.Raw)
 		if table == "" {
@@ -805,10 +882,10 @@ func MissingGrain(ctx context.Context, rec GrainRecord, s GrainSample) (SceneGra
 			return SceneGrain{}, err
 		}
 		for p := range planes {
-			if e := grainError(&rec.Raw[p], &got[p]); e < off[p] {
+			if e := grainError(&want[p], &got[p]); e < off[p] {
 				off[p], best[p], kept[p] = e, planes[p], got[p]
 			}
-			planes[p].correct(&rec.Raw[p], &enc[p], &got[p])
+			planes[p].correct(&want[p], &enc[p], &got[p])
 		}
 	}
 	return SceneGrain{Table: grainTable(&best, &rec.Raw), Scale: 1, Loss: off[0],

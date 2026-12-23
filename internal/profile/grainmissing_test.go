@@ -68,7 +68,7 @@ func TestTheTableHoldsTheRawsGrainLessTheEncodesInSizeAndStrength(t *testing.T) 
 	r := measureGrain([][3][]uint16{raw}, 0, w, h, places)
 	e := measureGrain([][3][]uint16{b}, 0, w, h, places)
 	m := missing(&r, &e)
-	coef, gain := fitTexture(&m.cov)
+	coef, gain := fitTexture(&m.cov, math.Inf(1))
 	for i, c := range coef {
 		if c > 16 || c < -16 {
 			t.Errorf("coefficient %d is %d: the missing grain is fine, not the raw's mix", i, c)
@@ -130,10 +130,26 @@ func TestFitTextureFindsTheGrainsOwnFilter(t *testing.T) {
 	const w, h = 960, 640
 	f := texturedNoise(rand.New(rand.NewSource(3)), w, h, coarse, 20)
 	p := measureGrain([][3][]uint16{f}, 0, w, h, flatPlaces([][3][]uint16{f}, 0, w, h))
-	coef, _ := fitTexture(&p.Cov)
+	coef, _ := fitTexture(&p.Cov, math.Inf(1))
 	for i := range coef {
 		if d := coef[i] - coarse[i]; d > 14 || d < -14 {
 			t.Errorf("coefficient %d (%v): %d, want about %d", i, grainNeighbours[i], coef[i], coarse[i])
+		}
+	}
+}
+
+// Grain much wider than the filter sees must not become a tint of the frame (#123).
+func TestTheTextureIsNoCoarserThanTheGrain(t *testing.T) {
+	var c grainCov
+	for dy := range c {
+		for k := range c[dy] {
+			c[dy][k] = math.Exp(-math.Hypot(float64(dy), float64(k-2*grainLag)) / 5)
+		}
+	}
+	for _, area := range []float64{4, 15} {
+		coef, gain := fitTexture(&c, area)
+		if got := textureArea(coef, gain); got > area*1.05 || got < area/2 {
+			t.Errorf("grain of area %.1f, want up to %.0f", got, area)
 		}
 	}
 }
@@ -146,7 +162,7 @@ func TestAnEncodeThatKeptAllTheGrainGetsNone(t *testing.T) {
 	for p := range planes {
 		raw[p] = measureGrain([][3][]uint16{f}, p, w, h, flatPlaces([][3][]uint16{f}, p, w, h))
 		planes[p] = missing(&raw[p], &raw[p])
-		planes[p].coef, planes[p].gain = fitTexture(&planes[p].cov)
+		planes[p].coef, planes[p].gain = fitTexture(&planes[p].cov, math.Inf(1))
 	}
 	if tbl := grainTable(&planes, &raw); tbl != "" {
 		t.Errorf("want no table:\n%s", tbl)
@@ -170,7 +186,7 @@ func TestGrainPiecesSpreadOverALongSceneAndStayInsideIt(t *testing.T) {
 }
 
 // The real thing on a made film: noise that the encode smooths away comes
-// back at the raw's strength. (grav1synth cannot write tables into NTSC DVD sizes.)
+// back at grainShare of the raw's strength. (grav1synth cannot write tables into NTSC DVD sizes.)
 func TestMissingGrainBringsAnEncodeBackToTheRawsGrain(t *testing.T) {
 	for _, p := range []string{"ffmpeg", "ffprobe", "SvtAv1EncApp"} {
 		if _, err := exec.LookPath(p); err != nil {
@@ -195,7 +211,7 @@ func TestMissingGrainBringsAnEncodeBackToTheRawsGrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Kept[0] > 0.8 || got.Kept < 0.9 || got.Kept > 1.1 || !strings.Contains(got.Table, "sY") {
+	if rec.Kept[0] > 0.8 || got.Kept < grainShare-0.1 || got.Kept > grainShare+0.1 || !strings.Contains(got.Table, "sY") {
 		t.Errorf("denoise left %.2f, kept %.2f with the table: %s", rec.Kept[0], got.Kept, got.Reason)
 	}
 }
