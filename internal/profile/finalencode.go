@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // The final encode (#128): the film is cut at the scene cuts into chunks;
@@ -237,12 +239,87 @@ func JoinChunks(ctx context.Context, chunks []string, src, out string) error {
 	if err := os.WriteFile(list, []byte(b.String()), 0o644); err != nil {
 		return err
 	}
-	if o, err := run(ctx, encodeTimeout, "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0",
+	args := []string{"-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0",
 		"-i", list, "-i", src, "-map", "0:v:0", "-map", "1", "-map", "-1:v", "-map_chapters", "1",
-		"-c", "copy", out); err != nil {
+		"-c", "copy"}
+	if len(chunks) > 0 {
+		codec, err := run(ctx, 30*time.Second, "ffprobe", "-v", "error", "-select_streams", "v:0",
+			"-show_entries", "stream=codec_name", "-of", "csv=p=0", chunks[0])
+		if err != nil {
+			return fmt.Errorf("join chunks: %w", err)
+		}
+		if strings.TrimSpace(string(codec)) == "av1" {
+			tags, err := sourceColorFilter(ctx, src)
+			if err != nil {
+				return err
+			}
+			if tags != "" {
+				args = append(args, "-bsf:v", tags)
+			}
+		}
+	}
+	if o, err := run(ctx, encodeTimeout, "ffmpeg", append(args, out)...); err != nil {
 		return fmt.Errorf("join chunks: %w: %s", err, o)
 	}
 	return nil
+}
+
+// sourceColorFilter is av1ColorFilter of src's video stream.
+func sourceColorFilter(ctx context.Context, src string) (string, error) {
+	out, err := run(ctx, 30*time.Second, "ffprobe", "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "stream=color_primaries,color_transfer,color_space,color_range,chroma_location",
+		"-of", "json", src)
+	if err != nil {
+		return "", fmt.Errorf("colour tags of %s: %w", src, err)
+	}
+	var p struct {
+		Streams []struct {
+			Primaries string `json:"color_primaries"`
+			Transfer  string `json:"color_transfer"`
+			Matrix    string `json:"color_space"`
+			Range     string `json:"color_range"`
+			Chroma    string `json:"chroma_location"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &p); err != nil || len(p.Streams) == 0 {
+		return "", fmt.Errorf("colour tags of %s: %v", src, err)
+	}
+	s := p.Streams[0]
+	return av1ColorFilter(s.Primaries, s.Transfer, s.Matrix, s.Range, s.Chroma), nil
+}
+
+// av1ColorFilter is the av1_metadata bitstream filter that writes a source's
+// colour description (ffprobe names) into an AV1 stream: SvtAv1EncApp reads
+// y4m, which has none, and an untagged stream decodes as BT.601 in ffmpeg
+// and some players (#133: redder skin than the BT.709 raw). Values ffprobe
+// does not know are left out; nothing known gives "".
+func av1ColorFilter(primaries, transfer, matrix, colorRange, chroma string) string {
+	codes := []struct {
+		key   string
+		value string
+		table map[string]int
+	}{
+		{"color_primaries", primaries, map[string]int{"bt709": 1, "bt470m": 4, "bt470bg": 5, "smpte170m": 6,
+			"smpte240m": 7, "film": 8, "bt2020": 9, "smpte428": 10, "smpte431": 11, "smpte432": 12, "jedec-p22": 22}},
+		{"transfer_characteristics", transfer, map[string]int{"bt709": 1, "gamma22": 4, "gamma28": 5,
+			"smpte170m": 6, "smpte240m": 7, "linear": 8, "iec61966-2-4": 11, "bt1361e": 12, "iec61966-2-1": 13,
+			"bt2020-10": 14, "bt2020-12": 15, "smpte2084": 16, "smpte428": 17, "arib-std-b67": 18}},
+		{"matrix_coefficients", matrix, map[string]int{"gbr": 0, "bt709": 1, "fcc": 4, "bt470bg": 5,
+			"smpte170m": 6, "smpte240m": 7, "ycgco": 8, "bt2020nc": 9, "bt2020c": 10, "smpte2085": 11,
+			"chroma-derived-nc": 12, "chroma-derived-c": 13, "ictcp": 14}},
+		{"color_range", colorRange, map[string]int{"tv": 0, "pc": 1}},
+		{"chroma_sample_position", chroma, map[string]int{"left": 1, "topleft": 2}},
+	}
+	var parts []string
+	for _, c := range codes {
+		if v, ok := c.table[c.value]; ok {
+			parts = append(parts, fmt.Sprintf("%s=%d", c.key, v))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "av1_metadata=" + strings.Join(parts, ":")
 }
 
 // WriteFilmGrain writes the joined table into the finished film (grav1synth

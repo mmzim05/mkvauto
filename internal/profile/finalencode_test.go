@@ -159,3 +159,20 @@ func TestRealSvtAv1EncAppEncodesPipedChunksThatJoin(t *testing.T) {
 		t.Fatalf("final film: %q %v (want av1,96)", b, err)
 	}
 }
+
+func TestTheFinalCarriesTheSourceColourTags(t *testing.T) {
+	// #133: an untagged final decodes as BT.601 in ffmpeg and some players,
+	// and HA2's skin turned redder than the BT.709 raw.
+	got := av1ColorFilter("bt709", "bt709", "bt709", "tv", "left")
+	want := "av1_metadata=color_primaries=1:transfer_characteristics=1:matrix_coefficients=1:color_range=0:chroma_sample_position=1"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := av1ColorFilter("bt2020", "smpte2084", "bt2020nc", "tv", "topleft"); got !=
+		"av1_metadata=color_primaries=9:transfer_characteristics=16:matrix_coefficients=9:color_range=0:chroma_sample_position=2" {
+		t.Errorf("HDR10: %q", got)
+	}
+	if got := av1ColorFilter("unknown", "", "reserved", "unknown", "center"); got != "" {
+		t.Errorf("nothing known must give no filter: %q", got)
+	}
+}
