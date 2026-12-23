@@ -134,12 +134,13 @@ func sweepTimes(sw GroupSweep) string {
 	}
 	n := float64(len(sw.Points))
 	enc := 0.0
-	sums := map[string]float64{}
+	sums, count := map[string]float64{}, map[string]float64{}
 	for _, p := range sw.Points {
 		enc += p.Seconds
 		for k, v := range p.Scores {
 			if strings.HasPrefix(k, "t_") {
 				sums[k] += v
+				count[k]++
 			}
 		}
 	}
@@ -150,7 +151,10 @@ func sweepTimes(sw GroupSweep) string {
 	sort.Strings(keys)
 	out := fmt.Sprintf("%d points, encode %.1f s per s of footage", len(sw.Points), enc/n)
 	for _, k := range keys {
-		out += fmt.Sprintf(", %s %.0f s", strings.TrimPrefix(k, "t_"), sums[k]/n)
+		out += fmt.Sprintf(", %s %.0f s", strings.TrimPrefix(k, "t_"), sums[k]/count[k])
+		if count[k] < n {
+			out += fmt.Sprintf(" (at %.0f)", count[k])
+		}
 	}
 	return out
 }
@@ -938,6 +942,7 @@ func NewScorer(ctx context.Context, warn func(msg string)) ScoreFunc {
 	if err := c.Check(ctx); err != nil {
 		warn(fmt.Sprintf("ColorVideoVDP not scored: %v", err))
 	} else {
+		c.CPU = !c.hasGPU(ctx)
 		cv = &c
 	}
 	missing := map[string]bool{}

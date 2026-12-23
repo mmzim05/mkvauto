@@ -278,13 +278,44 @@ func MergeScores(fns ...ScoreFunc) ScoreFunc {
 	}
 }
 
+type skipCVVDPKey struct{}
+
+// skipCVVDP marks a score call that leaves ColorVideoVDP out.
+func skipCVVDP(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipCVVDPKey{}, true)
+}
+
+func cvvdpSkipped(ctx context.Context) bool { return ctx.Value(skipCVVDPKey{}) != nil }
+
+// sweepWithFewCVVDP is Sweep with ColorVideoVDP at the first, middle and last
+// CRF only. It costs many times all the other metrics together, and its curve
+// is a parabola, which three points give: replayed on Home Alone 2's 171
+// groups, the balanced and saver plans came out the same in every group and
+// the quality plan within one CRF step (#131).
+func (r SweepRunner) sweepWithFewCVVDP(ctx context.Context, group int, clips []string, base EncodeParams, crfs []float64) (GroupSweep, error) {
+	sw := GroupSweep{Group: group}
+	for i, crf := range crfs {
+		c := ctx
+		if i != 0 && i != (len(crfs)-1)/2 && i != len(crfs)-1 {
+			c = skipCVVDP(ctx)
+		}
+		one, err := r.Sweep(c, group, clips, base, []float64{crf})
+		if err != nil {
+			return sw, err
+		}
+		sw.Points = append(sw.Points, one.Points...)
+	}
+	return sw, nil
+}
+
 // AdaptiveSweep is Sweep in two rounds: the coarse CRFs first, then single
 // steps around the CRF each preset picked from them (the knee and the points
 // either side of it), so no preset sits on the sweep's last point just for
-// lack of data. Points already measured are not encoded again.
+// lack of data. Points already measured are not encoded again. ColorVideoVDP
+// is scored at three of the coarse CRFs only (sweepWithFewCVVDP).
 func (r SweepRunner) AdaptiveSweep(ctx context.Context, group int, clips []string, base EncodeParams,
 	coarse []float64, metrics []Metric, minCRF, maxCRF float64) (GroupSweep, error) {
-	sw, err := r.Sweep(ctx, group, clips, base, coarse)
+	sw, err := r.sweepWithFewCVVDP(ctx, group, clips, base, coarse)
 	if err != nil {
 		return sw, err
 	}
@@ -306,7 +337,7 @@ func (r SweepRunner) AdaptiveSweep(ctx context.Context, group int, clips []strin
 			}
 		}
 	}
-	more, err := r.Sweep(ctx, group, clips, base, extra)
+	more, err := r.Sweep(skipCVVDP(ctx), group, clips, base, extra)
 	if err != nil {
 		return sw, err
 	}

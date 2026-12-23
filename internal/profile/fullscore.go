@@ -23,6 +23,8 @@ type CVVDP struct {
 	Python    string
 	MaxFrames int
 	Dir       string // where the script is unpacked ("" : a temporary folder)
+	// CPU: there is no GPU, so scores may run side by side (see Score).
+	CPU bool
 }
 
 var cvvdpMu sync.Mutex
@@ -55,6 +57,12 @@ func (c CVVDP) Check(ctx context.Context) error {
 	return nil
 }
 
+// hasGPU says whether the interpreter's torch finds a GPU.
+func (c CVVDP) hasGPU(ctx context.Context) bool {
+	out, err := run(ctx, time.Minute, c.python(), "-c", "import torch; print(torch.cuda.is_available())")
+	return err != nil || strings.TrimSpace(string(out)) != "False" // unsure: one at a time
+}
+
 // Score is ColorVideoVDP's JOD of dist against ref.
 func (c CVVDP) Score(ctx context.Context, ref, dist string) (map[string]float64, error) {
 	dir := c.Dir
@@ -70,11 +78,14 @@ func (c CVVDP) Score(ctx context.Context, ref, dist string) (map[string]float64,
 	if err := os.WriteFile(script, cvvdpScript, 0o644); err != nil {
 		return nil, err
 	}
-	// one at a time: on a GPU two runs side by side (the tuner scores groups in
-	// parallel) can run it out of memory, and on a CPU they only fight for cores
-	cvvdpMu.Lock()
+	// One at a time on a GPU: two runs side by side (the tuner scores groups in
+	// parallel) can run it out of memory. On a CPU, four runs of 2 threads give
+	// a third more scores an hour than one of 8 (OMP_NUM_THREADS sets them).
+	if !c.CPU {
+		cvvdpMu.Lock()
+		defer cvvdpMu.Unlock()
+	}
 	out, err := run(ctx, 2*60*60*1e9, c.python(), script, ref, dist, strconv.Itoa(c.MaxFrames))
-	cvvdpMu.Unlock()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 600 {
@@ -135,7 +146,7 @@ func FullScore(cv *CVVDP, onError func(metric string, err error)) ScoreFunc {
 			fail("softness", fmt.Errorf("%v %v", e1, e2))
 		}
 		lap("softness", scores)
-		if cv != nil {
+		if cv != nil && !cvvdpSkipped(ctx) {
 			if j, err := cv.Score(ctx, ref, dist); err == nil {
 				scores["cvvdp"] = j["cvvdp"]
 			} else {

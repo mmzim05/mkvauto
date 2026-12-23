@@ -327,3 +327,36 @@ func TestNoPresetTakesAHigherCRFThanTheNextOne(t *testing.T) {
 		}
 	}
 }
+
+func TestAdaptiveSweepScoresCVVDPAtThreeCoarseCRFs(t *testing.T) {
+	r := fakeRunner(t)
+	r.Encode = func(_ context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
+		return EncodeResult{Bytes: int64(1e6 * math.Exp(-0.1*(p.CRF-18))), Wall: time.Second, Seconds: 1},
+			os.WriteFile(out, []byte(g(p.CRF)), 0o644)
+	}
+	r.Score = func(ctx context.Context, ref, dist string) (map[string]float64, error) {
+		b, _ := os.ReadFile(dist)
+		var crf float64
+		fmt.Sscan(string(b), &crf)
+		d := crf - 18
+		s := map[string]float64{"vmaf_mean": 99 - 0.03*d*d}
+		if !cvvdpSkipped(ctx) {
+			s["cvvdp"] = 10 - 0.002*d*d
+		}
+		return s, nil
+	}
+	sw, err := r.AdaptiveSweep(context.Background(), 1, []string{"a"}, EncodeParams{Preset: 6},
+		[]float64{18, 22, 26, 30, 34, 38, 42, 46}, DefaultMetrics, 18, 46)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at []float64
+	for _, p := range sw.Points {
+		if _, ok := p.Scores["cvvdp"]; ok {
+			at = append(at, p.CRF)
+		}
+	}
+	if fmt.Sprint(at) != "[18 30 46]" || len(sw.Points) <= 8 {
+		t.Fatalf("cvvdp at %v of %d points", at, len(sw.Points))
+	}
+}
