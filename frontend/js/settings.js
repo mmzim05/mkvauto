@@ -95,8 +95,6 @@ export function openSettingsModal() {
   document.getElementById('setting-tmdb-key').value = c.tmdbAPIKey || '';
   document.getElementById('setting-subtitle-ocr').checked =
     c.subtitleOCR ?? true;
-  document.getElementById('setting-tune-parallel').checked =
-    c.tuneParallel || false;
   document.getElementById('setting-tune-preset').value =
     c.tunePreset || 'balanced';
   document.getElementById('setting-vision').value = c.vision || 'off';

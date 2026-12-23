@@ -136,7 +136,7 @@ See `example.config.txt` for full reference. Key fields:
 - `handbrake.{bluray,dvd,uhd4k}.subtitle_languages` — set together by the Settings **Subtitle language** dropdown (one language or All; a list set in the file shows as its own choice); audio languages stay per disc type
 - `handbrake.threads` — core limit for HandBrake, applied with `taskset` (0 = all)
 - `handbrake.adaptive` — encodes and detections at idle CPU/I/O priority (default true)
-- `handbrake.tune_preset`, `handbrake.tune_parallel`, `handbrake.no_local_encode`, `worker_listen` — see the sections above
+- `handbrake.tune_preset`, `handbrake.no_local_encode`, `worker_listen` — see the sections above
 - `web_listen` — web UI address (default `127.0.0.1:8080`: the page has no login, so only this computer; `MKVAUTO_LISTEN` wins; `tailscale serve --bg 8080` shows it on the tailnet; `:8080` opens it to the network). The desktop build serves it too (same `App`, events fan out to the window and the SSE hub; `off` = window only), so the window and every browser share one app, queue and worker list. Prompts emit `prompt:expired` once answered so the other UIs close them
 - `thresholds.movie_min_minutes` / `episode_min_minutes` — title auto-selection cutoffs
 - `discord_webhook` / `ntfy_url` — optional notifications

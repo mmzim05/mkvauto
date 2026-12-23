@@ -567,7 +567,6 @@ func (w *API) GetConfig() ConfigInfo {
 		VisionModel:          cfg.Subtitles.VisionModel,
 		VisionAPIKey:         cfg.Subtitles.VisionAPIKey,
 		TunePreset:           cfg.HandBrake.TunePreset,
-		TuneParallel:         cfg.HandBrake.TuneParallel,
 	}
 }
 

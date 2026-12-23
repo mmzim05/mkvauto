@@ -48,8 +48,7 @@ type ConfigInfo struct {
 	VisionAPIKey string `json:"visionAPIKey"`
 
 	// The tuned pipeline (tune_*).
-	TunePreset   string `json:"tunePreset"`
-	TuneParallel bool   `json:"tuneParallel"`
+	TunePreset string `json:"tunePreset"`
 
 	// Notifications
 	DiscordWebhook string `json:"discordWebhook"`

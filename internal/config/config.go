@@ -142,15 +142,13 @@ type HandBrakeConfig struct {
 	// its own denoise, CRF and grain (films only, never extras; a missing
 	// tool or a failed tuning fails the item). TunePreset is "quality",
 	// "balanced" (default) or "saver", or "ask" to ask after tuning.
-	// TuneParallel tunes the grain at the same time as the encoder sweeps.
 	// TuneDir is where its work folders go (default
 	// ~/.local/share/mkvauto/tune).
-	TunePreset   string           `mapstructure:"tune_preset"`
-	TuneParallel bool             `mapstructure:"tune_parallel"`
-	TuneDir      string           `mapstructure:"tune_dir"`
-	BluRay       HandBrakeProfile `mapstructure:"bluray"`
-	DVD          HandBrakeProfile `mapstructure:"dvd"`
-	UHD4K        HandBrakeProfile `mapstructure:"uhd4k"`
+	TunePreset string           `mapstructure:"tune_preset"`
+	TuneDir    string           `mapstructure:"tune_dir"`
+	BluRay     HandBrakeProfile `mapstructure:"bluray"`
+	DVD        HandBrakeProfile `mapstructure:"dvd"`
+	UHD4K      HandBrakeProfile `mapstructure:"uhd4k"`
 }
 
 type HandBrakeProfile struct {
@@ -321,8 +319,7 @@ type AllSettings struct {
 	// The tuned pipeline (tune_*): the preset ("quality", "balanced",
 	// "saver" or "ask") and whether grain tuning runs beside the encoder
 	// sweeps.
-	TunePreset   string `json:"tunePreset"`
-	TuneParallel bool   `json:"tuneParallel"`
+	TunePreset string `json:"tunePreset"`
 }
 
 // WriteTarget saves the network storage settings (archive.*).
@@ -402,7 +399,6 @@ func WriteAllSettings(configPath string, s AllSettings) error {
 	v.Set("subtitles.vision_model", s.VisionModel)
 	v.Set("subtitles.vision_api_key", s.VisionAPIKey)
 	v.Set("handbrake.tune_preset", s.TunePreset)
-	v.Set("handbrake.tune_parallel", s.TuneParallel)
 
 	return v.WriteConfig()
 }

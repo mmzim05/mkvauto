@@ -552,7 +552,6 @@ func (a *App) ApplyAllSettings(s config.AllSettings) {
 			Vision: s.Vision, VisionURL: s.VisionURL, VisionModel: s.VisionModel,
 			VisionAPIKey: s.VisionAPIKey}
 		c.HandBrake.TunePreset = s.TunePreset
-		c.HandBrake.TuneParallel = s.TuneParallel
 	})
 	a.notifier = notify.NewMulti(
 		notify.NewDiscordWebhook(s.DiscordWebhook),

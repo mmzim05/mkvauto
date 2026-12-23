@@ -3,14 +3,12 @@ package profile
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mmzim/mkvauto/internal/tools"
 )
@@ -180,12 +178,12 @@ func TestGrainPreview(t *testing.T) {
 			if _, err := SVTEncode(context.Background(), clips[0], EncodeParams{CRF: float64(s.CRF), Preset: 8}, plain); err != nil {
 				t.Fatal(err)
 			}
-			var sg savedGrain
-			gb, _ := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(clips[0])), "grain-"+strconv.Itoa(s.Group)+".json"))
-			if err := json.Unmarshal(gb, &sg); err != nil {
-				t.Fatalf("grain of group %d: %v", s.Group, err)
+			var g SceneGrain
+			for _, d := range res.Decisions {
+				if d.Scene == s.Scene {
+					g = d.Grain
+				}
 			}
-			g := sg.Grains[s.Scene]
 			if g.Table == "" {
 				t.Logf("group %d has no grain", s.Group)
 				continue
@@ -343,55 +341,5 @@ func TestEncodeDetailKept(t *testing.T) {
 			t.Logf("group %d crf %g: detail kept %.4f noise %.4f ghost %.4f", g, crf, m.Detail/ms.Ref.Detail, m.Noise/max(ms.Ref.Noise, 1e-9), m.Ghost)
 		}
 		ms.Close()
-	}
-}
-
-// TestGrainScaleSets compares the grain search with its strengths as they
-// are and with a shorter set (#131: grain is the second biggest phase; on the
-// 25 subset groups the coarse picks 0.3 and 0.45 never won and 1.4 often
-// did): loss and time per leader scene. MKVAUTO_TEST_TUNE, MKVAUTO_TEST_GROUPS.
-func TestGrainScaleSets(t *testing.T) {
-	dir, groups := os.Getenv("MKVAUTO_TEST_TUNE"), os.Getenv("MKVAUTO_TEST_GROUPS")
-	if dir == "" || groups == "" {
-		t.Skip("set MKVAUTO_TEST_TUNE and MKVAUTO_TEST_GROUPS")
-	}
-	var pass struct {
-		Groups []PassGroup `json:"groups"`
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "groups.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(b, &pass.Groups); err != nil {
-		t.Fatal(err)
-	}
-	leader := map[int]int{}
-	for _, g := range pass.Groups {
-		leader[g.ID] = g.Scenes[0]
-	}
-	sets := []struct {
-		name          string
-		scales, steps []float64
-	}{
-		{"now", tableScales, tableSteps},
-		{"short", []float64{0.6, 0.9, 1.2, 1.5}, []float64{0.85, 0.93, 1.08, 1.17}},
-	}
-	defer func(a, b []float64) { tableScales, tableSteps = a, b }(tableScales, tableSteps)
-	for _, gs := range strings.Split(groups, ",") {
-		g, _ := strconv.Atoi(gs)
-		name := fmt.Sprintf("scene-%04d.mkv", leader[g])
-		den, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "denoised", name))
-		if len(den) == 0 {
-			t.Fatalf("group %d: no denoised clip", g)
-		}
-		for _, s := range sets {
-			tableScales, tableSteps = s.scales, s.steps
-			start := time.Now()
-			r, err := TuneSceneGrain(context.Background(), filepath.Join(dir, "clips", name), den[0], GrainOptions{Lossless: true, WorkDir: t.TempDir()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("group %d %-5s: scale %.2f loss %.4f, %s", g, s.name, r.Scale, r.Loss, time.Since(start).Round(time.Second))
-		}
 	}
 }

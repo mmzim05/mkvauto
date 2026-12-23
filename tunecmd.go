@@ -26,9 +26,8 @@ import (
 func runTune(args []string) error {
 	fs := flag.NewFlagSet("tune", flag.ContinueOnError)
 	preset := fs.String("preset", "balanced", "quality, balanced or saver")
-	stage := fs.String("stage", "all", "tune, final, all, plan (new plans from the saved sweeps) or grain (only the grain of each group, into its checkpoint)")
+	stage := fs.String("stage", "all", "tune, final, all, plan (new plans from the saved sweeps) or grain (the grain again, for a finished tuning)")
 	out := fs.String("out", "", "final encode (default DIR/final.mkv)")
-	parallel := fs.Bool("parallel", false, "grain pass beside the encoder sweeps")
 	jobs := fs.Int("jobs", max(1, runtime.NumCPU()/6), "groups or scenes handled side by side in each phase")
 	finalJobs := fs.Int("final-jobs", max(2, runtime.NumCPU()/4), "scenes the final encode makes side by side (each runs an encoder and a decoder)")
 	floors := fs.String("floors", "", "metric floors for the plans, name=value,... (e.g. cvvdp=8.5,vmaf_mean=88): replaces the defaults")
@@ -58,7 +57,7 @@ func runTune(args []string) error {
 			return fmt.Errorf("%s: want {\"groups\": [ids]}: %v", *subset, err)
 		}
 		only = sj.Groups
-		if *stage != "tune" && *stage != "grain" {
+		if *stage != "tune" {
 			return fmt.Errorf("-subset needs -stage tune: the estimates and a final encode would be of the subset only")
 		}
 	}
@@ -86,12 +85,20 @@ func runTune(args []string) error {
 			cands = append(cands, d)
 		}
 	}
-	if *stage == "tune" || *stage == "all" || *stage == "grain" {
-		set := profile.TuneSettings{Preset: *preset, ParallelWithEncoder: *parallel, Jobs: *jobs, Only: only, Plan: planOpt,
-			GrainOnly: *stage == "grain", ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
-		deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score, Denoisers: cands,
-			Grain:    profile.GrainOptions{Lossless: true, Seconds: 4},
-			Progress: func(s string) { say("tuning: %s", s) }})
+	deps := profile.NewTuneDeps(profile.RealOptions{Src: src, Score: score, Denoisers: cands,
+		Progress: func(s string) { say("tuning: %s", s) }})
+	if *stage == "grain" {
+		res, err := profile.RetuneGrain(ctx, dir, *jobs, deps)
+		if err != nil {
+			return err
+		}
+		for _, d := range res.Decisions {
+			say("scene %d: %s", d.Scene, d.Grain.Reason)
+		}
+	}
+	if *stage == "tune" || *stage == "all" {
+		set := profile.TuneSettings{Preset: *preset, Jobs: *jobs, Only: only, Plan: planOpt,
+			ReportDir: filepath.Join(dir, "reports"), Title: filepath.Base(src)}
 		res, err := profile.RunTuning(ctx, dir, set, deps)
 		if err != nil {
 			return fmt.Errorf("tuning: %w", err)

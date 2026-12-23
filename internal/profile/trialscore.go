@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"time"
 )
 
 // frameMetrics are the per-frame VMAF and the worst CAMBI (banding) of a
@@ -30,7 +31,7 @@ func libvmafFrames(ctx context.Context, ref, dist string) (frameMetrics, error) 
 		"[1:v]setpts=N/FRAME_RATE/TB,format=yuv420p10le[r];" +
 		"[d][r]libvmaf=model=version=vmaf_v0.6.1:feature=name=cambi:n_threads=4:" +
 		"log_fmt=json:log_path=" + log.Name()
-	if _, err := run(ctx, grainMatchTimeout, "ffmpeg", "-hide_banner", "-nostats",
+	if _, err := run(ctx, 40*time.Minute, "ffmpeg", "-hide_banner", "-nostats",
 		"-v", "error", "-i", dist, "-i", ref, "-lavfi", graph,
 		"-fps_mode", "passthrough", "-f", "null", "-"); err != nil {
 		return frameMetrics{}, fmt.Errorf("measure trial: %w", err)

@@ -383,7 +383,6 @@ export function setupSettingsDialog() {
         tmdbEnabled: document.getElementById('setting-tmdb-enabled').checked,
         tmdbAPIKey: document.getElementById('setting-tmdb-key').value.trim(),
         ...visionForm(),
-        tuneParallel: document.getElementById('setting-tune-parallel').checked,
         tunePreset: document.getElementById('setting-tune-preset').value
       };
       try {
@@ -420,7 +419,6 @@ export function setupSettingsDialog() {
           visionURL: s.visionURL,
           visionModel: s.visionModel,
           visionAPIKey: s.visionAPIKey,
-          tuneParallel: s.tuneParallel,
           tunePreset: s.tunePreset
         };
         hideModal();

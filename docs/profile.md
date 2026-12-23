@@ -58,17 +58,39 @@ parameter names as SvtAv1EncApp, `EncodeParams.Extra`); `VMAFScore` gives VMAF m
 - **Encoder settings** (`DefaultEncoderExtra`, saved in `tuning.json` as `encoder`, used by the sweeps and the final encode): tune 0, enable-tf 2, enable-qm 1 with qm-min 4, found by screening each SVT-AV1 setting on the Home Alone 2 subset and comparing configs at matched quality (`scripts/denoise-bench/config_compare.py`): about 8% fewer bytes for the same scores, no visible difference at equal size. Preset 8 default; presets 6 and 10 are a time/size choice (6: about 12% smaller at 1.4x the time).
 - PROVISIONAL, all to be set by the testing step (#123): the floors, the slope factors, `MaxStep`, the weights.
 
-## Grain pass (phase 4, #121, #127)
+## Grain (phases 2 and 4, #123)
 
-`internal/profile/grainpass.go`. Per clip (a scene, or a group's leader): raw clip and its denoised clip are encoded
-as AV1 carriers (`GrainOptions.Lossless`: SVT-AV1 `lossless=1`; off: a lossy carrier at `CarrierCRF`), grav1synth
-`diff` writes the table between the two, the table is written into copies of the denoised carrier at x0.3 to x1.4
-(8 strengths, rough), then steps around the best (fine), each copy decoded and judged with `compareGrain` against
-the raw clip. The table is then shaped by brightness (`bandFactors`) and kept only if it fits better.
-`CheckGrainMembers` tries a group's table and strength on each other clip (a member fails above 1.25 times its own
-best loss); `SmoothScales` limits the jump between neighbouring scenes (x1.5); `JoinGrainTables` joins per-scene
-tables into one for the film. Carrier, compare, apply and table steps are replaceable, so tests use fakes. The
-"run parallel with phase 3" setting belongs to the orchestration (#128), not to this file.
+The owner's rule: grain to add = the raw's grain minus what the finished encode still has, in size and strength
+(`internal/profile/grainmissing.go`). Nothing is searched, scaled or smoothed afterwards.
+
+- **Record** (`RecordGrain`, end of phase 2): each scene is read in up to 6 pieces of 2 s spread over it
+  (`grainPieces`), raw and denoised. Flat blocks of 32 pixels are picked on the denoised frames, up to 3000 per plane.
+  There the raw's grain is measured: its autocovariance up to 3 pixels away (the size) and its variance per brightness
+  bin (the strength). Saved as `grain-record-NNNN.json` in the group's `ckpt-<stamp>/`.
+- **Missing** (`MissingGrain`, phase 4, after the presets are planned): the same pieces are encoded with the scene's
+  denoise at its CRF in the **balanced** plan, whichever preset the film gets, and measured in the same blocks. Raw
+  less encode gives the missing autocovariance and variance. Yule-Walker turns the first into the table's AR
+  coefficients (`fitTexture`), the second into its strengths by brightness. The table is written into the sample,
+  measured and corrected, 4 rounds; each plane keeps its best round, or no grain when no round is nearer to the raw.
+  Saved as `grain-scene-NNNN.json` with its CRF; another CRF or `grainFitVersion` does it again.
+- `JoinGrainTables` joins the scenes' tables into the film's. A scene without grain is an entry of strength 0, never
+  apply_grain 0 (#132).
+- `mkvauto tune -stage grain SRC DIR` redoes only this for a finished `tuning.json` (`RetuneGrain`).
+
+**Why not the earlier way.** The table was fitted to raw minus *denoised*, but the denoise and the encode both leave
+the coarse part of the grain in the picture, so the coarse grain was there twice: too large. Its strength was then
+raised until luma matched the raw's 99th percentile: too strong (125% of the raw's grain on HA2 s269). The owner saw
+both in playback; still frames had not shown it.
+
+**Measured** on HA2, with the tables put into the film's own chunks, over frames that are not the fitted ones (share
+of the raw's grain, Y / Cb / Cr): s269 89 / 107 / 115%, s49 104 / 106 / 115%, s116 102 / 105 / 104%, s224
+92 / 81 / 92%. s269's luma by size, large to fine: 97 / 93 / 88 / 84 / 85% (the earlier table: 155 / 118 / 107 / 129 /
+173%). s224's large grain is over (131%) because the encode already has it there; a table can only add. One stretch of
+4 s per scene was not enough: s269 had 86% of its luma grain ten seconds from it. About 28 s per scene with 4 at once
+on 8 CPU cores without a GPU.
+
+**Not matched:** the raw's grain is slightly alike from frame to frame (correlation 0.07 to 0.18), AV1's is new in each
+frame, so it can look a little livelier at the same strength.
 
 ## Report and final encode (#128)
 
@@ -89,51 +111,7 @@ tables into one for the film. Carrier, compare, apply and table steps are replac
   chroma siting) into the AV1 stream (`av1_metadata`). An untagged film is decoded as BT.601 by ffmpeg and many
   players, which turns BT.709 skin red.
 
-## Grain calibration in the final encode (#123)
-
-The phase 4 strength is judged on a lossless copy of the denoised clip, luma only. The final encode smooths away
-part of the denoise's leftover noise, so the film came out with 62-87% of the raw's grain. The owner saw it as
-fainter. `CalibrateGrain` (`graincalib.go`) therefore sets each scene's strengths on its own encoded chunk, after
-`EncodeChunks` and before the film's table is written.
-
-**Measure.** The raw and the chunk are compared over the same frames, in the raw's flat blocks: Y blocks 32 pixels
-across, chroma 16, at the plane's own size; a block is flat when its 4x4 cell means spread less than 6 (10-bit). The
-grain is a pixel less its 3x3 mean. Luma is compared at the 99th percentile of the grain's magnitude
-(`lumaGrainShare`), also per brightness band (`compareBands`); chroma by its summed block deviation. Film grain has
-heavy tails (HA2's raw: kurtosis 4.5 to 7) and AV1's synthetic grain is Gaussian, so at the same deviation the raw
-shows more distinct specks: matched on the deviation, the film kept 60-88% at the 99th percentile and the owner saw
-it too weak. The raw's Cr has sparse compression spikes (kurtosis 93), which a percentile would follow, so chroma
-stays on the deviation. Frames come from up to 8 stretches of 1 s spread over the scene, every 5th frame.
-
-**Factor.** Each plane is measured on the chunk without grain (`off`) and with the scene's table (`on`), both
-against the raw (1 = all of its grain). Grain adds in power, so the factor that gives back all of it is
-`sqrt((1 - off²) / (on² - off²))`, kept within x0.1 to x4 (`planeFactor`). Luma gets one factor per band
-(`shapeGrainTable`), Cb and Cr one each (`scalePlanes`). The table's AR coefficients are kept, so the grain keeps its
-size. A chroma plane whose table has no grain starts at a tenth of the luma strength (`seedChroma`). Results are kept
-per scene in `final/calib-NNNN.json`, keyed by the chunk's marker and the table.
-
-**How it was found** (HA2, one clip first: s49, a foggy sky; then s269, a face, and s116, a pool; whole scene,
-every frame, Y / Cb / Cr kept):
-
-| Step | s49 | Change that followed |
-|---|---|---|
-| Tuned strength x0.81, no calibration | 78 / 81 / 111% | calibrate on the chunk |
-| 1. one 2 s stretch at 4 fps, chroma measured doubled to luma size | Y 89%, Cb 40%, Cr 51% | measure chroma at its own size |
-| 2. chroma at its own size, flat blocks | 98-109 / 104 / 94-99% | s75 had 90% where measured, 57% elsewhere |
-| 3. 8 stretches of 1 s, every 5th frame, luma by band | 95 / 99 / 98% | none: s49 passes by eye |
-
-Every 5th frame: SVT-AV1's frame hierarchy keeps more grain in some frames (s75: 70% and 81% in turn), and 4 frames
-a second at 24 fps always took the same kind. With step 3 the other clips measured s269 98 / 97 / 99% and s116
-95 / 94 / 97% (before: 84 / 76 / 96% and 59 / 103 / 98%). The luma spectrum (fine / mid / coarse) after calibration
-was s49 95 / 91 / 93%, s269 97 / 86 / 96% and s116 96 / 78 / 85%. The coarse grain of dark shots stays a little
-short: that is the table's texture, not its strength.
-
-Step 3's film (v14) still looked weaker than the raw to the owner. At the 99th percentile it kept s49 79%, s269 69%
-and s116 81%. With luma at the 99th percentile (step 4) these are 101%, 111% and 108%; the 99.9th stays under the
-raw, and by eye at 3x the three match the raw. Over the 14 HA2 check spots luma sits at 86-120% (most 97-111%) of
-the raw's 99th percentile, chroma at 88-103% except s215 (its table has no chroma grain). The pairs once showed a
-colour cast: `final_grained_pairs.py` turned the 8-bit raw and the 10-bit final into RGB by different swscale paths,
-which alone puts the raw a level lower in blue and red. Both now go from 10-bit.
+## Encoder build
 
 `scripts/build-svtav1.sh` builds mainline SVT-AV1 (default v4.3.0) into `~/.local/bin/SvtAv1EncApp` without sudo
 (needs git, cmake, nasm, a compiler; `PREFIX`, `VERSION`, `JOBS` change it); `svtav1Check` in the setup checks
@@ -147,14 +125,12 @@ heavy steps as `TuneDeps` (the real ones come from `NewTuneDeps`; tests use fake
 
 1. scenes and groups (`PassScenes`);
 2. denoise search on each group's leader, then the members checked; a member that fails leaves the group and is tuned
-   alone (a note says so); the denoised clips are written to `denoised/`;
+   alone (a note says so); the denoised clips are written to `denoised/`, each scene's grain is recorded;
 3. CRF sweep per group on the first `SweepClips` (3) denoised clips;
-4. grain per group leader, members checked (a failed member gets its own strength); `ParallelWithEncoder` runs this
-   at the same time as step 3 (same result, tested under the race detector);
-5. grain strengths smoothed across cuts, tables joined into the film's table;
-6. three presets planned; the preset is `TuneSettings.Preset` ("quality", "balanced", "saver") or, for "" or "ask",
+4. three presets planned; the preset is `TuneSettings.Preset` ("quality", "balanced", "saver") or, for "" or "ask",
    `Deps.Ask`; asking with nobody to ask is an error, never a silent pick;
-7. `tuning.json` in the work folder and the PDF report in `ReportDir`.
+5. the grain each scene's encode lacks, tables joined into the film's table;
+6. `tuning.json` in the work folder and the PDF report in `ReportDir`.
 
 `RunFinal` then encodes the chosen preset: chunks with the scene filters piped into SvtAv1EncApp, joined, the film
 grain written in, and `EndToEndCheck` on chosen stretches.
@@ -170,16 +146,15 @@ worker (`Queue.claim`). Items an earlier version queued for the selector (no pre
 tens of GB per film), then `RunFinal` into the hidden partial file, renamed over the film's encode when done; the work
 folder is then removed. `tuning.json` survives a restart, which skips tuning and goes on with the chunks that are not
 done. Inside tuning every finished unit is kept (#130): the scene pass, each group's denoise search
-(`denoise-search/group-N.json`), the denoised clips, each group's sweep and grain result
-(`ckpt-<stamp>/`); a restart or `mkvauto tune` on the same folder skips them and redoes only the unit that was
+(`denoise-search/group-N.json`), the denoised clips, each group's sweep, each scene's grain record and
+grain (`ckpt-<stamp>/`); a restart or `mkvauto tune` on the same folder skips them and redoes only the unit that was
 running (SIGINT/SIGTERM drop it cleanly). The stamp (`TuneDeps.Stamp`, `tuneStamp`) covers the settings, the algorithm
 version (`tuneStampVersion`) and the denoise choices, so a changed setting redoes the units instead of mixing
 results; chunk markers hold the CRF, filter and frames of the chunk. `mkvauto tune -jobs N` (default cores/6) runs
 groups or scenes side by side in every phase. Stop and Delete cancel it (`ErrKilled`); Pause does nothing to it. The PDF report lands in the movie's folder.
 
 `handbrake.tune_preset`: `balanced` (default), `quality`, `saver`, or `ask`: after tuning the page asks
-(`tune:preset`, `SubmitTunePreset`, the usual countdown; no answer takes balanced). `handbrake.tune_parallel`
-tunes grain beside the encoder sweeps.
+(`tune:preset`, `SubmitTunePreset`, the usual countdown; no answer takes balanced).
 
 The CRF sweep is two rounds (`SweepRunner.AdaptiveSweep`): eight coarse CRFs (18 to 46 by 4), then single steps
 around the CRF each preset picked, so no preset sits on the last point.

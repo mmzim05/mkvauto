@@ -1,0 +1,157 @@
+package profile
+
+import (
+	"context"
+	"math"
+	"math/rand"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/mmzim/mkvauto/internal/tools"
+)
+
+// texturedNoise is a 10-bit 4:2:0 frame of mid grey with grain of the given
+// texture and strength in each plane.
+func texturedNoise(rnd *rand.Rand, w, h int, coef [grainCoefs]int, std float64) (out [3][]uint16) {
+	gain := textureGain(coef)
+	for p := range out {
+		pw, ph := planeSize(p, w, h)
+		g := make([]float64, pw*ph)
+		out[p] = make([]uint16, pw*ph)
+		for y := range ph {
+			for x := range pw {
+				v := rnd.NormFloat64()
+				if y >= grainLag && x >= grainLag && x < pw-grainLag {
+					for i, d := range grainNeighbours {
+						v += float64(coef[i]) / 128 * g[(y+d[0])*pw+x+d[1]]
+					}
+				}
+				g[y*pw+x] = v
+				out[p][y*pw+x] = uint16(math.Round(512 + v*std/gain))
+			}
+		}
+	}
+	return out
+}
+
+// coarse is a texture of blobs about 3 pixels across.
+var coarse = func() (c [grainCoefs]int) {
+	for i, d := range grainNeighbours {
+		switch d {
+		case [2]int{0, -1}, [2]int{-1, 0}:
+			c[i] = 80
+		case [2]int{-1, -1}:
+			c[i] = -50
+		}
+	}
+	return c
+}()
+
+func TestTheTableHoldsTheRawsGrainLessTheEncodesInSizeAndStrength(t *testing.T) {
+	const w, h = 640, 384
+	rnd := rand.New(rand.NewSource(7))
+	// the raw: fine grain of 12 and coarse grain of 9; the encode kept the coarse
+	fine := [grainCoefs]int{}
+	a, b := texturedNoise(rnd, w, h, fine, 12), texturedNoise(rnd, w, h, coarse, 9)
+	raw := [3][]uint16{}
+	for p := range raw {
+		raw[p] = make([]uint16, len(a[p]))
+		for i := range raw[p] {
+			raw[p][i] = a[p][i] + b[p][i] - 512
+		}
+	}
+	places := flatPlaces([][3][]uint16{b}, 0, w, h)
+	if len(places) < grainFewPlaces {
+		t.Fatalf("%d places", len(places))
+	}
+	r := measureGrain([][3][]uint16{raw}, 0, w, h, places)
+	e := measureGrain([][3][]uint16{b}, 0, w, h, places)
+	m := missing(&r, &e)
+	coef, gain := fitTexture(&m.cov)
+	for i, c := range coef {
+		if c > 16 || c < -16 {
+			t.Errorf("coefficient %d is %d: the missing grain is fine, not the raw's mix", i, c)
+		}
+	}
+	if gain > 1.1 {
+		t.Errorf("gain %.2f", gain)
+	}
+	if s := m.std[binOf(512)]; math.Abs(s-12) > 0.8 {
+		t.Errorf("missing strength %.1f, want 12", s)
+	}
+}
+
+func TestFitTextureFindsTheGrainsOwnFilter(t *testing.T) {
+	const w, h = 960, 640
+	f := texturedNoise(rand.New(rand.NewSource(3)), w, h, coarse, 20)
+	p := measureGrain([][3][]uint16{f}, 0, w, h, flatPlaces([][3][]uint16{f}, 0, w, h))
+	coef, _ := fitTexture(&p.Cov)
+	for i := range coef {
+		if d := coef[i] - coarse[i]; d > 14 || d < -14 {
+			t.Errorf("coefficient %d (%v): %d, want about %d", i, grainNeighbours[i], coef[i], coarse[i])
+		}
+	}
+}
+
+func TestAnEncodeThatKeptAllTheGrainGetsNone(t *testing.T) {
+	const w, h = 640, 384
+	f := texturedNoise(rand.New(rand.NewSource(5)), w, h, coarse, 10)
+	var raw [3]planeGrain
+	var planes [3]planeTable
+	for p := range planes {
+		raw[p] = measureGrain([][3][]uint16{f}, p, w, h, flatPlaces([][3][]uint16{f}, p, w, h))
+		planes[p] = missing(&raw[p], &raw[p])
+		planes[p].coef, planes[p].gain = fitTexture(&planes[p].cov)
+	}
+	if tbl := grainTable(&planes, &raw); tbl != "" {
+		t.Errorf("want no table:\n%s", tbl)
+	}
+}
+
+func TestGrainPiecesSpreadOverALongSceneAndStayInsideIt(t *testing.T) {
+	for _, c := range []struct{ frames, pieces int }{{5, 1}, {40, 1}, {96, 1}, {240, 2}, {1073, 6}, {9000, 6}} {
+		got := grainPieces(Chunk{First: 1000, Frames: c.frames})
+		if len(got) != c.pieces {
+			t.Errorf("%d frames: %v", c.frames, got)
+		}
+		end := 1000
+		for _, p := range got {
+			if p.First < end || p.Frames < 1 || p.First+p.Frames > 1000+c.frames {
+				t.Errorf("%d frames: piece %v outside the scene or over another", c.frames, p)
+			}
+			end = p.First + p.Frames
+		}
+	}
+}
+
+// The real thing on a made film: noise that the encode smooths away comes
+// back at the raw's strength. (grav1synth cannot write tables into NTSC DVD sizes.)
+func TestMissingGrainBringsAnEncodeBackToTheRawsGrain(t *testing.T) {
+	for _, p := range []string{"ffmpeg", "ffprobe", "SvtAv1EncApp"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("no " + p)
+		}
+	}
+	if _, err := tools.Grav1synth(); err != nil {
+		t.Skip("no grav1synth")
+	}
+	ctx, dir := context.Background(), t.TempDir()
+	src := dir + "/src.mkv"
+	if _, err := run(ctx, encodeTimeout, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=960x540:r=24:d=2.5",
+		"-vf", "format=yuv420p,noise=alls=14:allf=t,gblur=sigma=0.6", "-c:v", "ffv1", src); err != nil {
+		t.Fatal(err)
+	}
+	filter := DefaultDenoisers[0].Filter(4)
+	rec, err := RecordGrain(ctx, src, Chunk{Frames: 60}, 24, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := MissingGrain(ctx, rec, GrainSample{Src: src, FPS: 24, Filter: filter, CRF: 30, Encode: SvtAv1App("", 10, nil), WorkDir: dir + "/w"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Kept[0] > 0.8 || got.Kept < 0.9 || got.Kept > 1.1 || !strings.Contains(got.Table, "sY") {
+		t.Errorf("denoise left %.2f, kept %.2f with the table: %s", rec.Kept[0], got.Kept, got.Reason)
+	}
+}

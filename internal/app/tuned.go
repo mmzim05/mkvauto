@@ -85,18 +85,16 @@ func (a *App) encodeTuned(ctx context.Context, item *encode.QueueItem,
 	}
 	// Tuning is the first 35% of the bar, the final encode the rest.
 	lastDone := 0.0
-	phase := map[string]float64{"Scenes": 0, "Denoise": 0.05, "Encoder sweeps": 0.15, "Grain": 0.25, "Presets": 0.32, "Report": 0.34}
+	phase := map[string]float64{"Scenes": 0, "Denoise": 0.05, "Encoder sweeps": 0.15, "Presets": 0.28, "Grain": 0.29, "Report": 0.34}
 	res, err := profile.LoadTuning(dir)
 	if err != nil {
-		set := profile.TuneSettings{Preset: cfg.HandBrake.TunePreset, ParallelWithEncoder: cfg.HandBrake.TuneParallel,
-			ReportDir: filepath.Dir(item.DestPath), Title: title}
+		set := profile.TuneSettings{Preset: cfg.HandBrake.TunePreset, ReportDir: filepath.Dir(item.DestPath), Title: title}
 		if item.Extra {
 			set.ReportDir = ""
 		}
 		score := profile.NewScorer(ctx, func(msg string) { a.recordLog(logs.Warnf(source, "%s", msg)) })
 		deps := profile.NewTuneDeps(profile.RealOptions{Src: item.SourcePath, Score: score,
-			Grain: profile.GrainOptions{Lossless: true, Seconds: 4},
-			Ask:   a.askTunePreset(item.ID, title),
+			Ask: a.askTunePreset(item.ID, title),
 			Progress: func(s string) {
 				done, known := phase[s]
 				if !known { // a progress line inside a step: keep the bar

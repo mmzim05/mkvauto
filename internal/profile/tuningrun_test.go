@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,10 +37,12 @@ func fakeDeps(denoiseFails ...int) TuneDeps {
 		Sweep: func(_ context.Context, group int, _ []string) (GroupSweep, error) {
 			return syntheticSweep(group, 1+0.2*float64(group)), nil
 		},
-		Grain: func(context.Context, string, string) (SceneGrain, error) {
-			return SceneGrain{Table: testTable(100), Scale: 0.8}, nil
+		Record: func(_ context.Context, sc PassScene, _ DenoiseChoice) (GrainRecord, error) {
+			return GrainRecord{Pieces: []GrainPiece{{First: sc.ID, Frames: 10}}}, nil
 		},
-		GrainMembers: func(context.Context, SceneGrain, []GrainClip) ([]int, error) { return nil, nil },
+		Grain: func(_ context.Context, _ PassScene, _ DenoiseChoice, _ GrainRecord, _ int) (SceneGrain, error) {
+			return SceneGrain{Table: testTable(100), Scale: 1}, nil
+		},
 	}
 }
 
@@ -50,7 +53,7 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	deps.Ask = func(_ context.Context, plans []PresetPlan) (string, error) { asked.Add(1); return "saver", nil }
 	var steps []string
 	deps.Progress = func(s string) {
-		if !strings.Contains(s, " group ") && !strings.HasPrefix(s, "Denoised clips") { // the progress lines inside a step
+		if !strings.Contains(s, " group ") && !strings.HasPrefix(s, "Denoised clips") && !strings.HasPrefix(s, "Grain of") { // the progress lines inside a step
 			steps = append(steps, s)
 		}
 	}
@@ -84,7 +87,7 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	if err := json.Unmarshal(b, &saved); err != nil || saved.Chosen != "saver" || len(saved.Decisions) != 5 {
 		t.Errorf("saved result: %v %+v", err, saved.Chosen)
 	}
-	if strings.Join(steps, ",") != "Scenes,Denoise,Encoder sweeps,Grain,Presets,Report" {
+	if strings.Join(steps, ",") != "Scenes,Denoise,Grain records,Encoder sweeps,Presets,Grain,Report" {
 		t.Errorf("steps %v", steps)
 	}
 }
@@ -103,25 +106,42 @@ func TestAFixedPresetNeverAsksAndAskWithNobodyToAskIsAnError(t *testing.T) {
 	}
 }
 
-func TestParallelGrainAndSweepsGiveTheSameResultAsOneAfterTheOther(t *testing.T) {
-	a, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced"}, fakeDeps())
+// Phase 4 gets each scene's own record from phase 2 and the CRF of the
+// balanced plan, whichever preset the film is encoded with.
+func TestTheGrainOfEachSceneIsMeasuredAtTheBalancedPresetsCRF(t *testing.T) {
+	deps := fakeDeps()
+	var mu sync.Mutex
+	crf := map[int]int{}
+	deps.Grain = func(_ context.Context, sc PassScene, _ DenoiseChoice, rec GrainRecord, at int) (SceneGrain, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		crf[sc.ID] = at
+		if rec.Pieces[0].First != sc.ID {
+			t.Errorf("scene %d got the record of scene %d", sc.ID, rec.Pieces[0].First)
+		}
+		return SceneGrain{Table: testTable(100), Scale: 1}, nil
+	}
+	res, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "saver", Jobs: 3}, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced", ParallelWithEncoder: true}, fakeDeps())
-	if err != nil {
-		t.Fatal(err)
+	if len(crf) != 5 {
+		t.Errorf("grain of %d scenes, want all 5", len(crf))
 	}
-	if a.FilmGrain != b.FilmGrain || len(a.Plans) != len(b.Plans) || a.Plans[1].EstBytes != b.Plans[1].EstBytes {
-		t.Fatal("parallel mode changed the result")
+	for _, s := range res.Plans[1].Scenes { // quality, balanced, saver
+		if crf[s.Scene] != s.CRF {
+			t.Errorf("scene %d sampled at CRF %d, the balanced plan has %d", s.Scene, crf[s.Scene], s.CRF)
+		}
 	}
 }
 
 func TestAFailingPhaseStopsTheRunAndSaysWhich(t *testing.T) {
 	deps := fakeDeps()
-	deps.Grain = func(context.Context, string, string) (SceneGrain, error) { return SceneGrain{}, os.ErrInvalid }
-	_, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced", ParallelWithEncoder: true}, deps)
-	if err == nil || !strings.Contains(err.Error(), "grain group") {
+	deps.Grain = func(context.Context, PassScene, DenoiseChoice, GrainRecord, int) (SceneGrain, error) {
+		return SceneGrain{}, os.ErrInvalid
+	}
+	_, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced"}, deps)
+	if err == nil || !strings.Contains(err.Error(), "grain of scene") {
 		t.Fatalf("%v", err)
 	}
 }
@@ -154,7 +174,6 @@ func TestTuningRunEndToEndOnARealFilm(t *testing.T) {
 		Meter:     PythonMeter{Python: os.Getenv("MKVAUTO_TEST_PYTHON")},
 		Denoise:   DenoiseOptions{StepShare: 0.25, FineSteps: 2},
 		Denoisers: []Denoiser{DefaultDenoisers[0], FFTDenoiser}, // hqdn3d and fftdnoiz: nlmeans is too slow for a test
-		Grain:     GrainOptions{Lossless: true, Seconds: 4},
 		CRFs:      []float64{24, 32, 40},
 		Progress:  func(s string) { t.Log("step:", s) }})
 	res, err := RunTuning(ctx, dir, TuneSettings{Preset: "balanced", Title: "End to end", ReportDir: filepath.Join(dir, "reports"), SweepClips: 1}, deps)
@@ -209,10 +228,17 @@ func TestARestartRedoesNoFinishedUnitAndAChangedStampRedoesAll(t *testing.T) {
 		d := fakeDeps()
 		d.Stamp = stamp
 		d.Ask = func(context.Context, []PresetPlan) (string, error) { return "saver", nil }
-		dn, sw, gr, ap := d.Denoise, d.Sweep, d.Grain, d.Apply
+		dn, sw, gr, ap, rc := d.Denoise, d.Sweep, d.Grain, d.Apply, d.Record
 		d.Denoise = func(c context.Context, s string) (DenoiseChoice, error) { calls.Add(1); return dn(c, s) }
 		d.Sweep = func(c context.Context, g int, s []string) (GroupSweep, error) { calls.Add(1); return sw(c, g, s) }
-		d.Grain = func(c context.Context, a, b string) (SceneGrain, error) { calls.Add(1); return gr(c, a, b) }
+		d.Record = func(c context.Context, s PassScene, ch DenoiseChoice) (GrainRecord, error) {
+			calls.Add(1)
+			return rc(c, s, ch)
+		}
+		d.Grain = func(c context.Context, s PassScene, ch DenoiseChoice, r GrainRecord, crf int) (SceneGrain, error) {
+			calls.Add(1)
+			return gr(c, s, ch, r, crf)
+		}
 		d.Apply = func(c context.Context, ch DenoiseChoice, in, out string) error {
 			calls.Add(1)
 			return ap(c, ch, in, out)
@@ -321,29 +347,31 @@ func TestARegroupedGroupNeverTakesTheIDOfAnotherGroupOfASubset(t *testing.T) {
 	}
 }
 
-func TestGrainOnlySavesEachGroupsGrainAndNothingElse(t *testing.T) {
+func TestRetuneGrainRedoesOnlyTheGrainOfAFinishedTuning(t *testing.T) {
 	dir := t.TempDir()
-	deps := fakeDeps()
-	deps.Sweep = func(context.Context, int, []string) (GroupSweep, error) {
-		t.Error("a grain-only run made a sweep")
-		return GroupSweep{}, nil
-	}
-	if _, err := RunTuning(context.Background(), dir, TuneSettings{Preset: "balanced", GrainOnly: true}, deps); err != nil {
+	first, err := RunTuning(context.Background(), dir, TuneSettings{Preset: "balanced"}, fakeDeps())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if g, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "grain-*.json")); len(g) != 2 {
-		t.Errorf("grain files %v, want one per group", g)
+	old, _ := filepath.Glob(filepath.Join(dir, "ckpt-*", "grain-scene-*.json"))
+	if len(old) != 5 {
+		t.Fatalf("grain files %v, want one per scene", old)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "tuning.json")); err == nil {
-		t.Error("a grain-only run wrote tuning.json")
+	for _, f := range old {
+		os.Remove(f)
 	}
-	// the full run afterwards takes the grain it finds
-	deps = fakeDeps()
-	deps.Grain = func(context.Context, string, string) (SceneGrain, error) {
-		t.Error("the grain was made again")
-		return SceneGrain{}, nil
-	}
-	if _, err := RunTuning(context.Background(), dir, TuneSettings{Preset: "balanced"}, deps); err != nil {
+	deps := TuneDeps{Record: fakeDeps().Record, // the denoise and the sweeps would panic
+		Grain: func(context.Context, PassScene, DenoiseChoice, GrainRecord, int) (SceneGrain, error) {
+			return SceneGrain{Table: testTable(40), Scale: 1}, nil
+		}}
+	if _, err := RetuneGrain(context.Background(), dir, 2, deps); err != nil {
 		t.Fatal(err)
+	}
+	saved, err := LoadTuning(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(saved.FilmGrain, "sY 2 0 40 255 40") || saved.Chosen != first.Chosen || len(saved.Sweeps) != len(first.Sweeps) {
+		t.Errorf("saved %s:\n%s", saved.Chosen, saved.FilmGrain)
 	}
 }

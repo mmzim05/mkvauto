@@ -71,7 +71,6 @@ handbrake:
   presets_dir: "/path/to/presets"  # Directory containing HandBrake preset JSON files
   threads: 0                       # CPU cores HandBrake may use (0 = all, e.g. 8 pins it to cores 0-7)
   # tune_preset: "balanced"        # quality, balanced, saver, or ask (asked after tuning)
-  # tune_parallel: false           # Tune the grain at the same time as the encoder sweeps
   # tune_dir: "/path/to/tune"      # Work folders of the tuned pipeline (default ~/.local/share/mkvauto/tune)
   # no_local_encode: true          # This machine only queues and hands out jobs; workers encode
 

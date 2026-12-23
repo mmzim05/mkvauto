@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,9 +29,6 @@ import (
 type TuneSettings struct {
 	// Preset is "quality", "balanced" or "saver"; "" or "ask" asks the owner.
 	Preset string
-	// ParallelWithEncoder runs the grain pass (phase 4) at the same time as
-	// the encoder sweeps (phase 3): the grain needs only phases 1 and 2.
-	ParallelWithEncoder bool
 	// Jobs is how many groups (or scenes) the denoise search, the denoised
 	// clips, the sweeps and the grain pass handle side by side (default 1).
 	Jobs int
@@ -42,12 +39,7 @@ type TuneSettings struct {
 	// all). For developing a phase on a few groups; the estimates and the
 	// plans then describe the subset, not the film, so no final encode.
 	Only []int
-	// GrainOnly stops after the grain of each group is saved in its
-	// checkpoint: no sweeps, no plans, no tuning.json. For a second machine
-	// that does the grain of a copy of the folder (#123: grain does not need
-	// the sweeps); the finished grain files are copied back.
-	GrainOnly bool
-	Plan      PlanOptions
+	Plan PlanOptions
 	// ReportDir is the title's reports folder ("" writes no report).
 	ReportDir string
 	Title     string
@@ -159,49 +151,133 @@ func sweepTimes(sw GroupSweep) string {
 	return out
 }
 
-// sceneGrainTables are the scenes' tables at their strengths, smoothed
-// across the film (SmoothScales), and how many strengths the smoothing moved.
-func sceneGrainTables(scenes []PassScene, grains map[int]SceneGrain) ([]SceneTable, int) {
-	scales := make([]float64, len(scenes))
-	for i, sc := range scenes {
-		scales[i] = grains[sc.ID].Scale
-	}
-	moved := SmoothScales(scales, 0)
+// filmGrain is the film's table: the scenes' tables joined.
+func filmGrain(scenes []PassScene, grains map[int]SceneGrain) (string, error) {
 	var tables []SceneTable
-	for i, sc := range scenes {
-		tables = append(tables, SceneTable{Start: sc.Start, Table: grains[sc.ID].Table, Scale: scales[i]})
+	for _, sc := range scenes {
+		tables = append(tables, SceneTable{Start: sc.Start, Table: grains[sc.ID].Table, Scale: grains[sc.ID].Scale})
 	}
-	return tables, moved
+	return JoinGrainTables(tables)
 }
 
-// filmGrain is the film's table: the scenes' smoothed tables joined, each
-// scene's luma and chroma strengths times its plane factors when it has
-// them (the final encode's calibration).
-func filmGrain(scenes []PassScene, grains map[int]SceneGrain, factors map[int]planeFactors) (string, int, error) {
-	tables, moved := sceneGrainTables(scenes, grains)
-	for i, sc := range scenes {
-		// on the scaled table, as CalibrateGrain measured it: a seeded chroma
-		// strength of 1-3 rounds otherwise to another step (HA2 s215)
-		if f, ok := factors[sc.ID]; ok && tables[i].Table != "" && tables[i].Scale > 0 {
-			tables[i].Table = f.apply(scaleGrainTable(tables[i].Table, tables[i].Scale))
-			tables[i].Scale = 1
+// grainFitVersion changes with how a scene's grain is recorded or fitted (3:
+// the raw's minus the encode's, #123): older saved ones are done again, the
+// rest of the checkpoint is kept.
+const grainFitVersion = 3
+
+// savedRecord and savedGrain are one scene's finished grain work.
+type savedRecord struct {
+	Version int         `json:"version"`
+	Record  GrainRecord `json:"record"`
+}
+
+type savedGrain struct {
+	Version int        `json:"version"`
+	CRF     int        `json:"crf"` // the sample's
+	Grain   SceneGrain `json:"grain"`
+}
+
+// sceneRecord is a scene's grain record from its checkpoint folder, made
+// when it is not there.
+func sceneRecord(ctx context.Context, folder string, sc PassScene, choice DenoiseChoice, deps TuneDeps) (GrainRecord, error) {
+	var memo savedRecord
+	saved := filepath.Join(folder, fmt.Sprintf("grain-record-%04d.json", sc.ID))
+	if readJSON(saved, &memo) && memo.Version == grainFitVersion {
+		return memo.Record, nil
+	}
+	rec, err := deps.Record(ctx, sc, choice)
+	if err != nil {
+		return rec, fmt.Errorf("record the grain of scene %d: %w", sc.ID, err)
+	}
+	writeJSON(saved, savedRecord{Version: grainFitVersion, Record: rec})
+	return rec, nil
+}
+
+// tuneGrain is phase 4: every scene's grain, from its record and a sample
+// encoded at its CRF in the balanced plan. folderOf is a scene's checkpoint
+// folder.
+func tuneGrain(ctx context.Context, scenes []PassScene, plans []PresetPlan, choices map[int]DenoiseChoice,
+	folderOf func(scene int) string, jobs int, deps TuneDeps, step func(string)) (map[int]SceneGrain, error) {
+	crf := map[int]int{}
+	for _, pl := range plans {
+		if pl.Name == "balanced" {
+			for _, s := range pl.Scenes {
+				crf[s.Scene] = s.CRF
+			}
 		}
 	}
-	film, err := JoinGrainTables(tables)
-	return film, moved, err
+	grains := map[int]SceneGrain{}
+	var mu sync.Mutex
+	started := time.Now()
+	err := forEach(ctx, len(scenes), jobs, func(ctx context.Context, i int) error {
+		sc := scenes[i]
+		var memo savedGrain
+		saved := filepath.Join(folderOf(sc.ID), fmt.Sprintf("grain-scene-%04d.json", sc.ID))
+		if !readJSON(saved, &memo) || memo.Version != grainFitVersion || memo.CRF != crf[sc.ID] {
+			rec, err := sceneRecord(ctx, folderOf(sc.ID), sc, choices[sc.Group], deps)
+			if err != nil {
+				return err
+			}
+			grain, err := deps.Grain(ctx, sc, choices[sc.Group], rec, crf[sc.ID])
+			if err != nil {
+				return fmt.Errorf("grain of scene %d: %w", sc.ID, err)
+			}
+			memo = savedGrain{Version: grainFitVersion, CRF: crf[sc.ID], Grain: grain}
+			writeJSON(saved, memo)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		grains[sc.ID] = memo.Grain
+		if done := len(grains); done%20 == 0 || done == len(scenes) {
+			per := time.Since(started) / time.Duration(done)
+			step(fmt.Sprintf("Grain of scenes %d of %d, %s per scene, ends in about %s", done, len(scenes),
+				timeText(per), timeText(per*time.Duration(len(scenes)-done))))
+		}
+		return nil
+	})
+	return grains, err
 }
 
-// grainFitVersion changes with how the grain strength is chosen (2: all
-// of the source's grain, #123; 0/1: the least loss).
-const grainFitVersion = 2
+// RetuneGrain does phase 4 again for the finished tuning in dir (tuning.json)
+// and saves it: the denoise, sweeps and plans stay.
+func RetuneGrain(ctx context.Context, dir string, jobs int, deps TuneDeps) (*TuningResult, error) {
+	res, err := LoadTuning(dir)
+	if err != nil {
+		return nil, err
+	}
+	choices, folder := map[int]DenoiseChoice{}, map[int]string{}
+	for _, d := range res.Decisions {
+		choices[d.Group] = d.Denoise
+		folder[d.Scene] = filepath.Join(dir, filepath.Dir(filepath.Dir(d.Denoised)))
+		if err := os.MkdirAll(folder[d.Scene], 0o755); err != nil {
+			return nil, err
+		}
+	}
+	step := func(s string) {
+		if deps.Progress != nil {
+			deps.Progress(s)
+		}
+	}
+	step("Grain")
+	grains, err := tuneGrain(ctx, res.Scenes, res.Plans, choices, func(id int) string { return folder[id] }, jobs, deps, step)
+	if err != nil {
+		return nil, err
+	}
+	for i, d := range res.Decisions {
+		res.Decisions[i].Grain = grains[d.Scene]
+	}
+	if res.FilmGrain, err = filmGrain(res.Scenes, grains); err != nil {
+		return nil, err
+	}
+	return res, saveTuning(dir, res)
+}
 
-// savedGrain is one group's finished grain pass (its scenes' grain).
-type savedGrain struct {
-	// Version is grainFitVersion of the fit that made it: an older one is
-	// done again, the rest of the checkpoint is kept.
-	Version int                `json:"version,omitempty"`
-	Grains  map[int]SceneGrain `json:"grains"`
-	Notes   []string           `json:"notes,omitempty"`
+func saveTuning(dir string, res *TuningResult) error {
+	data, err := json.MarshalIndent(res, "", " ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(filepath.Join(dir, "tuning.json"), data, 0o644)
 }
 
 // runStamp names the settings and the groups with their denoise choices.
@@ -282,10 +358,11 @@ type TuneDeps struct {
 	Apply func(ctx context.Context, choice DenoiseChoice, in, out string) error
 	// Sweep is phase 3 for a group: its CRF sweep on the denoised clips.
 	Sweep func(ctx context.Context, group int, denoised []string) (GroupSweep, error)
-	// Grain is phase 4 for one clip; GrainMembers checks it on a group's
-	// others (failed by position), those are tuned alone with Grain.
-	Grain        func(ctx context.Context, raw, denoised string) (SceneGrain, error)
-	GrainMembers func(ctx context.Context, group SceneGrain, members []GrainClip) ([]int, error)
+	// Record is phase 2's grain record of a scene: the raw's grain, and what
+	// the denoise left of it.
+	Record func(ctx context.Context, scene PassScene, choice DenoiseChoice) (GrainRecord, error)
+	// Grain is phase 4 for a scene: the grain an encode of it at crf lacks.
+	Grain func(ctx context.Context, scene PassScene, choice DenoiseChoice, rec GrainRecord, crf int) (SceneGrain, error)
 	// Ask lets the owner pick a preset (settings Preset ""/"ask"); nil with
 	// "ask" is an error: a silent pick would be a hidden decision.
 	Ask func(ctx context.Context, plans []PresetPlan) (string, error)
@@ -513,10 +590,19 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 		return nil, err
 	}
 	pass.Groups = groups
+	folderOf := func(scene int) string { return filepath.Join(dir, ckOf[byID[scene].Group]) }
+	step("Grain records")
+	err = forEach(ctx, len(pass.Scenes), set.Jobs, func(ctx context.Context, i int) error {
+		sc := pass.Scenes[i]
+		_, err := sceneRecord(ctx, folderOf(sc.ID), sc, choices[sc.Group], deps)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
 
-	// Phases 3 and 4: the sweeps and the grain, one after the other or side by side.
+	// Phase 3: the sweeps.
 	var sweeps []GroupSweep
-	grains := map[int]SceneGrain{}
 	runSweeps := func(ctx context.Context) error {
 		step("Encoder sweeps")
 		sweeps = make([]GroupSweep, len(groups))
@@ -547,115 +633,8 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			return nil
 		})
 	}
-	runGrain := func(ctx context.Context) error {
-		step("Grain")
-		done := 0
-		started := time.Now()
-		return forEach(ctx, len(groups), set.Jobs, func(ctx context.Context, gi int) error {
-			grp := groups[gi]
-			leader := grp.Scenes[0]
-			var memo savedGrain
-			saved := filepath.Join(dir, ckOf[grp.ID], fmt.Sprintf("grain-%d.json", grp.ID))
-			if readJSON(saved, &memo) && memo.Version == grainFitVersion {
-				mu.Lock()
-				defer mu.Unlock()
-				maps.Copy(grains, memo.Grains)
-				res.Notes = append(res.Notes, memo.Notes...)
-				done++
-				return nil
-			}
-			sg, err := deps.Grain(ctx, abs(byID[leader].Clip), abs(denoised[leader]))
-			if err != nil {
-				return fmt.Errorf("grain group %d: %w", grp.ID, err)
-			}
-			own := map[int]SceneGrain{leader: sg}
-			var notes []string
-			if len(grp.Scenes) > 1 {
-				var members []GrainClip
-				for _, id := range grp.Scenes[1:] {
-					members = append(members, GrainClip{Raw: abs(byID[id].Clip), Denoised: abs(denoised[id])})
-				}
-				failed, err := deps.GrainMembers(ctx, sg, members)
-				if err != nil {
-					return fmt.Errorf("grain members of group %d: %w", grp.ID, err)
-				}
-				isFailed := map[int]bool{}
-				for _, f := range failed {
-					isFailed[f] = true
-				}
-				for i, id := range grp.Scenes[1:] {
-					if !isFailed[i] {
-						own[id] = sg
-						continue
-					}
-					alone, err := deps.Grain(ctx, abs(byID[id].Clip), abs(denoised[id]))
-					if err != nil {
-						return fmt.Errorf("grain scene %d: %w", id, err)
-					}
-					own[id] = alone
-					notes = append(notes, fmt.Sprintf("scene %d has its own grain strength (group %d's did not fit)", id, grp.ID))
-				}
-			}
-			writeJSON(saved, savedGrain{Version: grainFitVersion, Grains: own, Notes: notes})
-			mu.Lock()
-			defer mu.Unlock()
-			for id, g := range own {
-				grains[id] = g
-			}
-			res.Notes = append(res.Notes, notes...)
-			done++
-			per := time.Since(started) / time.Duration(done)
-			step(fmt.Sprintf("Grain group %d done (%d of %d), %s per group, ends in about %s",
-				grp.ID, done, len(groups), timeText(per), timeText(per*time.Duration(len(groups)-done))))
-			return nil
-		})
-	}
-	if set.GrainOnly {
-		if err := runGrain(ctx); err != nil {
-			return nil, err
-		}
-		return res, nil
-	}
-	if set.ParallelWithEncoder {
-		var wg sync.WaitGroup
-		var e1, e2 error
-		pctx, cancel := context.WithCancel(ctx)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			e1 = runSweeps(pctx)
-			if e1 != nil {
-				cancel()
-			}
-		}()
-		go func() {
-			defer wg.Done()
-			e2 = runGrain(pctx)
-			if e2 != nil {
-				cancel()
-			}
-		}()
-		wg.Wait()
-		cancel()
-		if err := errors.Join(e1, e2); err != nil {
-			return nil, err
-		}
-	} else {
-		if err := runSweeps(ctx); err != nil {
-			return nil, err
-		}
-		if err := runGrain(ctx); err != nil {
-			return nil, err
-		}
-	}
-
-	// Grain across the film: smooth the strengths, join the tables.
-	var moved int
-	if res.FilmGrain, moved, err = filmGrain(pass.Scenes, grains, nil); err != nil {
+	if err := runSweeps(ctx); err != nil {
 		return nil, err
-	}
-	if moved > 0 {
-		res.Notes = append(res.Notes, fmt.Sprintf("grain strength of %d scenes lowered to keep neighbours within x1.5", moved))
 	}
 
 	// Presets.
@@ -707,6 +686,16 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 	}
 	res.Chosen = chosen.Name
 
+	// Phase 4: the grain each scene's encode lacks, then the film's table.
+	step("Grain")
+	grains, err := tuneGrain(ctx, pass.Scenes, plans, choices, folderOf, set.Jobs, deps, step)
+	if err != nil {
+		return nil, err
+	}
+	if res.FilmGrain, err = filmGrain(pass.Scenes, grains); err != nil {
+		return nil, err
+	}
+
 	for _, sc := range pass.Scenes {
 		res.Decisions = append(res.Decisions, SceneDecision{Scene: sc.ID, Group: sc.Group,
 			Denoise: choices[sc.Group], Grain: grains[sc.ID], Denoised: denoised[sc.ID]})
@@ -724,11 +713,7 @@ func RunTuning(ctx context.Context, dir string, set TuneSettings, deps TuneDeps)
 			return nil, fmt.Errorf("write the report: %w", err)
 		}
 	}
-	data, err := json.MarshalIndent(res, "", " ")
-	if err != nil {
-		return nil, err
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(dir, "tuning.json"), data, 0o644); err != nil {
+	if err := saveTuning(dir, res); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -862,35 +847,6 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 				return nil, fmt.Errorf("film grain: %w", err)
 			}
 		}
-		// each scene's luma and chroma grain set from its own chunk (graincalib.go)
-		grains := map[int]SceneGrain{}
-		for _, d := range res.Decisions {
-			grains[d.Scene] = d.Grain
-		}
-		smoothed, _ := sceneGrainTables(res.Scenes, grains)
-		tables := map[int]string{}
-		for i, sc := range res.Scenes {
-			if t := smoothed[i]; t.Table != "" && t.Scale > 0 {
-				tables[sc.ID] = scaleGrainTable(t.Table, t.Scale)
-			}
-		}
-		factors, notes, err := CalibrateGrain(ctx, gs, src, work, res.Scenes, tables, fd.Parallel, func(done, total int) {
-			if fd.Note != nil && (done%25 == 0 || done == total) {
-				fd.Note(fmt.Sprintf("grain calibrated in %d of %d scenes", done, total))
-			}
-		})
-		if err != nil {
-			return nil, fmt.Errorf("grain calibration: %w", err)
-		}
-		if fd.Note != nil {
-			for _, n := range notes {
-				fd.Note(n)
-			}
-			fd.Note(describeFactors(factors))
-		}
-		if film, _, err = filmGrain(res.Scenes, grains, factors); err != nil {
-			return nil, err
-		}
 		if err := os.WriteFile(filepath.Join(work, "film-grain.tbl"), []byte(film), 0o644); err != nil {
 			return nil, err
 		}
@@ -962,7 +918,6 @@ type RealOptions struct {
 	Src       string
 	Meter     NoiseMeter // nil: PythonMeter{}
 	Denoise   DenoiseOptions
-	Grain     GrainOptions
 	Preset    int               // SVT-AV1 preset of the sweeps and the final encode (default 8)
 	Extra     map[string]string // further SVT-AV1 settings (nil: DefaultEncoderExtra)
 	CRFs      []float64         // the coarse sweep's CRFs (default 18 to 46 in steps of 4)
@@ -1017,16 +972,34 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		d.WorkDir, err = os.MkdirTemp(filepath.Dir(d.WorkDir), sub+"-")
 		return d, err
 	}
-	// grain has a work folder of its own per call: groups run side by side.
-	grain := func(sub string) (GrainOptions, error) {
-		g := o.Grain
-		base := work(dir, sub)
-		if err := os.MkdirAll(filepath.Dir(base), 0o755); err != nil {
-			return g, err
+	// film is the source's frame rate; asked once.
+	film := sync.OnceValues(func() (float64, error) {
+		fps, _, err := TuneFilm(context.Background(), o.Src)
+		return fps, err
+	})
+	chunkOf := func(sc PassScene, fps float64) Chunk {
+		first := int(math.Round(sc.Start * fps))
+		return Chunk{Scene: sc.ID, First: first, Frames: int(math.Round(sc.End*fps)) - first}
+	}
+	// filterOf is a choice's filter. A folder tuned where the GPU was (#123:
+	// gandalf) goes on elsewhere with the CPU nlmeans for the Vulkan one, as the
+	// final encode does: the Vulkan software driver makes 0.35 frames a second.
+	filterOf := func(ctx context.Context, c DenoiseChoice) (string, error) {
+		if c.Denoiser == "" {
+			return "", nil
 		}
-		var err error
-		g.WorkDir, err = os.MkdirTemp(filepath.Dir(base), sub+"-")
-		return g, err
+		if c.Denoiser == VulkanDenoiser.Name {
+			noGPU.Do(func() { gpuOK, _ = GPUDenoise(ctx) })
+			if !gpuOK {
+				c.Denoiser = DefaultDenoisers[1].Name
+			}
+		}
+		for _, d := range append(append([]Denoiser(nil), o.Denoisers...), AllDenoisers()...) {
+			if d.Name == c.Denoiser {
+				return d.Filter(c.Setting), nil
+			}
+		}
+		return "", fmt.Errorf("unknown denoiser %q", c.Denoiser)
 	}
 	return TuneDeps{
 		Encoder:  EncoderSetup{Preset: o.Preset, Extra: o.Extra},
@@ -1069,21 +1042,11 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			if c.Denoiser == "" {
 				return copyFile(in, out)
 			}
-			// A folder tuned where the GPU was (#123: gandalf) goes on here
-			// with the CPU nlmeans for the Vulkan one, as the final encode
-			// does: the Vulkan software driver makes 0.35 frames a second.
-			if c.Denoiser == VulkanDenoiser.Name {
-				noGPU.Do(func() { gpuOK, _ = GPUDenoise(ctx) })
-				if !gpuOK {
-					c.Denoiser = DefaultDenoisers[1].Name
-				}
+			filter, err := filterOf(ctx, c)
+			if err != nil {
+				return err
 			}
-			for _, d := range append(append([]Denoiser(nil), o.Denoisers...), AllDenoisers()...) {
-				if d.Name == c.Denoiser {
-					return denoiseClip(ctx, in, out, d.Filter(c.Setting))
-				}
-			}
-			return fmt.Errorf("unknown denoiser %q", c.Denoiser)
+			return denoiseClip(ctx, in, out, filter)
 		},
 		Sweep: func(ctx context.Context, group int, clips []string) (GroupSweep, error) {
 			r := SweepRunner{Score: o.Score, WorkDir: work(dir, fmt.Sprintf("sweep-%d", group))}
@@ -1094,21 +1057,33 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			}
 			return r.AdaptiveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset, Extra: o.Extra}, o.CRFs, DefaultMetrics, lo, hi)
 		},
-		Grain: func(ctx context.Context, raw, den string) (SceneGrain, error) {
-			opt, err := grain("grain")
+		Record: func(ctx context.Context, sc PassScene, c DenoiseChoice) (GrainRecord, error) {
+			fps, err := film()
+			if err != nil {
+				return GrainRecord{}, err
+			}
+			filter, err := filterOf(ctx, c)
+			if err != nil {
+				return GrainRecord{}, err
+			}
+			return RecordGrain(ctx, o.Src, chunkOf(sc, fps), fps, filter)
+		},
+		Grain: func(ctx context.Context, sc PassScene, c DenoiseChoice, rec GrainRecord, crf int) (SceneGrain, error) {
+			fps, err := film()
 			if err != nil {
 				return SceneGrain{}, err
 			}
-			defer os.RemoveAll(opt.WorkDir)
-			return TuneSceneGrain(ctx, raw, den, opt)
-		},
-		GrainMembers: func(ctx context.Context, sg SceneGrain, m []GrainClip) ([]int, error) {
-			opt, err := grain("grain-members")
+			filter, err := filterOf(ctx, c)
 			if err != nil {
-				return nil, err
+				return SceneGrain{}, err
 			}
-			defer os.RemoveAll(opt.WorkDir)
-			return CheckGrainMembers(ctx, sg, m, 0, opt)
+			tmp, err := os.MkdirTemp("", "mkvauto-grain-")
+			if err != nil {
+				return SceneGrain{}, err
+			}
+			defer os.RemoveAll(tmp)
+			return MissingGrain(ctx, rec, GrainSample{Src: o.Src, FPS: fps, Filter: filter, CRF: crf,
+				Encode: SvtAv1App("", o.Preset, o.Extra), WorkDir: tmp})
 		},
 	}
 }
@@ -1181,10 +1156,9 @@ func tuneStamp(o RealOptions) string {
 	for _, dn := range denoisers {
 		names += fmt.Sprintf("%s(%s,%v);", dn.Name, dn.Filter(1.5), dn.Map)
 	}
-	return fmt.Sprintf("v%d|preset %d %v|crfs %v|metrics %s|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain %+v|%v",
+	// "grain ..." is what the grain pass before #123 had here; kept as it was,
+	// for the checkpoints made with it. The grain has its own version.
+	return fmt.Sprintf("v%d|preset %d %v|crfs %v|metrics %s|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain {L:true C:0 S:4}|%v",
 		tuneStampVersion, o.Preset, o.Extra, o.CRFs, metricNames, DefaultDetailKept, d.StepShare, d.FineSteps,
-		d.MinGain, d.ExcerptFrames, names, struct {
-			L    bool
-			C, S float64
-		}{o.Grain.Lossless, o.Grain.CarrierCRF, o.Grain.Seconds}, o.NoClips)
+		d.MinGain, d.ExcerptFrames, names, o.NoClips)
 }
