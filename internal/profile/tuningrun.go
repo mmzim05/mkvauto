@@ -162,7 +162,7 @@ func filmGrain(scenes []PassScene, grains map[int]SceneGrain) (string, error) {
 
 // grainFitVersion changes with how a scene's grain is recorded or fitted (3:
 // the raw's minus the encode's, 4: without detail that repeats, 5: colour
-// no coarser than the raw's, grainShare and grainSize, #123): older saved ones are done again, the
+// no coarser than the raw's, grainShare, #123): older saved ones are done again, the
 // rest of the checkpoint is kept.
 const grainFitVersion = 5
 

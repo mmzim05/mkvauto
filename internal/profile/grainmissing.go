@@ -55,14 +55,10 @@ const (
 	grainMostPieces  = 6
 )
 
-// grainShare is how much of the raw's strength the film gets. At all of it
-// the owner saw the grain as a little too strong in motion (HA2, #123),
-// though stills and frame differences measured the same as the raw.
-const grainShare = 0.85
-
-// grainSize is the added grain's area as a share of the fitted one: the owner
-// saw it as a little too big as well, though each size band measured the same.
-const grainSize = 0.9
+// grainShare is how much of the raw's strength the film gets. The owner's eye
+// set it on four HA2 scenes in motion (#123): all of it was a little too
+// strong, 85% with finer grain slightly too soft.
+const grainShare = 0.92
 
 // grainLevels are the edges of the brightness bins (10-bit luma) the
 // strength is measured in.
@@ -858,12 +854,11 @@ func MissingGrain(ctx context.Context, rec GrainRecord, s GrainSample) (SceneGra
 	for p := range planes {
 		want[p] = rec.Raw[p].scaled(grainShare)
 		planes[p] = missing(&want[p], &enc[p])
-		coef, gain := fitTexture(&planes[p].cov, math.Inf(1))
-		planes[p].area = max(1, grainSize*textureArea(coef, gain))
+		planes[p].area = math.Inf(1)
 		if p > 0 {
 			// Colour grain is coarse, and AV1 cuts all of a frame's grain from
 			// one small sample: too coarse, and the frame's tint jumps.
-			planes[p].area = min(planes[p].area, planes[p].cov.area())
+			planes[p].area = planes[p].cov.area()
 		}
 		off[p] = grainError(&want[p], &enc[p])
 		best[p].gain = 1

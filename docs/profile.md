@@ -76,12 +76,15 @@ The owner's rule: grain to add = the raw's grain minus what the finished encode 
   coefficients (`fitTexture`), the second into its strengths by brightness. The table is written into the sample,
   measured and corrected, 4 rounds; each plane keeps its best round, or no grain when no round is nearer to the raw.
   Saved as `grain-scene-NNNN.json` with its CRF; another CRF or `grainFitVersion` does it again.
-- The film gets 85% of the raw's strength (`grainShare`) at 90% of the fitted grain area (`grainSize`). At all of it
-  every size band and the frame differences measured like the raw, but the owner saw it as a little too strong and too
-  big in motion. Both numbers are taste, not measurement.
+- The film gets 92% of the raw's strength (`grainShare`), set by the owner's eye on four HA2 scenes in motion: all of it
+  was a little too strong, though every size band and the frame differences measured like the raw; 85% with finer grain
+  was slightly too soft.
 - Colour grain is no coarser than what is missing (`grainCov.area`). AV1 cuts all of a frame's grain from one
   small sample, so very coarse colour grain changes the whole frame's tint from frame to frame (HA2 s49: Cb jumped
   1.31 per frame, the raw 0.69; 0.67 with the limit). Means and stills do not show it: compare frame to frame.
+- Compare clips of the same bit depth. A player that turns 10-bit colour into RGB with the 8-bit constants (ommata does)
+  shows every 10-bit film about 1.5 levels darker in red and blue than the 8-bit disc: a slight green cast on skin and
+  sky that no measurement of the files finds. Make the raw's clip 10-bit too (lossless HEVC Main 10).
 - `JoinGrainTables` joins the scenes' tables into the film's. A scene without grain is an entry of strength 0, never
   apply_grain 0 (#132).
 - `mkvauto tune -stage grain SRC DIR` redoes only this for a finished `tuning.json` (`RetuneGrain`).
