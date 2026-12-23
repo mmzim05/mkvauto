@@ -161,9 +161,9 @@ func filmGrain(scenes []PassScene, grains map[int]SceneGrain) (string, error) {
 }
 
 // grainFitVersion changes with how a scene's grain is recorded or fitted (3:
-// the raw's minus the encode's, #123): older saved ones are done again, the
+// the raw's minus the encode's, 4: without detail that repeats, #123): older saved ones are done again, the
 // rest of the checkpoint is kept.
-const grainFitVersion = 3
+const grainFitVersion = 4
 
 // savedRecord and savedGrain are one scene's finished grain work.
 type savedRecord struct {

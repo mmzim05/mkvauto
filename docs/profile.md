@@ -64,7 +64,10 @@ The owner's rule: grain to add = the raw's grain minus what the finished encode 
 (`internal/profile/grainmissing.go`). Nothing is searched, scaled or smoothed afterwards.
 
 - **Record** (`RecordGrain`, end of phase 2): each scene is read in up to 6 pieces of 2 s spread over it
-  (`grainPieces`), raw and denoised. Flat blocks of 32 pixels are picked on the denoised frames, up to 3000 per plane.
+  (`grainPieces`), raw and denoised. Flat blocks of 32 pixels are picked on the denoised frames, up to 6000 per plane.
+  Blocks whose pattern in the raw shows again 5 frames later, up to 8 pixels away, are left out (`dropRepeating`):
+  that is fine detail the denoiser took for grain. Counted as grain it came back as colour specks (HA2 s388: Cb noise
+  4 times the raw's from frame to frame at middle brightness, 1.3 times without those blocks).
   There the raw's grain is measured: its autocovariance up to 3 pixels away (the size) and its variance per brightness
   bin (the strength). Saved as `grain-record-NNNN.json` in the group's `ckpt-<stamp>/`.
 - **Missing** (`MissingGrain`, phase 4, after the presets are planned): the same pieces are encoded with the scene's

@@ -37,8 +37,13 @@ const (
 	// seven above, three pixels to the left.
 	grainCoefs = 2 * grainLag * (grainLag + 1)
 	// grainMostPlaces and grainFewPlaces bound the blocks measured per plane.
-	grainMostPlaces = 3000
+	grainMostPlaces = 6000
 	grainFewPlaces  = 60
+	// grainRepeats is the correlation with the next measured frame from which
+	// a block is picture, not grain (dropRepeating); its pattern is looked for
+	// up to grainShift pixels away, for the picture moves.
+	grainRepeats = 0.35
+	grainShift   = 8
 	// grainShapeLimit is the most a flat block's 4x4 cell means may vary (10
 	// bit) once its shading is taken off, on the denoised clip.
 	grainShapeLimit = 4.0
@@ -238,6 +243,115 @@ func flatPlaces(frames [][3][]uint16, plane, width, height int) []grainPlace {
 	return out
 }
 
+// dropRepeating leaves out the places whose pattern in the raw shows again in
+// the piece's next measured frame. Grain is new in every frame; detail so fine
+// that the denoiser took it for grain is not. Counted as grain it came back as
+// noise: colour specks on the buildings of HA2 s388 (#123). lengths are the
+// frames measured per piece. When nearly all repeat, the least repeating stay.
+func dropRepeating(raw [][3][]uint16, lengths []int, plane, width, height int, places []grainPlace) []grainPlace {
+	other := make([]int, len(raw)) // the frame to compare with; itself: none
+	at := 0
+	for _, n := range lengths {
+		for i := range n {
+			switch {
+			case i+1 < n:
+				other[at+i] = at + i + 1
+			case i > 0:
+				other[at+i] = at + i - 1
+			default:
+				other[at+i] = at + i
+			}
+		}
+		at += n
+	}
+	w, h := planeSize(plane, width, height)
+	type found struct {
+		place  int
+		repeat float64
+	}
+	all := make([]found, len(places))
+	for i, q := range places {
+		all[i].place = i
+		if o := other[q[0]]; o != q[0] {
+			all[i].repeat = repeatOf(raw[q[0]][plane], raw[o][plane], w, h, q[1], q[2])
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].repeat < all[j].repeat })
+	n := sort.Search(len(all), func(i int) bool { return all[i].repeat >= grainRepeats })
+	all = all[:min(max(n, grainFewPlaces), len(all))]
+	sort.Slice(all, func(i, j int) bool { return all[i].place < all[j].place })
+	out := make([]grainPlace, len(all))
+	for i, f := range all {
+		out[i] = places[f.place]
+	}
+	return out
+}
+
+// repeatOf is the best correlation of a's block at left, top with b around
+// the same place.
+func repeatOf(a, b []uint16, width, height, left, top int) float64 {
+	const size = grainSquare + 2*grainShift
+	var block [grainSquare * grainSquare]float64
+	var around [size * size]float64
+	highPass(a, width, height, left, top, grainSquare, block[:])
+	highPass(b, width, height, left-grainShift, top-grainShift, size, around[:])
+	mean, power := 0.0, 0.0
+	for _, v := range block {
+		mean += v / float64(len(block))
+	}
+	for i := range block {
+		block[i] -= mean
+		power += block[i] * block[i]
+	}
+	best := 0.0
+	for dy := range 2*grainShift + 1 {
+		for dx := range 2*grainShift + 1 {
+			if x, y := left-grainShift+dx, top-grainShift+dy; x < 0 || y < 0 || x+grainSquare > width || y+grainSquare > height {
+				continue
+			}
+			dot, sum, sq := 0.0, 0.0, 0.0
+			for y := range grainSquare {
+				row := around[(dy+y)*size+dx:][:grainSquare]
+				for x, t := range block[y*grainSquare:][:grainSquare] {
+					v := row[x]
+					dot += t * v
+					sum += v
+					sq += v * v
+				}
+			}
+			if d := power * (sq - sum*sum/float64(len(block))); d > 0 {
+				best = max(best, dot/math.Sqrt(d))
+			}
+		}
+	}
+	return best
+}
+
+// highPass reads a square less the mean of the 13x13 pixels around each.
+// Past the plane's edge its last pixel repeats.
+func highPass(plane []uint16, width, height, left, top, size int, out []float64) {
+	const r = 6
+	n := size + 2*r
+	sums := make([]float64, (n+1)*(n+1))
+	at := func(x, y int) float64 {
+		return float64(plane[min(max(y, 0), height-1)*width+min(max(x, 0), width-1)])
+	}
+	for y := range n {
+		row := 0.0
+		for x := range n {
+			row += at(left-r+x, top-r+y)
+			sums[(y+1)*(n+1)+x+1] = sums[y*(n+1)+x+1] + row
+		}
+	}
+	const d = 2*r + 1
+	for y := range size {
+		for x := range size {
+			m := sums[(y+d)*(n+1)+x+d] - sums[y*(n+1)+x+d] - sums[(y+d)*(n+1)+x] + sums[y*(n+1)+x]
+			out[y*size+x] = at(left+x, top+y) - m/(d*d)
+		}
+	}
+}
+
 func binOf(level float64) int {
 	for i := 1; i < grainBins; i++ {
 		if level < grainLevels[i] {
@@ -341,6 +455,7 @@ func RecordGrain(ctx context.Context, src string, scene Chunk, fps float64, filt
 		return rec, err
 	}
 	var raw, den [][3][]uint16
+	var lengths []int
 	for _, p := range rec.Pieces {
 		a, err := grainFrames(ctx, src, p, fps, "", width, height)
 		if err != nil {
@@ -351,9 +466,10 @@ func RecordGrain(ctx context.Context, src string, scene Chunk, fps float64, filt
 			return rec, err
 		}
 		raw, den = append(raw, a...), append(den, b...)
+		lengths = append(lengths, len(a))
 	}
 	for p := range 3 {
-		rec.Places[p] = flatPlaces(den, p, width, height)
+		rec.Places[p] = dropRepeating(raw, lengths, p, width, height, flatPlaces(den, p, width, height))
 		if len(rec.Places[p]) == 0 {
 			continue // a black scene
 		}

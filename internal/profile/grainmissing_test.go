@@ -82,6 +82,50 @@ func TestTheTableHoldsTheRawsGrainLessTheEncodesInSizeAndStrength(t *testing.T) 
 	}
 }
 
+// Fine detail that stays (or moves with the picture) is not grain (#123).
+func TestDetailThatRepeatsIsNotMeasuredAsGrain(t *testing.T) {
+	const w, h, grain = 640, 384, 6
+	rnd := rand.New(rand.NewSource(11))
+	detail := texturedNoise(rnd, w, h, coarse, 12)
+	var raw [][3][]uint16
+	for f := range 4 {
+		px := texturedNoise(rnd, w, h, [grainCoefs]int{}, grain)
+		for p := range px {
+			pw, _ := planeSize(p, w, h)
+			for i := range px[p] {
+				// the middle half, moving 3 pixels a frame (what leaves the frame has no match)
+				if x := i % pw; x >= pw/4 && x < pw*3/4 {
+					px[p][i] += detail[p][i-x+(x+3*f)%pw] - 512
+				}
+			}
+		}
+		raw = append(raw, px)
+	}
+	for p := range 3 {
+		pw, ph := planeSize(p, w, h)
+		var places []grainPlace
+		for f := range raw {
+			for top := 0; top+grainSquare <= ph; top += grainSquare {
+				for left := 0; left+grainSquare <= pw; left += grainSquare {
+					places = append(places, grainPlace{f, left, top, 512})
+				}
+			}
+		}
+		kept := dropRepeating(raw, []int{2, 2}, p, w, h, places)
+		if len(kept) < len(places)*3/10 {
+			t.Errorf("plane %d: %d of %d places kept, want the part without detail", p, len(kept), len(places))
+		}
+		m := measureGrain(raw, p, w, h, kept)
+		if s := math.Sqrt(m.variance()); math.Abs(s-grain) > 0.5 {
+			t.Errorf("plane %d: grain %.1f, want %d", p, s, grain)
+		}
+		// a piece of one frame has nothing to compare with
+		if n := len(dropRepeating(raw, []int{1, 1, 1, 1}, p, w, h, places)); n != len(places) {
+			t.Errorf("plane %d: %d of %d places kept of single frames", p, n, len(places))
+		}
+	}
+}
+
 func TestFitTextureFindsTheGrainsOwnFilter(t *testing.T) {
 	const w, h = 960, 640
 	f := texturedNoise(rand.New(rand.NewSource(3)), w, h, coarse, 20)
