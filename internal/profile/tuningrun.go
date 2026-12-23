@@ -176,8 +176,11 @@ func sceneGrainTables(scenes []PassScene, grains map[int]SceneGrain) ([]SceneTab
 func filmGrain(scenes []PassScene, grains map[int]SceneGrain, factors map[int]planeFactors) (string, int, error) {
 	tables, moved := sceneGrainTables(scenes, grains)
 	for i, sc := range scenes {
-		if f, ok := factors[sc.ID]; ok && tables[i].Table != "" {
-			tables[i].Table = f.apply(tables[i].Table)
+		// on the scaled table, as CalibrateGrain measured it: a seeded chroma
+		// strength of 1-3 rounds otherwise to another step (HA2 s215)
+		if f, ok := factors[sc.ID]; ok && tables[i].Table != "" && tables[i].Scale > 0 {
+			tables[i].Table = f.apply(scaleGrainTable(tables[i].Table, tables[i].Scale))
+			tables[i].Scale = 1
 		}
 	}
 	film, err := JoinGrainTables(tables)

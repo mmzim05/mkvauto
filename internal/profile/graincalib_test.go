@@ -106,3 +106,31 @@ func TestAChromaPlaneWithoutGrainGetsHalfTheLumasStrength(t *testing.T) {
 		t.Errorf("the factor scales the seed:\n%s", f.apply(table))
 	}
 }
+
+func TestTheFilmGetsTheTableTheCalibrationMeasured(t *testing.T) {
+	table := "filmgrn1\nE 0 9223372036854775807 1 7 1\n\tp 3 7 0 11 0 1 128 192 256 128 192 256\n" +
+		"\tsY 2 0 44 255 44\n\tsCb 2 0 0 255 0\n\tsCr 2 0 0 255 0\n"
+	scenes := []PassScene{{ID: 1, Start: 0, End: 10}}
+	grains := map[int]SceneGrain{1: {Table: table, Scale: 1.75}}
+	f := noChange
+	f.Seeded, f.Cb, f.Cr = true, 0.33, 0.18
+	measured := f.apply(scaleGrainTable(table, 1.75))
+	film, _, err := filmGrain(scenes, grains, map[int]planeFactors{1: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, plane := range []string{"sY", "sCb", "sCr"} {
+		if a, b := planeLine(measured, plane), planeLine(film, plane); a != b || a == "" {
+			t.Errorf("%s: measured %q, film %q", plane, a, b)
+		}
+	}
+}
+
+func planeLine(table, plane string) string {
+	for _, line := range strings.Split(table, "\n") {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == plane {
+			return strings.Join(f, " ")
+		}
+	}
+	return ""
+}
