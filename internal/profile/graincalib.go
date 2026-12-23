@@ -31,6 +31,9 @@ import (
 type planeFactors struct {
 	Luma   [3]float64 `json:"luma"`
 	Cb, Cr float64
+	// Seeded: the table had no grain in a chroma plane the calibration gave
+	// some (seedChroma), Cb and Cr then scale the seed.
+	Seeded bool `json:"seeded,omitempty"`
 }
 
 // noChange leaves a table as it is.
@@ -38,7 +41,60 @@ var noChange = planeFactors{Luma: [3]float64{1, 1, 1}, Cb: 1, Cr: 1}
 
 // apply writes the factors into a table.
 func (f planeFactors) apply(table string) string {
+	if f.Seeded {
+		table = seedChroma(table)
+	}
 	return scalePlanes(shapeGrainTable(table, f.Luma[:]), 1, f.Cb, f.Cr)
+}
+
+// seedShare is the share of the luma strength a chroma plane without grain
+// starts from (seedChroma): raw chroma grain is far weaker than luma (HA2
+// s215: half the luma strength still gave 8 times too much at x0.1).
+const seedShare = 0.1
+
+// seedChroma gives each chroma plane a table has no grain in (its
+// strengths all 0: grav1synth found none in HA2 s215, whose raw has chroma
+// grain) a flat strength of seedShare of the luma's mean. Its texture stays
+// as the table has it (no coefficients: the finest grain, which chroma's
+// half resolution makes about the luma's size; the luma's own texture
+// there was twice as coarse and too strong to calibrate). Strengths scale
+// with the luma's, so it may be done before or after a table is scaled.
+func seedChroma(table string) string {
+	lines := strings.Split(table, "\n")
+	sum, n := 0.0, 0
+	zero := map[string]bool{}
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "sY":
+			for at := 3; at < len(fields); at += 2 {
+				if v, err := strconv.ParseFloat(fields[at], 64); err == nil {
+					sum, n = sum+v, n+1
+				}
+			}
+		case "sCb", "sCr":
+			zero[fields[0]] = true
+			for at := 3; at < len(fields); at += 2 {
+				if v, err := strconv.ParseFloat(fields[at], 64); err != nil || v != 0 {
+					zero[fields[0]] = false
+				}
+			}
+		}
+	}
+	if n == 0 {
+		return table
+	}
+	seed := strconv.Itoa(int(min(255, math.Round(seedShare*sum/float64(n)))))
+	for i, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) > 1 && (fields[0] == "sCb" || fields[0] == "sCr") && zero[fields[0]] {
+			lines[i] = "\t" + fields[0] + " 2 0 " + seed + " 255 " + seed
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // scalePlanes multiplies a table's sY, sCb and sCr strengths each by its
@@ -78,7 +134,7 @@ const (
 	calibrationWindows = 8
 	calibrationSeconds = 1.0
 	calibrationStride  = 5
-	calibrationVersion = 5 // with what the saved calibrations were measured
+	calibrationVersion = 6 // with what the saved calibrations were measured
 )
 
 // planeFactor is the factor that gives a plane all of the source's grain:
@@ -86,13 +142,13 @@ const (
 // the source's (1). Grain adds in power, the encode's own noise and the
 // synthetic grain: on² = off² + g², wanted 1 = off² + (f·g)². A plane the
 // table adds nothing measurable to keeps its strength; the factor stays
-// within x0.25 to x4.
+// within x0.1 to x4 (HA2 s224's bright shots still had 129% at x0.25).
 func planeFactor(off, on float64) float64 {
 	added := on*on - off*off
 	if added < 0.01 {
 		return 1
 	}
-	return min(4, max(0.25, math.Sqrt(max(0, 1-off*off)/added)))
+	return min(4, max(0.1, math.Sqrt(max(0, 1-off*off)/added)))
 }
 
 // flatLimit is the most a block's cell means (a quarter of the block
@@ -287,6 +343,9 @@ func calibrationAt(s PassScene) ([]float64, float64) {
 // over the same frames.
 func calibrateScene(ctx context.Context, grav1synth, src, chunk, table string, s PassScene) (planeFactors, error) {
 	f := noChange
+	if seeded := seedChroma(table); seeded != table {
+		table, f.Seeded = seeded, true
+	}
 	grained := strings.TrimSuffix(chunk, ".ivf") + ".calib.ivf"
 	defer os.Remove(grained)
 	if err := applyGrainTable(ctx, grav1synth, chunk, grained, table); err != nil {

@@ -15,10 +15,10 @@ func TestPlaneFactorGivesThePlaneAllOfTheSourcesGrain(t *testing.T) {
 	if f := planeFactor(0.3, 0.3); f != 1 {
 		t.Errorf("a plane the table adds nothing to keeps its strength: %v", f)
 	}
-	if f := planeFactor(0.1, 5.43); f != 0.25 {
-		t.Errorf("five times too much is held at x0.25: %v", f)
+	if f := planeFactor(0.1, 15); f != 0.1 {
+		t.Errorf("fifteen times too much is held at x0.1: %v", f)
 	}
-	if f := planeFactor(1.2, 1.5); f != 0.25 {
+	if f := planeFactor(1.2, 1.5); f != 0.1 {
 		t.Errorf("an encode noisier than the source wants the least grain: %v", f)
 	}
 }
@@ -84,5 +84,25 @@ func TestFlatBlocksAreOnlyThePlainOnesWithTheirBand(t *testing.T) {
 	got := flatBlocks(src, enc, w, h, 32)
 	if len(got) != 1 || math.Abs(got[0].enc/got[0].src-0.5) > 0.01 || got[0].band != 1 {
 		t.Fatalf("%+v, want 1 block of the mid band at 0.5", got)
+	}
+}
+
+func TestAChromaPlaneWithoutGrainGetsHalfTheLumasStrength(t *testing.T) {
+	table := "filmgrn1\nE 0 10000000 1 7 1\n\tp 1 7 0 11 0 1 128 192 256 128 192 256\n" +
+		"\tsY 2 0 40 255 60\n\tsCb 2 0 0 255 0\n\tsCr 2 0 12 255 12\n" +
+		"\tcY 1 2 3 4\n\tcCb 0 0 0 0 0\n\tcCr 5 6 7 8 9\n"
+	got := seedChroma(table)
+	for _, want := range []string{"\tsCb 2 0 5 255 5\n", "\tcCb 0 0 0 0 0\n", "\tsCr 2 0 12 255 12\n", "\tcCr 5 6 7 8 9\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in\n%s", want, got)
+		}
+	}
+	if seedChroma(got) != got {
+		t.Error("a table with grain in every plane is left as it is")
+	}
+	f := noChange
+	f.Seeded, f.Cb = true, 2
+	if !strings.Contains(f.apply(table), "\tsCb 2 0 10 255 10\n") {
+		t.Errorf("the factor scales the seed:\n%s", f.apply(table))
 	}
 }
