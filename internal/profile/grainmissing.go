@@ -56,9 +56,10 @@ const (
 )
 
 // grainShare is how much of the raw's strength the film gets. The owner's eye
-// set it on four HA2 scenes in motion (#123): all of it was a little too
-// strong, 85% with finer grain slightly too soft.
-const grainShare = 0.92
+// set it on HA2 in motion (#123, #135): all of it was a little too strong, 85%
+// with finer grain slightly too soft, 92% still a little too strong over the
+// whole film.
+const grainShare = 0.84
 
 // grainLevels are the edges of the brightness bins (10-bit luma) the
 // strength is measured in.

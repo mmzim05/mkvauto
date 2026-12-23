@@ -160,11 +160,15 @@ func filmGrain(scenes []PassScene, grains map[int]SceneGrain) (string, error) {
 	return JoinGrainTables(tables)
 }
 
-// grainFitVersion changes with how a scene's grain is recorded or fitted (3:
-// the raw's minus the encode's, 4: without detail that repeats, 5: colour
-// no coarser than the raw's, grainShare, #123): older saved ones are done again, the
-// rest of the checkpoint is kept.
-const grainFitVersion = 5
+// grainRecordVersion changes with how a scene's grain is recorded and
+// grainFitVersion with how it is fitted (3: the raw's minus the encode's, 4:
+// without detail that repeats, 5: colour no coarser than the raw's,
+// grainShare, #123, 6: a lower grainShare, #135): older saved ones are done
+// again, the rest of the checkpoint is kept.
+const (
+	grainRecordVersion = 5
+	grainFitVersion    = 6
+)
 
 // savedRecord and savedGrain are one scene's finished grain work.
 type savedRecord struct {
@@ -183,14 +187,14 @@ type savedGrain struct {
 func sceneRecord(ctx context.Context, folder string, sc PassScene, choice DenoiseChoice, deps TuneDeps) (GrainRecord, error) {
 	var memo savedRecord
 	saved := filepath.Join(folder, fmt.Sprintf("grain-record-%04d.json", sc.ID))
-	if readJSON(saved, &memo) && memo.Version == grainFitVersion {
+	if readJSON(saved, &memo) && memo.Version == grainRecordVersion {
 		return memo.Record, nil
 	}
 	rec, err := deps.Record(ctx, sc, choice)
 	if err != nil {
 		return rec, fmt.Errorf("record the grain of scene %d: %w", sc.ID, err)
 	}
-	writeJSON(saved, savedRecord{Version: grainFitVersion, Record: rec})
+	writeJSON(saved, savedRecord{Version: grainRecordVersion, Record: rec})
 	return rec, nil
 }
 

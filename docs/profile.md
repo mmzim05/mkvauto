@@ -75,10 +75,11 @@ The owner's rule: grain to add = the raw's grain minus what the finished encode 
   less encode gives the missing autocovariance and variance. Yule-Walker turns the first into the table's AR
   coefficients (`fitTexture`), the second into its strengths by brightness. The table is written into the sample,
   measured and corrected, 4 rounds; each plane keeps its best round, or no grain when no round is nearer to the raw.
-  Saved as `grain-scene-NNNN.json` with its CRF; another CRF or `grainFitVersion` does it again.
-- The film gets 92% of the raw's strength (`grainShare`), set by the owner's eye on four HA2 scenes in motion: all of it
-  was a little too strong, though every size band and the frame differences measured like the raw; 85% with finer grain
-  was slightly too soft.
+  Saved as `grain-scene-NNNN.json` with its CRF; another CRF or `grainFitVersion` does it again. The record has its
+  own `grainRecordVersion`, so a new strength fits again without measuring the raw again.
+- The film gets 84% of the raw's strength (`grainShare`), set by the owner's eye on HA2 in motion: all of it was a little
+  too strong, though every size band and the frame differences measured like the raw; 85% with finer grain was slightly
+  too soft; 92% at the raw's own size still a little too strong over the whole film (#135; 84% is not approved yet).
 - Colour grain is no coarser than what is missing (`grainCov.area`). AV1 cuts all of a frame's grain from one
   small sample, so very coarse colour grain changes the whole frame's tint from frame to frame (HA2 s49: Cb jumped
   1.31 per frame, the raw 0.69; 0.67 with the limit). Means and stills do not show it: compare frame to frame.
@@ -94,7 +95,7 @@ the coarse part of the grain in the picture, so the coarse grain was there twice
 raised until luma matched the raw's 99th percentile: too strong (125% of the raw's grain on HA2 s269). The owner saw
 both in playback; still frames had not shown it.
 
-**Measured** on HA2, with the tables put into the film's own chunks, over frames that are not the fitted ones (share
+**Measured** on HA2 (at 92%), with the tables put into the film's own chunks, over frames that are not the fitted ones (share
 of the raw's grain, Y / Cb / Cr): s269 89 / 107 / 115%, s49 104 / 106 / 115%, s116 102 / 105 / 104%, s224
 92 / 81 / 92%. s269's luma by size, large to fine: 97 / 93 / 88 / 84 / 85% (the earlier table: 155 / 118 / 107 / 129 /
 173%). s224's large grain is over (131%) because the encode already has it there; a table can only add. One stretch of
