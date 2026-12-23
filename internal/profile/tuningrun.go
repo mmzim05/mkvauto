@@ -177,7 +177,7 @@ func filmGrain(scenes []PassScene, grains map[int]SceneGrain, factors map[int]pl
 	tables, moved := sceneGrainTables(scenes, grains)
 	for i, sc := range scenes {
 		if f, ok := factors[sc.ID]; ok && tables[i].Table != "" {
-			tables[i].Table = scalePlanes(tables[i].Table, f)
+			tables[i].Table = f.apply(tables[i].Table)
 		}
 	}
 	film, err := JoinGrainTables(tables)

@@ -3,8 +3,8 @@ package profile
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -24,17 +24,27 @@ import (
 // so each has all of the raw's grain back. The table's texture (its
 // coefficients) is kept: only its strengths change.
 
-// planeFactors multiply a scene table's luma, Cb and Cr strengths.
-type planeFactors [3]float64
+// planeFactors multiply a scene table's strengths: the luma by brightness
+// band (compareBands, shapeGrainTable: synthetic grain follows the table's
+// brightness curve, and one luma factor left HA2 s75 at 122% in its bright
+// shots and 70% in its dark ones), Cb and Cr each by one.
+type planeFactors struct {
+	Luma   [3]float64 `json:"luma"`
+	Cb, Cr float64
+}
 
-// calibrationSeconds is the stretch of each scene measured, at 4 frames a
-// second, from the scene's clip window.
-const calibrationSeconds = 2
+// noChange leaves a table as it is.
+var noChange = planeFactors{Luma: [3]float64{1, 1, 1}, Cb: 1, Cr: 1}
+
+// apply writes the factors into a table.
+func (f planeFactors) apply(table string) string {
+	return scalePlanes(shapeGrainTable(table, f.Luma[:]), 1, f.Cb, f.Cr)
+}
 
 // scalePlanes multiplies a table's sY, sCb and sCr strengths each by its
 // factor (8-bit strengths, kept within 0-255).
-func scalePlanes(table string, f planeFactors) string {
-	names := map[string]float64{"sY": f[0], "sCb": f[1], "sCr": f[2]}
+func scalePlanes(table string, y, cb, cr float64) string {
+	names := map[string]float64{"sY": y, "sCb": cb, "sCr": cr}
 	lines := strings.Split(table, "\n")
 	for i, line := range lines {
 		fields := strings.Fields(line)
@@ -57,6 +67,20 @@ func scalePlanes(table string, f planeFactors) string {
 	return strings.Join(lines, "\n")
 }
 
+// calibrationWindows stretches of calibrationSeconds, spread over the
+// scene, are measured: one stretch missed how a long scene's shots differ
+// (HA2 s75: 90% of the grain where measured, 57% further on; s269: about
+// 100% in four stretches of 2 s, 86% over the scene). Every
+// calibrationStride-th frame is taken: the encoder's frame hierarchy keeps
+// more grain in some frames (s75: 70% and 81% in turn), and a stride that
+// shares no factor with its 16-frame groups meets every layer.
+const (
+	calibrationWindows = 8
+	calibrationSeconds = 1.0
+	calibrationStride  = 5
+	calibrationVersion = 5 // with what the saved calibrations were measured
+)
+
 // planeFactor is the factor that gives a plane all of the source's grain:
 // off is the encode's grain without the table and on with it, both against
 // the source's (1). Grain adds in power, the encode's own noise and the
@@ -71,26 +95,17 @@ func planeFactor(off, on float64) float64 {
 	return min(4, max(0.25, math.Sqrt(max(0, 1-off*off)/added)))
 }
 
-// planeFilter takes plane 0 (Y), 1 (Cb) or 2 (Cr), at its own size: a
-// doubled 4:2:0 chroma plane has no fine grain left to measure.
-func planeFilter(plane int) string {
-	return "fps=4,extractplanes=" + []string{"y", "u", "v"}[plane]
-}
-
-// flatBlock is the side of the blocks planeGrainRatio measures, and
-// flatLimit the most a block's 4x4 cell means may vary (10-bit) for it to
-// count as flat: a plain wall or sky, where grain shows.
-const (
-	flatBlock = 16
-	flatLimit = 6.0
-)
+// flatLimit is the most a block's cell means (a quarter of the block
+// across) may spread (standard deviation, 10-bit) for it to count as flat:
+// a plain wall or sky, where grain shows.
+const flatLimit = 6.0
 
 // highPassStd is the standard deviation of a block's pixels less their 3x3
 // mean: the grain, finest to about 3 pixels across.
-func highPassStd(f []uint16, width, left, top int) float64 {
+func highPassStd(f []uint16, width, left, top, size int) float64 {
 	sum, sq, n := 0.0, 0.0, 0.0
-	for y := top; y < top+flatBlock; y++ {
-		for x := left; x < left+flatBlock; x++ {
+	for y := top; y < top+size; y++ {
+		for x := left; x < left+size; x++ {
 			m := 0.0
 			for dy := -1; dy <= 1; dy++ {
 				for dx := -1; dx <= 1; dx++ {
@@ -105,113 +120,196 @@ func highPassStd(f []uint16, width, left, top int) float64 {
 	return math.Sqrt(max(0, sq/n-mean*mean))
 }
 
-// isFlat says whether a block's 4x4 cell means stay within flatLimit of
-// each other's spread (standard deviation).
-func isFlat(f []uint16, width, left, top int) bool {
-	var means []float64
-	for cy := top; cy < top+flatBlock; cy += 4 {
-		for cx := left; cx < left+flatBlock; cx += 4 {
+// isFlat says whether a block's 4x4 cell means spread less than flatLimit.
+func isFlat(f []uint16, width, left, top, size int) bool {
+	cell := size / 4
+	sum, sq, n := 0.0, 0.0, 0.0
+	for cy := top; cy < top+size; cy += cell {
+		for cx := left; cx < left+size; cx += cell {
 			m := 0.0
-			for y := cy; y < cy+4; y++ {
-				for x := cx; x < cx+4; x++ {
+			for y := cy; y < cy+cell; y++ {
+				for x := cx; x < cx+cell; x++ {
 					m += float64(f[y*width+x])
 				}
 			}
-			means = append(means, m/16)
+			m /= float64(cell * cell)
+			sum, sq, n = sum+m, sq+m*m, n+1
 		}
 	}
-	sum, sq := 0.0, 0.0
-	for _, m := range means {
-		sum, sq = sum+m, sq+m*m
-	}
-	n := float64(len(means))
 	return math.Sqrt(max(0, sq/n-(sum/n)*(sum/n))) < flatLimit
 }
 
-// flatGrain adds up the grain of the source's flat blocks in a frame of the
-// source and the same blocks of the encode.
-func flatGrain(src, enc []uint16, width, height int) (s, e float64, blocks int) {
-	for top := 1; top+flatBlock < height-1; top += flatBlock {
-		for left := 1; left+flatBlock < width-1; left += flatBlock {
-			if !isFlat(src, width, left, top) {
-				continue
-			}
-			s += highPassStd(src, width, left, top)
-			e += highPassStd(enc, width, left, top)
-			blocks++
-		}
-	}
-	return s, e, blocks
+// flatBlock is one flat block of the source's plane: its grain, the same
+// block's in the encode, and its brightness band (compareBands, the darkest
+// band reaching down to black).
+type flatBlock struct {
+	src, enc float64
+	band     int
 }
 
-// planeGrainRatio is the grain of one plane of enc against src's, over
-// src's flat blocks, seconds from srcAt and encAt.
-func planeGrainRatio(ctx context.Context, src string, srcAt float64, enc string, encAt, seconds float64, plane int) (float64, error) {
-	span := func(at float64) []string {
-		return []string{"-ss", strconv.FormatFloat(at, 'f', 3, 64), "-t", strconv.FormatFloat(seconds, 'f', 3, 64)}
+// flatBlocks are the source plane's flat blocks.
+func flatBlocks(src, enc []uint16, width, height, size int) []flatBlock {
+	var out []flatBlock
+	for top := 1; top+size < height-1; top += size {
+		for left := 1; left+size < width-1; left += size {
+			if !isFlat(src, width, left, top, size) {
+				continue
+			}
+			mean := 0.0
+			for y := top; y < top+size; y++ {
+				for x := left; x < left+size; x++ {
+					mean += float64(src[y*width+x])
+				}
+			}
+			mean /= float64(size * size)
+			band := len(compareBands) - 1
+			for i, b := range compareBands {
+				if mean <= b[1] {
+					band = i
+					break
+				}
+			}
+			out = append(out, flatBlock{src: highPassStd(src, width, left, top, size),
+				enc: highPassStd(enc, width, left, top, size), band: band})
+		}
 	}
+	return out
+}
+
+// yuvFrames decodes seconds of path from at, every calibrationStride-th frame, as 10-bit
+// 4:2:0 and returns each frame's Y, Cb and Cr planes.
+func yuvFrames(ctx context.Context, path string, at, seconds float64, width, height int) ([][3][]uint16, error) {
+	out, err := run(ctx, encodeTimeout, "ffmpeg", "-nostdin", "-v", "error",
+		"-ss", strconv.FormatFloat(at, 'f', 3, 64), "-t", strconv.FormatFloat(seconds, 'f', 3, 64), "-i", path,
+		"-map", "0:v:0", "-vf", fmt.Sprintf("select=not(mod(n\\,%d)),format=yuv420p10le", calibrationStride),
+		"-fps_mode", "passthrough", "-f", "rawvideo", "-")
+	if err != nil {
+		return nil, err
+	}
+	luma, chroma := width*height, width*height/4
+	size := 2 * (luma + 2*chroma)
+	var frames [][3][]uint16
+	for off := 0; off+size <= len(out); off += size {
+		px := make([]uint16, luma+2*chroma)
+		for i := range px {
+			px[i] = binary.LittleEndian.Uint16(out[off+2*i:])
+		}
+		frames = append(frames, [3][]uint16{px[:luma], px[luma : luma+chroma], px[luma+chroma:]})
+	}
+	if len(frames) == 0 {
+		return nil, fmt.Errorf("no frames of %s at %g s", path, at)
+	}
+	return frames, nil
+}
+
+// planeRatios are the grain of each plane of the encodes against the
+// source's, over the source's flat blocks (luma 32 pixels across, chroma 16),
+// summed over the windows (src from srcAt[i], each encode from encAt[i]):
+// Y, Cb, Cr, then Y in each brightness band (0 when a band has too few).
+func planeRatios(ctx context.Context, src string, srcAt []float64, encs []string, encAt []float64,
+	seconds float64) ([][6]float64, error) {
 	width, height, err := frameSize(ctx, src)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	if plane > 0 { // 4:2:0
-		width, height = width/2, height/2
-	}
-	a, err := openFramesSized(ctx, src, span(srcAt), planeFilter(plane), width, height)
-	if err != nil {
-		return 0, err
-	}
-	b, err := openFramesSized(ctx, enc, span(encAt), planeFilter(plane), width, height)
-	if err != nil {
-		return 0, errors.Join(err, a.fail(errors.New("stopped")))
-	}
-	var s, e float64
-	blocks := 0
-	for {
-		x, err := a.next()
+	// planes 0-2: Y, Cb, Cr; 3-5: Y by brightness band
+	type sums struct{ s, e [6]float64 }
+	acc := make([]sums, len(encs))
+	var blocks [6]int
+	for w := range srcAt {
+		a, err := yuvFrames(ctx, src, srcAt[w], seconds, width, height)
 		if err != nil {
-			return 0, errors.Join(a.fail(err), b.fail(errors.New("stopped")))
+			return nil, err
 		}
-		y, err := b.next()
-		if err != nil {
-			return 0, errors.Join(b.fail(err), a.fail(errors.New("stopped")))
+		for k, enc := range encs {
+			b, err := yuvFrames(ctx, enc, encAt[w], seconds, width, height)
+			if err != nil {
+				return nil, err
+			}
+			for f := range min(len(a), len(b)) {
+				for p := range 3 {
+					wd, ht, size := width, height, 32
+					if p > 0 {
+						wd, ht, size = width/2, height/2, 16
+					}
+					for _, bl := range flatBlocks(a[f][p], b[f][p], wd, ht, size) {
+						slots := []int{p}
+						if p == 0 {
+							slots = append(slots, 3+bl.band)
+						}
+						for _, at := range slots {
+							acc[k].s[at] += bl.src
+							acc[k].e[at] += bl.enc
+							if k == 0 {
+								blocks[at]++
+							}
+						}
+					}
+				}
+			}
 		}
-		if x == nil || y == nil {
-			break
+	}
+	out := make([][6]float64, len(encs))
+	for p := range 6 {
+		if blocks[p] < compareMinBlocks {
+			if p < 3 {
+				return nil, fmt.Errorf("plane %d: no flat blocks to compare", p)
+			}
+			continue // a band with too few blocks: 0, the luma's factor serves
 		}
-		ds, de, n := flatGrain(x, y, width, height)
-		s, e, blocks = s+ds, e+de, blocks+n
+		for k := range encs {
+			if acc[k].s[p] > 0 {
+				out[k][p] = acc[k].e[p] / acc[k].s[p]
+			}
+		}
 	}
-	if err := errors.Join(a.close(), b.close()); err != nil {
-		return 0, err
+	return out, nil
+}
+
+// calibrationAt are the starts of the windows measured in a scene, spread
+// evenly, and their length: calibrationSeconds, as many as fit (at most
+// calibrationWindows), or the whole of a shorter scene.
+func calibrationAt(s PassScene) ([]float64, float64) {
+	length := s.End - s.Start
+	if length <= calibrationSeconds {
+		return []float64{s.Start}, length
 	}
-	if blocks < compareMinBlocks || s == 0 {
-		return 0, errors.New("no flat blocks to compare")
+	n := min(calibrationWindows, int(length/calibrationSeconds))
+	var at []float64
+	for i := range n {
+		at = append(at, s.Start+(float64(i)+0.5)*length/float64(n)-calibrationSeconds/2)
 	}
-	return e / s, nil
+	return at, calibrationSeconds
 }
 
 // calibrateScene finds the plane factors of one scene: its chunk without
 // grain and with table (at its strength) written in, each plane against src
-// over the same frames (src from srcAt, the chunk from chunkAt).
-func calibrateScene(ctx context.Context, grav1synth, src, chunk, table string, srcAt, chunkAt float64) (planeFactors, error) {
-	f := planeFactors{1, 1, 1}
+// over the same frames.
+func calibrateScene(ctx context.Context, grav1synth, src, chunk, table string, s PassScene) (planeFactors, error) {
+	f := noChange
 	grained := strings.TrimSuffix(chunk, ".ivf") + ".calib.ivf"
 	defer os.Remove(grained)
 	if err := applyGrainTable(ctx, grav1synth, chunk, grained, table); err != nil {
 		return f, err
 	}
-	for plane := range 3 {
-		off, err := planeGrainRatio(ctx, src, srcAt, chunk, chunkAt, calibrationSeconds, plane)
-		if err != nil {
-			return f, fmt.Errorf("plane %d without grain: %w", plane, err)
-		}
-		on, err := planeGrainRatio(ctx, src, srcAt, grained, chunkAt, calibrationSeconds, plane)
-		if err != nil {
-			return f, fmt.Errorf("plane %d with grain: %w", plane, err)
-		}
-		f[plane] = math.Round(planeFactor(off, on)*100) / 100
+	srcAt, seconds := calibrationAt(s)
+	var encAt []float64
+	for _, t := range srcAt {
+		encAt = append(encAt, t-s.Start)
 	}
+	r, err := planeRatios(ctx, src, srcAt, []string{chunk, grained}, encAt, seconds)
+	if err != nil {
+		return f, err
+	}
+	round := func(v float64) float64 { return math.Round(v*100) / 100 }
+	luma := planeFactor(r[0][0], r[1][0])
+	for b := range f.Luma {
+		f.Luma[b] = round(luma)
+		if r[0][3+b] > 0 || r[1][3+b] > 0 {
+			f.Luma[b] = round(planeFactor(r[0][3+b], r[1][3+b]))
+		}
+	}
+	f.Cb, f.Cr = round(planeFactor(r[0][1], r[1][1])), round(planeFactor(r[0][2], r[1][2]))
 	return f, nil
 }
 
@@ -246,26 +344,21 @@ func CalibrateGrain(ctx context.Context, grav1synth, src, workDir string, scenes
 			return fmt.Errorf("grain calibration of scene %d: %w", s.ID, err)
 		}
 		sum := sha256.Sum256([]byte(tables[s.ID]))
-		made := string(marker) + " table " + hex.EncodeToString(sum[:8])
+		made := fmt.Sprintf("v%d %s table %s", calibrationVersion, marker, hex.EncodeToString(sum[:8]))
 		saved := filepath.Join(workDir, fmt.Sprintf("calib-%04d.json", s.ID))
 		var memo savedCalibration
-		f := planeFactors{1, 1, 1}
+		f := noChange
 		var note string
 		if readJSON(saved, &memo) && memo.Made == made {
 			f = memo.Factors
 		} else {
-			// the scene's clip window (phase 1 picked it as typical), else its start
-			at := s.ClipAt
-			if at < s.Start || at+calibrationSeconds > s.End {
-				at = s.Start
-			}
-			if s.End-at < calibrationSeconds {
+			if s.End-s.Start < 1 {
 				note = fmt.Sprintf("scene %d: too short to calibrate its grain, kept as tuned", s.ID)
-			} else if f, err = calibrateScene(ctx, grav1synth, src, chunk, tables[s.ID], at, at-s.Start); err != nil {
+			} else if f, err = calibrateScene(ctx, grav1synth, src, chunk, tables[s.ID], s); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				f = planeFactors{1, 1, 1}
+				f = noChange
 				note = fmt.Sprintf("scene %d: grain calibration failed (%v), kept as tuned", s.ID, err)
 			} else {
 				writeJSON(saved, savedCalibration{Made: made, Factors: f})
@@ -287,16 +380,17 @@ func CalibrateGrain(ctx context.Context, grav1synth, src, workDir string, scenes
 }
 
 // describeFactors says how the calibration moved the strengths: the median
-// and range of each plane's factor.
+// and range of each factor.
 func describeFactors(factors map[int]planeFactors) string {
 	if len(factors) == 0 {
 		return "grain calibration: no scene with grain"
 	}
+	names := []string{"luma dark", "luma mid", "luma bright", "Cb", "Cr"}
 	var parts []string
-	for plane, name := range []string{"luma", "Cb", "Cr"} {
+	for i, name := range names {
 		var v []float64
 		for _, f := range factors {
-			v = append(v, f[plane])
+			v = append(v, []float64{f.Luma[0], f.Luma[1], f.Luma[2], f.Cb, f.Cr}[i])
 		}
 		sort.Float64s(v)
 		parts = append(parts, fmt.Sprintf("%s x%.2f (x%.2f-x%.2f)", name, v[len(v)/2], v[0], v[len(v)-1]))
