@@ -1,7 +1,7 @@
 """By-eye pairs of a finished film against its raw, with the film grain applied (#123, #132).
 
 The final is decoded the way a player shows it: libdav1d with film grain synthesis
-on (its default). Each spot gives two PNGs: the full frames side by side
+on (its default). Both sides are converted to RGB as BT.709, limited range. Each spot gives two PNGs: the full frames side by side
 (raw | final, 1:1 pixels) and a 640x720 1:1 crop of each around the most detailed
 tile, also side by side. A third value per spot, the mean absolute difference of
 blurred thumbnails, shows the two frames are the same picture.
@@ -36,8 +36,11 @@ def frame(path, at, decoder=None):
     cmd = ['ffmpeg', '-nostdin', '-v', 'error']
     if decoder:
         cmd += ['-c:v', decoder]
+    # both sides through the same explicit conversion: BT.709, limited range
+    # (an untagged stream decodes as BT.601 by default: redder skin, #133)
     cmd += ['-ss', f'{at:.3f}', '-i', path, '-map', '0:v:0', '-frames:v', '1',
-            '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-']
+            '-vf', 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=bgr24',
+            '-f', 'rawvideo', '-']
     out = subprocess.run(cmd, capture_output=True, check=True).stdout
     return np.frombuffer(out, np.uint8).reshape(1080, 1920, 3)
 
