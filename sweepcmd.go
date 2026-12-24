@@ -44,8 +44,7 @@ func runSweep(args []string) error {
 	})
 	r := profile.SweepRunner{Score: score, WorkDir: dir + "/work"}
 	defer os.RemoveAll(r.WorkDir)
-	sw, err := r.AdaptiveSweep(ctx, 1, clips, profile.EncodeParams{Preset: 8},
-		[]float64{18, 22, 26, 30, 34, 38, 42, 46}, profile.DefaultMetrics, 10, 63)
+	sw, err := r.CurveSweep(ctx, 1, clips, profile.EncodeParams{Preset: 8}, profile.SweepCRFs)
 	if err != nil {
 		return err
 	}

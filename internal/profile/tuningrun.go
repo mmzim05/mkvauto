@@ -871,6 +871,9 @@ func RunFinal(ctx context.Context, src, dir, out string, fps float64, frames int
 // (VMAF, CAMBI, XPSNR, softness, detail loss) and ColorVideoVDP when python
 // has torch and pycvvdp (MKVAUTO_CVVDP_PYTHON, MKVAUTO_CVVDP_FRAMES). What
 // cannot be scored is said once through warn and left out of the fit.
+// Without a GPU, ColorVideoVDP takes most of the sweeps' time and hardly moves
+// the balanced and saver plans (replayed on 285 sweeps, #131; the quality plan
+// gets less exact), so it is scored there only when MKVAUTO_CVVDP_FRAMES is set.
 func NewScorer(ctx context.Context, warn func(msg string)) ScoreFunc {
 	var cv *CVVDP
 	c := CVVDP{}
@@ -881,7 +884,11 @@ func NewScorer(ctx context.Context, warn func(msg string)) ScoreFunc {
 		warn(fmt.Sprintf("ColorVideoVDP not scored: %v", err))
 	} else {
 		c.CPU = !c.hasGPU(ctx)
-		cv = &c
+		if c.CPU && os.Getenv("MKVAUTO_CVVDP_FRAMES") == "" {
+			warn("ColorVideoVDP not scored: no GPU (set MKVAUTO_CVVDP_FRAMES to score it on the CPU)")
+		} else {
+			cv = &c
+		}
 	}
 	missing := map[string]bool{}
 	var mu sync.Mutex
@@ -906,7 +913,6 @@ type RealOptions struct {
 	Denoise   DenoiseOptions
 	Preset    int               // SVT-AV1 preset of the sweeps and the final encode (default 8)
 	Extra     map[string]string // further SVT-AV1 settings (nil: DefaultEncoderExtra)
-	CRFs      []float64         // the coarse sweep's CRFs (default 18 to 46 in steps of 4)
 	Score     ScoreFunc         // nil: VMAFScore
 	Ask       func(ctx context.Context, plans []PresetPlan) (string, error)
 	Progress  func(step string)
@@ -931,9 +937,6 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 	}
 	if o.Extra == nil {
 		o.Extra = DefaultEncoderExtra
-	}
-	if len(o.CRFs) == 0 {
-		o.CRFs = []float64{18, 22, 26, 30, 34, 38, 42, 46}
 	}
 	if o.Score == nil {
 		o.Score = VMAFScore
@@ -1050,11 +1053,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		Sweep: func(ctx context.Context, group int, clips []string) (GroupSweep, error) {
 			r := SweepRunner{Score: o.Score, WorkDir: work(dir, fmt.Sprintf("sweep-%d", group))}
 			defer os.RemoveAll(r.WorkDir)
-			lo, hi := o.CRFs[0], o.CRFs[0]
-			for _, c := range o.CRFs {
-				lo, hi = min(lo, c), max(hi, c)
-			}
-			return r.AdaptiveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset, Extra: o.Extra}, o.CRFs, DefaultMetrics, lo, hi)
+			return r.CurveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset, Extra: o.Extra}, SweepCRFs)
 		},
 		Record: func(ctx context.Context, sc PassScene, c DenoiseChoice) (GrainRecord, error) {
 			src, chunk, fps, err := footage(ctx, sc)
@@ -1157,7 +1156,9 @@ func tuneStamp(o RealOptions) string {
 	}
 	// "grain ..." is what the grain pass before #123 had here; kept as it was,
 	// for the checkpoints made with it. The grain has its own version.
-	return fmt.Sprintf("v%d|preset %d %v|crfs %v|metrics %s|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain {L:true C:0 S:4}|%v",
-		tuneStampVersion, o.Preset, o.Extra, o.CRFs, metricNames, DefaultDetailKept, d.StepShare, d.FineSteps,
+	// "crfs ..." stays the list from before SweepCRFs: a finished sweep with
+	// more points is as good, and the denoise work does not depend on it.
+	return fmt.Sprintf("v%d|preset %d %v|crfs [18 22 26 30 34 38 42 46]|metrics %s|kept %g|step %g|fine %d|gain %g|excerpt %d|%s|grain {L:true C:0 S:4}|%v",
+		tuneStampVersion, o.Preset, o.Extra, metricNames, DefaultDetailKept, d.StepShare, d.FineSteps,
 		d.MinGain, d.ExcerptFrames, names, o.NoClips)
 }

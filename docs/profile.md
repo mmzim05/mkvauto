@@ -182,5 +182,7 @@ groups, then the grain pass's scenes, side by side. Stop and Delete cancel it (`
 `handbrake.tune_preset`: `balanced` (default), `quality`, `saver`, or `ask`: after tuning the page asks
 (`tune:preset`, `SubmitTunePreset`, the usual countdown; no answer takes balanced).
 
-The CRF sweep is two rounds (`SweepRunner.AdaptiveSweep`): eight coarse CRFs (18 to 46 by 4), then single steps
-around the CRF each preset picked, so no preset sits on the last point.
+The CRF sweep is five CRFs per group (`SweepCRFs`, `SweepRunner.CurveSweep`): replayed on 285 full sweeps of 13 to 15
+points, the balanced CRF stays within one step in 280 and two in the rest (#131). ColorVideoVDP is scored at three of them,
+and without a GPU not at all, unless `MKVAUTO_CVVDP_FRAMES` is set: it takes most of the time there and hardly moves the
+balanced and saver plans (the quality plan gets less exact).

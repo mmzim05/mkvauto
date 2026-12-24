@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,56 +174,6 @@ func TestSweepOnARealClip(t *testing.T) {
 	}
 }
 
-func TestAdaptiveSweepAddsPointsAroundEachPresetsCRFAndNoRepeats(t *testing.T) {
-	r := fakeRunner(t)
-	var seen []float64
-	enc := r.Encode
-	r.Encode = func(ctx context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
-		seen = append(seen, p.CRF)
-		return enc(ctx, clip, p, out)
-	}
-	// scores that bend so each preset has a knee inside the range
-	r.Score = func(_ context.Context, ref, dist string) (map[string]float64, error) {
-		st, _ := os.Stat(dist)
-		_ = st
-		return map[string]float64{"vmaf_mean": 90}, nil
-	}
-	// use the synthetic curve through a custom encoder instead: score by size
-	r.Encode = func(ctx context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
-		seen = append(seen, p.CRF)
-		return EncodeResult{Bytes: int64(1e6 * math.Exp(-0.1*(p.CRF-18))), Wall: time.Second, Seconds: 1},
-			os.WriteFile(out, []byte(g(p.CRF)), 0o644)
-	}
-	r.Score = func(_ context.Context, ref, dist string) (map[string]float64, error) {
-		b, _ := os.ReadFile(dist)
-		var crf float64
-		fmt.Sscan(string(b), &crf)
-		d := crf - 18
-		return map[string]float64{"vmaf_mean": 99 - 0.03*d*d}, nil
-	}
-	m := []Metric{{Name: "vmaf_mean", Weight: 1}}
-	sw, err := r.AdaptiveSweep(context.Background(), 1, []string{"a"}, EncodeParams{Preset: 6},
-		[]float64{18, 22, 26, 30, 34, 38, 42, 46}, m, 18, 46)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sw.Points) <= 8 {
-		t.Fatalf("no refinement points: %d", len(sw.Points))
-	}
-	count := map[float64]int{}
-	for _, c := range seen {
-		count[c]++
-		if count[c] > 1 {
-			t.Errorf("CRF %v encoded twice", c)
-		}
-	}
-	for i := 1; i < len(sw.Points); i++ {
-		if sw.Points[i].CRF <= sw.Points[i-1].CRF {
-			t.Fatal("points must be sorted by CRF")
-		}
-	}
-}
-
 func TestAStraightLineAgainstLnSizeStillGivesThreeDifferentPresetsInsideTheSweep(t *testing.T) {
 	// goodness = 20 + 3 ln(size): no bend in ln size (real sweeps look like this),
 	// a knee in size itself.
@@ -365,7 +316,7 @@ func TestNoPresetTakesAHigherCRFThanTheNextOne(t *testing.T) {
 	}
 }
 
-func TestAdaptiveSweepScoresCVVDPAtThreeCoarseCRFs(t *testing.T) {
+func TestCurveSweepScoresCVVDPAtThreeCRFs(t *testing.T) {
 	r := fakeRunner(t)
 	r.Encode = func(_ context.Context, clip string, p EncodeParams, out string) (EncodeResult, error) {
 		return EncodeResult{Bytes: int64(1e6 * math.Exp(-0.1*(p.CRF-18))), Wall: time.Second, Seconds: 1},
@@ -382,8 +333,7 @@ func TestAdaptiveSweepScoresCVVDPAtThreeCoarseCRFs(t *testing.T) {
 		}
 		return s, nil
 	}
-	sw, err := r.AdaptiveSweep(context.Background(), 1, []string{"a"}, EncodeParams{Preset: 6},
-		[]float64{18, 22, 26, 30, 34, 38, 42, 46}, DefaultMetrics, 18, 46)
+	sw, err := r.CurveSweep(context.Background(), 1, []string{"a"}, EncodeParams{Preset: 6}, SweepCRFs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +343,39 @@ func TestAdaptiveSweepScoresCVVDPAtThreeCoarseCRFs(t *testing.T) {
 			at = append(at, p.CRF)
 		}
 	}
-	if fmt.Sprint(at) != "[18 30 46]" || len(sw.Points) <= 8 {
+	if fmt.Sprint(at) != "[18 30 46]" || len(sw.Points) != len(SweepCRFs) {
 		t.Fatalf("cvvdp at %v of %d points", at, len(sw.Points))
+	}
+}
+
+// Fewer CRFs must still give the balanced CRF of the full sweeps the film was
+// approved with (#131).
+func TestSweepCRFsKeepTheApprovedFilmsBalancedCRF(t *testing.T) {
+	var ref TuningResult
+	referenceJSON(t, "tuning.json", &ref)
+	within := 0
+	for _, full := range ref.Sweeps {
+		few := GroupSweep{Group: full.Group}
+		for _, p := range full.Points {
+			if slices.Contains(SweepCRFs, p.CRF) {
+				few.Points = append(few.Points, p)
+			}
+		}
+		a, err1 := ChooseCRF(full, DefaultMetrics, 1, 0)
+		b, err2 := ChooseCRF(few, DefaultMetrics, 1, 0)
+		if err1 != nil || err2 != nil {
+			t.Fatal(err1, err2)
+		}
+		limit := DefaultMaxCRF["balanced"]
+		d := min(b.CRF, limit) - min(a.CRF, limit)
+		if d < -2 || d > 2 {
+			t.Errorf("group %d: CRF %d from %d points, %d from %d", full.Group, b.CRF, len(few.Points), a.CRF, len(full.Points))
+		}
+		if d >= -1 && d <= 1 {
+			within++
+		}
+	}
+	if within*100 < 98*len(ref.Sweeps) {
+		t.Errorf("%d of %d groups within one CRF step", within, len(ref.Sweeps))
 	}
 }

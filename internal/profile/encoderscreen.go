@@ -287,12 +287,17 @@ func skipCVVDP(ctx context.Context) context.Context {
 
 func cvvdpSkipped(ctx context.Context) bool { return ctx.Value(skipCVVDPKey{}) != nil }
 
-// sweepWithFewCVVDP is Sweep with ColorVideoVDP at the first, middle and last
-// CRF only. It costs many times all the other metrics together, and its curve
-// is a parabola, which three points give: replayed on Home Alone 2's 171
-// groups, the balanced and saver plans came out the same in every group and
-// the quality plan within one CRF step (#131).
-func (r SweepRunner) sweepWithFewCVVDP(ctx context.Context, group int, clips []string, base EncodeParams, crfs []float64) (GroupSweep, error) {
+// SweepCRFs are the CRFs a group is swept at. Each score's curve is a
+// parabola, so a few points give it: replayed on 285 full sweeps (13 to 15
+// points, single steps around each preset's CRF) of Home Alone 2 and
+// Moneyball, the balanced CRF stays within one step in 280 and two in the
+// rest, for under 1% more bytes (#131).
+var SweepCRFs = []float64{18, 26, 30, 38, 46}
+
+// CurveSweep is Sweep with ColorVideoVDP at the first, middle and last CRF
+// only: it costs far more than the other metrics, and three points give its
+// curve (#131).
+func (r SweepRunner) CurveSweep(ctx context.Context, group int, clips []string, base EncodeParams, crfs []float64) (GroupSweep, error) {
 	sw := GroupSweep{Group: group}
 	for i, crf := range crfs {
 		c := ctx
@@ -305,43 +310,5 @@ func (r SweepRunner) sweepWithFewCVVDP(ctx context.Context, group int, clips []s
 		}
 		sw.Points = append(sw.Points, one.Points...)
 	}
-	return sw, nil
-}
-
-// AdaptiveSweep is Sweep in two rounds: the coarse CRFs first, then single
-// steps around the CRF each preset picked from them (the knee and the points
-// either side of it), so no preset sits on the sweep's last point just for
-// lack of data. Points already measured are not encoded again. ColorVideoVDP
-// is scored at three of the coarse CRFs only (sweepWithFewCVVDP).
-func (r SweepRunner) AdaptiveSweep(ctx context.Context, group int, clips []string, base EncodeParams,
-	coarse []float64, metrics []Metric, minCRF, maxCRF float64) (GroupSweep, error) {
-	sw, err := r.sweepWithFewCVVDP(ctx, group, clips, base, coarse)
-	if err != nil {
-		return sw, err
-	}
-	have := map[float64]bool{}
-	for _, p := range sw.Points {
-		have[p.CRF] = true
-	}
-	var extra []float64
-	for _, ps := range PresetSlope {
-		c, err := ChooseCRF(sw, metrics, ps.Slope, int(minCRF))
-		if err != nil {
-			continue // no metric fits: the plan says so later
-		}
-		for d := -1.0; d <= 1; d++ {
-			x := float64(c.CRF) + d
-			if x >= minCRF && x <= maxCRF && !have[x] {
-				have[x] = true
-				extra = append(extra, x)
-			}
-		}
-	}
-	more, err := r.Sweep(skipCVVDP(ctx), group, clips, base, extra)
-	if err != nil {
-		return sw, err
-	}
-	sw.Points = append(sw.Points, more.Points...)
-	sort.Slice(sw.Points, func(i, j int) bool { return sw.Points[i].CRF < sw.Points[j].CRF })
 	return sw, nil
 }
