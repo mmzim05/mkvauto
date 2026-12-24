@@ -174,8 +174,8 @@ func TestTuningRunEndToEndOnARealFilm(t *testing.T) {
 		Meter:     PythonMeter{Python: os.Getenv("MKVAUTO_TEST_PYTHON")},
 		Denoise:   DenoiseOptions{StepShare: 0.25, FineSteps: 2},
 		Denoisers: []Denoiser{DefaultDenoisers[0], FFTDenoiser}, // hqdn3d and fftdnoiz: nlmeans is too slow for a test
-		
-		Progress:  func(s string) { t.Log("step:", s) }})
+
+		Progress: func(s string) { t.Log("step:", s) }})
 	res, err := RunTuning(ctx, dir, TuneSettings{Preset: "balanced", Title: "End to end", ReportDir: filepath.Join(dir, "reports"), SweepClips: 1}, deps)
 	if err != nil {
 		t.Fatal(err)
