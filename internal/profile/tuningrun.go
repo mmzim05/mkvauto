@@ -920,6 +920,10 @@ func NewScorer(ctx context.Context, warn func(msg string)) ScoreFunc {
 
 // RealOptions are the settings of the real steps (NewTuneDeps).
 type RealOptions struct {
+	// Src is the film. "" works without it, from a folder whose scene pass
+	// is saved (scenes, groups and clips): each scene's grain is then
+	// measured on its clip instead of on the film, so the grain tables differ
+	// from the film's. For the reference check (reference_test.go).
 	Src       string
 	Meter     NoiseMeter // nil: PythonMeter{}
 	Denoise   DenoiseOptions
@@ -982,9 +986,19 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		fps, _, err := TuneFilm(context.Background(), o.Src)
 		return fps, err
 	})
-	chunkOf := func(sc PassScene, fps float64) Chunk {
+	// footage is where a scene's grain is measured: its stretch of the film,
+	// or its clip when there is no film.
+	footage := func(ctx context.Context, sc PassScene) (src string, chunk Chunk, fps float64, err error) {
+		if o.Src == "" {
+			clip := filepath.Join(dir, sc.Clip)
+			fps, frames, err := TuneFilm(ctx, clip)
+			return clip, Chunk{Scene: sc.ID, Frames: frames}, fps, err
+		}
+		if fps, err = film(); err != nil {
+			return "", Chunk{}, 0, err
+		}
 		first := int(math.Round(sc.Start * fps))
-		return Chunk{Scene: sc.ID, First: first, Frames: int(math.Round(sc.End*fps)) - first}
+		return o.Src, Chunk{Scene: sc.ID, First: first, Frames: int(math.Round(sc.End*fps)) - first}, fps, nil
 	}
 	// filterOf is a choice's filter. A folder tuned where the GPU was (#123:
 	// gandalf) goes on elsewhere with the CPU nlmeans for the Vulkan one, as the
@@ -1013,6 +1027,9 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 		Ask:      o.Ask,
 		Scenes: func(ctx context.Context, d string) (*ScenePass, error) {
 			dir = d
+			if o.Src == "" {
+				return savedPass(d)
+			}
 			return PassScenes(ctx, o.Src, d, ScenePassOptions{NoClips: o.NoClips})
 		},
 		Denoise: func(ctx context.Context, clip string) (DenoiseChoice, error) {
@@ -1063,7 +1080,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			return r.AdaptiveSweep(ctx, group, clips, EncodeParams{Preset: o.Preset, Extra: o.Extra}, o.CRFs, DefaultMetrics, lo, hi)
 		},
 		Record: func(ctx context.Context, sc PassScene, c DenoiseChoice) (GrainRecord, error) {
-			fps, err := film()
+			src, chunk, fps, err := footage(ctx, sc)
 			if err != nil {
 				return GrainRecord{}, err
 			}
@@ -1071,10 +1088,10 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 			if err != nil {
 				return GrainRecord{}, err
 			}
-			return RecordGrain(ctx, o.Src, chunkOf(sc, fps), fps, filter)
+			return RecordGrain(ctx, src, chunk, fps, filter)
 		},
 		Grain: func(ctx context.Context, sc PassScene, c DenoiseChoice, rec GrainRecord, crf int) (SceneGrain, error) {
-			fps, err := film()
+			src, _, fps, err := footage(ctx, sc)
 			if err != nil {
 				return SceneGrain{}, err
 			}
@@ -1087,7 +1104,7 @@ func NewTuneDeps(o RealOptions) TuneDeps {
 				return SceneGrain{}, err
 			}
 			defer os.RemoveAll(tmp)
-			return MissingGrain(ctx, rec, GrainSample{Src: o.Src, FPS: fps, Filter: filter, CRF: crf,
+			return MissingGrain(ctx, rec, GrainSample{Src: src, FPS: fps, Filter: filter, CRF: crf,
 				Encode: SvtAv1App("", o.Preset, o.Extra), WorkDir: tmp})
 		},
 	}

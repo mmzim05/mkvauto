@@ -1,0 +1,30 @@
+{
+ "film": "Home Alone 2: Lost in New York (1992), Blu-ray",
+ "approved": "2026-12-23, by the owner after watching the film (#135)",
+ "commit": "44c29fb2",
+ "raw": {
+  "sha256": "d3741cee51d8d9b916df433758af6e63d9d6c6a2fde55d11b67a63552cc1ced6",
+  "bytes": 22129087506
+ },
+ "final": {
+  "sha256": "72df5f75e67707c8529c7ced5f100c368d995ea48acd6104f4f120e8da7518c8",
+  "bytes": 11734484042,
+  "video_frames": 172661
+ },
+ "duration": 7201.402,
+ "preset": "balanced",
+ "encoder": "SvtAv1EncApp --preset 8 --film-grain 0 --input-depth 10 --tune 0 --enable-tf 2 --enable-qm 1 --qm-min 4, CRF per scene",
+ "grain_share": 0.84,
+ "film_grain_table_sha256": "6b0f9593d6acd11346154b6d503e0f44c2241ae3418f815534e39110a0f631ac",
+ "scene_features_sha256": "77485fc8fbffee47909a1eb65670ea52940945edeea47a7ed3716d2877724d6d",
+ "end_check": [
+  {"at": 1440, "cvvdp": 8.4066, "vmaf_mean": 85.940, "vmaf_low": 81.403, "xpsnr": 37.189, "cambi": 0.000226, "detail_loss": 0.0611, "softness": 0.0718, "grain_share": 0.81},
+  {"at": 3601, "cvvdp": 9.0838, "vmaf_mean": 92.793, "vmaf_low": 89.376, "xpsnr": 37.548, "cambi": 0.000164, "detail_loss": 0.0101, "softness": 0.0232, "grain_share": 0.95},
+  {"at": 5761, "cvvdp": 8.7778, "vmaf_mean": 89.732, "vmaf_low": 76.677, "xpsnr": 37.052, "cambi": 0.000155, "detail_loss": 0.0302, "softness": 0, "grain_share": 0.90}
+ ],
+ "how": [
+  "scenes, denoise choices and CRF sweeps: 2026-12-21 and 22 on gandalf (GPU: nlmeans_vulkan and ColorVideoVDP at every CRF), builds before b718e21",
+  "grain and final encode: 2026-12-23 on shire (CPU), build of 44c29fb: mkvauto tune -stage grain -jobs 4, then -stage final -final-jobs 3",
+  "the scenes with nlmeans_vulkan were encoded with the CPU nlmeans (p=5, r=7) at the same setting, as RunFinal does without a GPU"
+ ]
+}

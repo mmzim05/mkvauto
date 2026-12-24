@@ -178,6 +178,16 @@ func loadPass(dir string, duration float64, opt ScenePassOptions) *ScenePass {
 	return &pass
 }
 
+// savedPass is the scene pass saved in dir, for work without the film.
+func savedPass(dir string) (*ScenePass, error) {
+	pass := loadPass(dir, 0, ScenePassOptions{})
+	if pass == nil {
+		return nil, fmt.Errorf("%s: no whole scene pass (scenes.json, groups.json and every clip), and no film to make it from", dir)
+	}
+	pass.Duration = pass.Scenes[len(pass.Scenes)-1].End
+	return pass, nil
+}
+
 func writePassFiles(dir string, pass *ScenePass) error {
 	for name, v := range map[string]any{"scenes.json": pass.Scenes, "groups.json": pass.Groups} {
 		data, err := json.MarshalIndent(v, "", " ")

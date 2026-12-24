@@ -149,6 +149,14 @@ heavy steps as `TuneDeps` (the real ones come from `NewTuneDeps`; tests use fake
 `RunFinal` then encodes the chosen preset: chunks with the scene filters piped into SvtAv1EncApp, joined, the film
 grain written in, and `EndToEndCheck` on chosen stretches.
 
+### Checking a changed tuner against an approved film (#138)
+
+`internal/profile/testdata/reference-ha2/` records the approved Home Alone 2 result, and `reference_test.go` checks that a changed
+tuner still picks the same. Two parts run with every `go test`: the presets' CRFs from the saved sweeps and the film's grain table.
+Two need files that are not in the repo, and no film: the scene cuts and groups from saved scene features (seconds), and the denoise,
+sweeps, grain and encode of 22 scenes from their lossless clips (about an hour). Run all four before merging a change to how the
+tuner chooses; the folder's README says how.
+
 ### The tuned pipeline in the app (#128)
 
 Every film is queued as `QueueItem.Tuned` (`useTuned`, `internal/app/tuned.go`: true unless `no_local_encode`).
