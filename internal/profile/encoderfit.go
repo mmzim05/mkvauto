@@ -269,7 +269,8 @@ type GroupChoice struct {
 
 // ChooseCRF combines each metric's point at the preset's slope factor into
 // one CRF by weight, then lowers it a step at a time while a floor is
-// broken. minCRF is the lowest it may go.
+// broken. It never goes below minCRF or the sweep's lowest CRF: nothing was
+// measured there, so the fit cannot say that a lower CRF scores better.
 func ChooseCRF(sweep GroupSweep, metrics []Metric, slope float64, minCRF int) (GroupChoice, error) {
 	choice := GroupChoice{Group: sweep.Group, PerCRF: map[string]float64{}}
 	curves := map[string]metricCurve{}
@@ -302,6 +303,7 @@ func ChooseCRF(sweep GroupSweep, metrics []Metric, slope float64, minCRF int) (G
 				best = p
 			}
 		}
+		minCRF = max(minCRF, int(math.Ceil(best.CRF)))
 		for _, m := range metrics {
 			v, ok := best.Scores[m.Name]
 			if _, fitted := curves[m.Name]; !ok || !fitted || !m.HasFloor {
@@ -313,7 +315,7 @@ func ChooseCRF(sweep GroupSweep, metrics []Metric, slope float64, minCRF int) (G
 			}
 		}
 	}
-	broken := func(crf int) string {
+	broken := func(crf int) (name, why string) {
 		for _, m := range metrics {
 			k, ok := curves[m.Name]
 			if !ok || !m.HasFloor || unreachable[m.Name] {
@@ -321,23 +323,31 @@ func ChooseCRF(sweep GroupSweep, metrics []Metric, slope float64, minCRF int) (G
 			}
 			score := k.flip * k.g(k.xOfCRF(float64(crf)))
 			if (!m.LowerBetter && score < m.Floor) || (m.LowerBetter && score > m.Floor) {
-				return fmt.Sprintf("%s %.3g against its floor %.3g", m.Name, score, m.Floor)
+				return m.Name, fmt.Sprintf("%s %.3g against its floor %.3g", m.Name, score, m.Floor)
 			}
 		}
-		return ""
+		return "", ""
 	}
-	for crf > minCRF {
-		why := broken(crf)
-		if why == "" {
+	// The best point can meet a floor that the fitted line misses at every
+	// CRF (Moneyball: VMAF 91.04 measured at CRF 18, 90.8 on the line, #139).
+	// Such a floor is left out too, and the CRF is lifted again without it.
+	free, before := crf, len(choice.Reasons)
+	for {
+		name, why := broken(crf)
+		if name == "" {
 			break
 		}
-		choice.Reasons = append(choice.Reasons, fmt.Sprintf("CRF %d lifted: %s", crf, why))
-		crf--
-		choice.Lifted++
+		if crf > minCRF {
+			choice.Reasons = append(choice.Reasons, fmt.Sprintf("CRF %d lifted: %s", crf, why))
+			crf--
+			continue
+		}
+		unreachable[name] = true
+		choice.Reasons = append(choice.Reasons[:before], fmt.Sprintf("floor left out: %s even at CRF %d", why, crf))
+		before++
+		crf = free
 	}
-	if why := broken(crf); why != "" {
-		choice.Reasons = append(choice.Reasons, fmt.Sprintf("WARNING: CRF %d still breaks a floor: %s", crf, why))
-	}
+	choice.Lifted = free - crf
 	choice.CRF = crf
 	return choice, nil
 }
@@ -387,7 +397,7 @@ type PresetPlan struct {
 // PlanOptions are the settings of PlanPresets.
 type PlanOptions struct {
 	Metrics []Metric // nil: DefaultMetrics
-	MinCRF  int      // default 10
+	MinCRF  int      // never below the group's lowest swept CRF, which is the default
 	// MaxCRF caps the CRF per preset name (nil: DefaultMaxCRF; an empty map
 	// caps nothing). No metric tells the smoothing the eye sees on clean
 	// faces from what it does not (#123), so the cap is a plain guard.
@@ -408,9 +418,6 @@ func PlanPresets(scenes []PassScene, sweeps []GroupSweep, opt PlanOptions) ([]Pr
 	}
 	if opt.MaxCRF == nil {
 		opt.MaxCRF = DefaultMaxCRF
-	}
-	if opt.MinCRF == 0 {
-		opt.MinCRF = 10
 	}
 	if opt.Ideal == 0 {
 		opt.Ideal = 6 * time.Hour

@@ -63,7 +63,7 @@ func runSweep(args []string) error {
 		fmt.Println()
 	}
 	for _, ps := range profile.PresetSlope {
-		if ch, err := profile.ChooseCRF(sw, profile.DefaultMetrics, ps.Slope, 10); err == nil {
+		if ch, err := profile.ChooseCRF(sw, profile.DefaultMetrics, ps.Slope, 0); err == nil {
 			fmt.Printf("%s: CRF %d (per metric %v)\n", ps.Name, ch.CRF, ch.PerCRF)
 			for _, why := range ch.Reasons {
 				fmt.Println("   ", why)

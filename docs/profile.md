@@ -49,7 +49,9 @@ parameter names as SvtAv1EncApp, `EncodeParams.Extra`); `VMAFScore` gives VMAF m
   ln(bytes per second); the knee is the point farthest above the chord between the ends, both axes scaled to 0..1.
 - **Presets** (`PresetSlope`): the point where the slope is 0.5 (quality), 1 (balanced, the knee) or 2 (saver) times
   the knee's slope. Each metric gives a CRF; they are averaged by weight (`DefaultMetrics`: ColorVideoVDP and
-  detail 3, VMAF mean, 1% low and CAMBI 2, XPSNR and softness 1). A broken floor lowers the CRF a step at a time.
+  detail 3, VMAF mean, 1% low and CAMBI 2, XPSNR and softness 1). A broken floor lowers the CRF a step at a time,
+  never below the lowest CRF swept (18): nothing is measured there. A floor that CRF 18 misses, or that the
+  fitted line misses all the way down to it, is left out for the group (#139).
 - **Clamp** (`ClampSteps`): neighbouring scenes differ by at most `MaxStep` CRF; only ever lowers a CRF.
 - **Plan** (`PlanPresets`): size and encoder time of the whole film per preset from the sweeps; a warning (not a
   limit) when the time is over `Ideal` (default 6 h).

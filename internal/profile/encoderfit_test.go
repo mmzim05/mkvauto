@@ -271,6 +271,43 @@ func TestAFloorTheBestPointMissesIsLeftOut(t *testing.T) {
 	}
 }
 
+func TestAFloorOnlyTheMeasuredBestPointMeetsIsLeftOut(t *testing.T) {
+	// Moneyball group 4003 (#139): VMAF 91.04 measured at CRF 18, 90.8 on the
+	// fitted line, which stays flat below CRF 18: the CRF went down to 10.
+	var pts []SweepPoint
+	for _, p := range [][3]float64{{18, 12433, 91.04}, {19, 11230, 90.70}, {22, 8381, 89.62}, {26, 4800, 87.92},
+		{30, 2570, 86.31}, {34, 1329, 84.59}, {38, 850, 83.06}, {42, 618, 81.67}, {46, 457, 79.91}} {
+		pts = append(pts, SweepPoint{CRF: p[0], BytesPerSecond: p[1] * 125, Scores: map[string]float64{"vmaf_mean": p[2]}})
+	}
+	metrics := []Metric{{Name: "vmaf_mean", Weight: 2, Floor: 91, HasFloor: true}}
+	c, err := ChooseCRF(GroupSweep{Group: 1, Points: pts}, metrics, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CRF <= 20 || c.Lifted != 0 {
+		t.Errorf("CRF %d lifted %d: %v", c.CRF, c.Lifted, c.Reasons)
+	}
+}
+
+func TestTheCRFNeverGoesBelowTheSweep(t *testing.T) {
+	sw := syntheticSweep(1, 1)
+	lowest := sw.Points[0].CRF
+	for _, p := range sw.Points {
+		lowest = math.Min(lowest, p.CRF)
+	}
+	for floor := 80.0; floor < 100; floor += 0.1 {
+		strict := append([]Metric(nil), DefaultMetrics...)
+		strict[2].Floor = floor
+		c, err := ChooseCRF(sw, strict, 1, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if float64(c.CRF) < lowest {
+			t.Fatalf("floor %.1f: CRF %d, the sweep starts at %g", floor, c.CRF, lowest)
+		}
+	}
+}
+
 func TestFloorsFromReplacesTheFloorsOfTheNamedMetrics(t *testing.T) {
 	m, err := FloorsFrom("cvvdp=8.5, vmaf_mean=88")
 	if err != nil {
