@@ -85,7 +85,7 @@ func (a *App) encodeTuned(ctx context.Context, item *encode.QueueItem,
 	}
 	// Tuning is the first 35% of the bar, the final encode the rest.
 	lastDone := 0.0
-	phase := map[string]float64{"Scenes": 0, "Denoise": 0.05, "Encoder sweeps": 0.15, "Presets": 0.28, "Grain": 0.29, "Report": 0.34}
+	phase := map[string]float64{"Scenes": 0, "Groups": 0.05, "Presets": 0.28, "Grain": 0.29, "Report": 0.34}
 	res, err := profile.LoadTuning(dir)
 	if err != nil {
 		set := profile.TuneSettings{Preset: cfg.HandBrake.TunePreset, ReportDir: filepath.Dir(item.DestPath), Title: title}

@@ -142,7 +142,9 @@ heavy steps as `TuneDeps` (the real ones come from `NewTuneDeps`; tests use fake
 1. scenes and groups (`PassScenes`);
 2. denoise search on each group's leader, then the members checked; a member that fails leaves the group and is tuned
    alone (a note says so); the denoised clips are written to `denoised/`, each scene's grain is recorded;
-3. CRF sweep per group on the first `SweepClips` (3) denoised clips;
+3. CRF sweep per group on the first `SweepClips` (3) denoised clips. Steps 2 and 3 go group by group (`denoiseGroup`,
+   `tunedGroup.finish`): a job takes a group from its search to its sweep, so with several jobs one group's denoise on
+   the GPU overlaps with another's sweep on the CPU (#131). The result does not depend on which group finishes first;
 4. three presets planned; the preset is `TuneSettings.Preset` ("quality", "balanced", "saver") or, for "" or "ask",
    `Deps.Ask`; asking with nobody to ask is an error, never a silent pick;
 5. the grain each scene's encode lacks, tables joined into the film's table;
@@ -175,7 +177,7 @@ grain (`ckpt-<stamp>/`); a restart or `mkvauto tune` on the same folder skips th
 running (SIGINT/SIGTERM drop it cleanly). The stamp (`TuneDeps.Stamp`, `tuneStamp`) covers the settings, the algorithm
 version (`tuneStampVersion`) and the denoise choices, so a changed setting redoes the units instead of mixing
 results; chunk markers hold the CRF, filter and frames of the chunk. `mkvauto tune -jobs N` (default cores/6) runs
-groups or scenes side by side in every phase. Stop and Delete cancel it (`ErrKilled`); Pause does nothing to it. The PDF report lands in the movie's folder.
+groups, then the grain pass's scenes, side by side. Stop and Delete cancel it (`ErrKilled`); Pause does nothing to it. The PDF report lands in the movie's folder.
 
 `handbrake.tune_preset`: `balanced` (default), `quality`, `saver`, or `ask`: after tuning the page asks
 (`tune:preset`, `SubmitTunePreset`, the usual countdown; no answer takes balanced).

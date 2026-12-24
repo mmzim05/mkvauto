@@ -53,7 +53,7 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	deps.Ask = func(_ context.Context, plans []PresetPlan) (string, error) { asked.Add(1); return "saver", nil }
 	var steps []string
 	deps.Progress = func(s string) {
-		if !strings.Contains(s, " group ") && !strings.HasPrefix(s, "Denoised clips") && !strings.HasPrefix(s, "Grain of") { // the progress lines inside a step
+		if !strings.Contains(s, " group ") && !strings.HasPrefix(s, "Grain of") { // the progress lines inside a step
 			steps = append(steps, s)
 		}
 	}
@@ -87,7 +87,7 @@ func TestRunTuningRunsAllPhasesPlansPresetsAndSavesTheResult(t *testing.T) {
 	if err := json.Unmarshal(b, &saved); err != nil || saved.Chosen != "saver" || len(saved.Decisions) != 5 {
 		t.Errorf("saved result: %v %+v", err, saved.Chosen)
 	}
-	if strings.Join(steps, ",") != "Scenes,Denoise,Grain records,Encoder sweeps,Presets,Grain,Report" {
+	if strings.Join(steps, ",") != "Scenes,Groups,Presets,Grain,Report" {
 		t.Errorf("steps %v", steps)
 	}
 }
@@ -218,6 +218,44 @@ func TestAMetricNobodyScoredIsOneWarningNotOneNotePerGroupAndPreset(t *testing.T
 	}
 	if n != 1 {
 		t.Fatalf("%d notes name xpsnr: %v", n, res.Notes)
+	}
+}
+
+// A group is swept while another is still being denoised, and the result does
+// not depend on which group finishes first.
+func TestGroupsGoFromDenoiseToSweepOnTheirOwnAndKeepTheirOrder(t *testing.T) {
+	set := TuneSettings{Preset: "balanced", Jobs: 2}
+	want, err := RunTuning(context.Background(), t.TempDir(), TuneSettings{Preset: "balanced"}, fakeDeps(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := fakeDeps(0)
+	swept := make(chan struct{})
+	var once sync.Once
+	dn, sw := deps.Denoise, deps.Sweep
+	deps.Denoise = func(ctx context.Context, clip string) (DenoiseChoice, error) {
+		if strings.HasSuffix(clip, "scene-1.mkv") { // group 1 waits for group 2's sweep
+			select {
+			case <-swept:
+			case <-time.After(10 * time.Second):
+				t.Error("no group was swept while group 1 was being denoised")
+			}
+		}
+		return dn(ctx, clip)
+	}
+	deps.Sweep = func(ctx context.Context, group int, clips []string) (GroupSweep, error) {
+		once.Do(func() { close(swept) })
+		return sw(ctx, group, clips)
+	}
+	got, err := RunTuning(context.Background(), t.TempDir(), set, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Made = want.Made
+	a, _ := json.Marshal(want)
+	b, _ := json.Marshal(got)
+	if string(a) != string(b) {
+		t.Errorf("the result depends on the order the groups finish in:\n%s\n%s", a, b)
 	}
 }
 
