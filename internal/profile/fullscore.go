@@ -115,6 +115,22 @@ func FullScore(cv *CVVDP, onError func(metric string, err error)) ScoreFunc {
 			onError(m, err)
 		}
 	}
+	var refEdges sync.Map // a sweep scores every CRF against the same clip: measure it once
+	edgesOfRef := func(ctx context.Context, ref string) (float64, error) {
+		st, err := os.Stat(ref)
+		if err != nil {
+			return 0, err
+		}
+		key := fmt.Sprint(ref, st.Size(), st.ModTime().UnixNano())
+		if v, ok := refEdges.Load(key); ok {
+			return v.(float64), nil
+		}
+		v, err := edgeEnergy(ctx, ref)
+		if err == nil {
+			refEdges.Store(key, v)
+		}
+		return v, err
+	}
 	return func(ctx context.Context, ref, dist string) (map[string]float64, error) {
 		t := time.Now()
 		lap := func(name string, scores map[string]float64) { // "t_<metric>": seconds it took, for the time budget
@@ -138,7 +154,7 @@ func FullScore(cv *CVVDP, onError func(metric string, err error)) ScoreFunc {
 			fail("detail_loss", err)
 		}
 		lap("detail_loss", scores)
-		src, e1 := edgeEnergy(ctx, ref)
+		src, e1 := edgesOfRef(ctx, ref)
 		enc, e2 := edgeEnergy(ctx, dist)
 		if e1 == nil && e2 == nil {
 			scores["softness"] = softness(src, enc)
