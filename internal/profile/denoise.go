@@ -181,7 +181,10 @@ func g(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 // and Taken. PROVISIONAL: three points on two films; the search measures
 // every variant it makes, so the map only chooses where to look.
 var DefaultDenoisers = []Denoiser{
-	{Name: "hqdn3d", Max: 16,
+	// Above 5 the temporal part smears colours on fast motion (a teal shirt in a
+	// Moneyball crowd went dark green at 16), and the checks do not see it: they
+	// read brightness only, where the motion estimate is trusted (#141).
+	{Name: "hqdn3d", Max: 5,
 		Filter: func(s float64) string { return fmt.Sprintf("hqdn3d=%s:%s:%s:%s", g(s), g(0.75*s), g(1.5*s), g(1.5*s)) },
 		Map:    StrengthMap{{0, 0}, {1.5, 0.04}, {2, 0.10}, {3, 0.23}, {4, 0.36}, {5, 0.48}, {6, 0.57}, {8, 0.66}, {10, 0.73}, {12, 0.79}, {16, 0.85}}},
 	{Name: "nlmeans", Min: 1, Max: 8,

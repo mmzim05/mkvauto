@@ -415,3 +415,10 @@ func TestASoftwareVulkanDeviceIsNoGPU(t *testing.T) {
 		t.Errorf("failed run: ok %v, why %q", ok, why)
 	}
 }
+
+// Stronger hqdn3d smears colours on fast motion, which no check sees (#141).
+func TestHqdn3dStaysBelowTheStrengthThatSmearsColour(t *testing.T) {
+	if got, want := DefaultDenoisers[0].FilterAt(1), "hqdn3d=5:3.75:7.5:7.5"; got != want {
+		t.Errorf("the strongest hqdn3d is %s, want %s", got, want)
+	}
+}
