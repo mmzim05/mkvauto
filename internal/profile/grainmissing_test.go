@@ -169,6 +169,29 @@ func TestAnEncodeThatKeptAllTheGrainGetsNone(t *testing.T) {
 	}
 }
 
+// A nearly black Moneyball scene had two bins at level 25 (24.5 and 25.5 in 8
+// bit), and grav1synth refused the table (#140). The ends can meet a bin too.
+func TestTheTablesBrightnessLevelsAlwaysRise(t *testing.T) {
+	var raw [3]planeGrain
+	var planes [3]planeTable
+	raw[0].Level = [grainBins]float64{98.1024, 101.9332}
+	raw[0].Blocks = [grainBins]int{100, 300}
+	planes[0].std = [grainBins]float64{4, 8}
+	raw[1].Level = [grainBins]float64{1, 1021}
+	raw[1].Blocks = [grainBins]int{100, 100}
+	planes[1].std = [grainBins]float64{4, 4}
+	for p := range planes {
+		planes[p].gain = 1
+	}
+	tbl := grainTable(&planes, &raw)
+	// by blocks: (4*100 + 8*300) / 400 = 7, of 128, times 2^11
+	for _, want := range []string{"sY 3 0 112 25 112 255 112\n", "sCb 2 0 64 255 64\n"} {
+		if !strings.Contains(tbl, want) {
+			t.Errorf("want %q in\n%s", want, tbl)
+		}
+	}
+}
+
 func TestGrainPiecesSpreadOverALongSceneAndStayInsideIt(t *testing.T) {
 	for _, c := range []struct{ frames, pieces int }{{5, 1}, {40, 1}, {96, 1}, {240, 2}, {1073, 6}, {9000, 6}} {
 		got := grainPieces(Chunk{First: 1000, Frames: c.frames})

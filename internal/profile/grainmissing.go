@@ -693,7 +693,10 @@ func grainTable(planes *[3]planeTable, raw *[3]planeGrain) string {
 	// A strength s adds grain of 128 (the noise's deviation in 10 bit) times
 	// the filter's gain times s, over 2^shift. A finer shift when a strong
 	// grain needs more than the largest strength, 255.
-	type point struct{ level, strength float64 }
+	type point struct {
+		level, strength float64
+		blocks          int
+	}
 	var pts [3][]point
 	most := 0.0
 	for p := range planes {
@@ -702,8 +705,17 @@ func grainTable(planes *[3]planeTable, raw *[3]planeGrain) string {
 				continue // too few blocks to say: the curve runs on between its neighbours
 			}
 			s := std / (128 * planes[p].gain)
-			pts[p] = append(pts[p], point{raw[p].Level[k] / 4, s})
 			most = max(most, s)
+			at, n := math.Round(raw[p].Level[k]/4), raw[p].Blocks[k]
+			// Two bins of a dark scene can round to one level, and AV1 wants
+			// rising ones: they become one point, by their blocks.
+			if i := len(pts[p]) - 1; i >= 0 && pts[p][i].level == at {
+				q := &pts[p][i]
+				q.strength = (q.strength*float64(q.blocks) + s*float64(n)) / float64(q.blocks+n)
+				q.blocks += n
+				continue
+			}
+			pts[p] = append(pts[p], point{at, s, n})
 		}
 	}
 	if most == 0 {
@@ -718,17 +730,17 @@ func grainTable(planes *[3]planeTable, raw *[3]planeGrain) string {
 	for p, name := range [3]string{"sY", "sCb", "sCr"} {
 		list := pts[p]
 		if len(list) == 0 {
-			list = []point{{0, 0}, {255, 0}}
+			list = []point{{level: 0}, {level: 255}}
 		}
 		if list[0].level > 0 {
-			list = append([]point{{0, list[0].strength}}, list...)
+			list = append([]point{{level: 0, strength: list[0].strength}}, list...)
 		}
 		if last := list[len(list)-1]; last.level < 255 {
-			list = append(list, point{255, last.strength})
+			list = append(list, point{level: 255, strength: last.strength})
 		}
 		fmt.Fprintf(&b, "\t%s %d", name, len(list))
 		for _, q := range list {
-			fmt.Fprintf(&b, " %d %d", int(math.Round(q.level)), int(min(255, math.Round(q.strength*math.Pow(2, float64(shift))))))
+			fmt.Fprintf(&b, " %d %d", int(q.level), int(min(255, math.Round(q.strength*math.Pow(2, float64(shift))))))
 		}
 		b.WriteString("\n")
 	}
