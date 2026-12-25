@@ -32,12 +32,17 @@ itself, made with many threads, cannot be made again bit for bit; its choices ca
 Scene 389 (group 123, nothing to denoise, VMAF 99.97 at every CRF) gets a lower CRF from the clips than the film's 28: its
 banding score jumps at another CRF in each encode, and the choice follows the jump.
 
+`clips-cpu.json` was remade on 2026-12-24 for the sweep of five CRFs (#131), which the owner approved on four clips: the balanced
+CRF is the same in all 22 scenes, the quality CRF moved by one in some and the saver CRF in one. `clips-gpu.json` is still of the
+older, fuller sweep: remake it on a machine with a GPU before relying on it. The check scores ColorVideoVDP
+(`MKVAUTO_CVVDP_FRAMES=24`), which the tuner itself leaves out on a machine without a GPU.
+
 The approved choices were made on gandalf's GPU, so `clips-cpu.json` is not the film's choices. The test's log tells how many
 scenes match the film.
 
 ## Running it
 
-On shire, from `internal/profile` (`dev` is described in its README; about 55 min on shire and on gandalf):
+On shire, from `internal/profile` (`dev` is described in its README; about 50 min on shire with 4 cores):
 
 ```
 R=/home/mmzim/Dev/github/mkvauto/dev/runs/ha2/reference

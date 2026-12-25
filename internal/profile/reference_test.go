@@ -233,8 +233,8 @@ type clipScene struct {
 	Kept     float64        `json:"grain_kept"`
 	Table    string         `json:"grain_table"`
 	// Bytes and SHA256 are of the clip's encode's video packets, grain
-	// table in; VMAF is the group's score at the balanced CRF, 0 when the
-	// sweep did not try that CRF.
+	// table in; VMAF is the group's score at the balanced CRF, between
+	// two swept CRFs in proportion.
 	Bytes  int64   `json:"bytes"`
 	SHA256 string  `json:"sha256"`
 	VMAF   float64 `json:"vmaf_mean"`
@@ -317,11 +317,10 @@ func TestReferenceClips(t *testing.T) {
 		t.Fatal("a metric is missing: the choices would not be the tuner's")
 	}
 	got := clipReference{Made: time.Now().Format("2006-01-02"), Tools: referenceTools(t), Scenes: map[int]clipScene{}}
-	scores := map[int]map[int]float64{}
+	vmaf := map[int]StrengthMap{} // by group: VMAF at each swept CRF
 	for _, sw := range res.Sweeps {
-		scores[sw.Group] = map[int]float64{}
 		for _, p := range sw.Points {
-			scores[sw.Group][int(p.CRF)] = p.Scores["vmaf_mean"]
+			vmaf[sw.Group] = append(vmaf[sw.Group], StrengthPoint{Setting: p.CRF, Share: p.Scores["vmaf_mean"]})
 		}
 	}
 	for i, d := range res.Decisions {
@@ -330,7 +329,7 @@ func TestReferenceClips(t *testing.T) {
 		for _, p := range PresetSlope {
 			cs.CRF[p.Name] = planCRFs(res.Plans, p.Name)[d.Scene]
 		}
-		cs.VMAF = scores[d.Group][cs.CRF["balanced"]]
+		cs.VMAF = vmaf[d.Group].Share(float64(cs.CRF["balanced"]))
 		cs.Bytes, cs.SHA256 = encodeClip(t, dir, res, i)
 		got.Scenes[d.Scene] = cs
 	}
